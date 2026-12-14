@@ -67,17 +67,7 @@ def selection(work, catalog, task_count=24, per_category=4, class_count=5, insta
     return lock, queue, categories, formulations
 
 
-def score(value, reference, sense):
-    """Local reference ratio, oriented so a larger score is better."""
-    if value == reference:
-        return 1.0
-    worse = value > reference if sense == "minimize" else value < reference
-    if not value or not reference or (value < 0) != (reference < 0):
-        return 0.0 if worse else 2.0
-    ratio = abs(value) / abs(reference)
-    if (ratio > 1) == worse:
-        ratio = 1 / ratio
-    return min(2.0, ratio)
+score = workflow.reference_ratio
 
 
 def execute(work, item):

@@ -358,21 +358,23 @@ def training_request(root, slug, stage, previous=()):
     return {"task": task, "stage": stage, "max_tokens": 12000, "messages": [{"role": "user", "content": json.dumps(prompt)}]}
 
 
+def reference_ratio(value, reference, sense):
+    """Local reference ratio, oriented so a larger score is better and capped at 2."""
+    if value == reference:
+        return 1.0
+    worse = value > reference if sense == "minimize" else value < reference
+    if not value or not reference or (value < 0) != (reference < 0):
+        return 0.0 if worse else 2.0
+    ratio = abs(value) / abs(reference)
+    if (ratio > 1) == worse:
+        ratio = 1 / ratio
+    return min(2.0, ratio)
+
+
 def score(task, results):
     references = task.get("references", {})
-    ratios = []
-    for row in results:
-        if "error" in row or row["instance"] not in references:
-            continue
-        reference = references[row["instance"]]
-        value = row["objective"]
-        if reference == value:
-            ratio = 1.
-        elif not reference or not value or (reference < 0) != (value < 0):
-            ratio = 0.
-        else:
-            ratio = reference / value if task["objective"] == "minimize" else value / reference
-        ratios.append(min(2., ratio))
+    ratios = [reference_ratio(row["objective"], references[row["instance"]], task["objective"])
+              for row in results if "error" not in row and row["instance"] in references]
     return (sum(ratios) / len(ratios) if ratios else 0.,
             -sum("error" in row for row in results),
             -sum(row.get("elapsed_s", 0.) for row in results))
@@ -667,7 +669,8 @@ def main(argv=None):
     command = sub.add_parser("intake")
     command.add_argument("data", type=Path)
     command = sub.add_parser("freeze")
-    command.add_argument("--model", default="gpt-6.2-sol")
+    command.add_argument("--model", default="unspecified",
+                         help="label for responses that record no model; a note, not proof of authorship")
     for name in ("replay", "preflight", "status", "submit", "champion"):
         command = sub.add_parser(name)
         command.add_argument("work", type=Path)

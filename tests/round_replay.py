@@ -152,6 +152,11 @@ def run(base):
     workflow.freeze(chat, "unused")
     assert workflow.replay(chat, base / "chat-replay")["passed"]
 
+    # Candidate ranking and rehearsal scoring share one reference ratio.
+    task = {"objective": "maximize", "references": {"a": 0, "b": 10}}
+    rows = [{"instance": "a", "objective": 1}, {"instance": "b", "objective": 5}]
+    assert workflow.score(task, rows)[0] == (2.0 + 0.5) / 2
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:

@@ -1,4 +1,7 @@
 """Subprocess fault tests for the standalone supervisor."""
+import argparse
+from contextlib import redirect_stderr
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -6,6 +9,7 @@ import sys
 import time
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 from assemble import assemble
@@ -48,10 +52,17 @@ def improve(instance, start, deadline, publish):
 """
 
 
+# The same checker written as a plain script, and one that leaves through sys.exit.
+SCRIPT_CHECKER = CHECKER.split("def main():")[0] + "\n".join(
+    line[4:] for line in CHECKER.split("def main():\n")[1].split("\nif __name__")[0].splitlines()) + "\n"
+EXIT_CHECKER = CHECKER.replace("\n\nif __name__", "\n    raise SystemExit(0)\n\nif __name__")
+HANG = "    while True: time.sleep(0.01)\n"
+
+
 class SupervisorTests(unittest.TestCase):
-    def exercise(self, source, event, memory=None, code=None):
+    def exercise(self, source, event, memory=None, code=None, **options):
         with TemporaryDirectory() as directory:
-            run_fault(Path(directory), source, event, memory, code)
+            return run_fault(Path(directory), source, event, memory, code, **options)
 
     def test_hanging_grandchild(self):
         self.exercise(FLOOR + "    subprocess.Popen([sys.executable, '-c', 'while True: pass']).wait()\n",
@@ -87,15 +98,58 @@ Path(sys.argv[sys.argv.index('--output') + 1]).write_text('invalid')
         self.exercise(FLOOR + '    prove("matches lower bound")\n'
                       '    raise AssertionError("proof should stop improvement")\n', "proof")
 
+    def test_improvement_survives_a_stopped_solver(self):
+        # Published a moment after the floor, then nothing until the deadline.
+        self.exercise(FLOOR + "    assert publish({'value': 9})\n" + HANG, "deadline",
+                      sense="maximize", value=9)
 
-def run_fault(path, source, event, memory, expected_code=None):
-    algorithm, checker, solver, instance, solution, result = [
+    def test_checker_written_as_a_script(self):
+        self.exercise(FLOOR + "    return\n", "published", checker=SCRIPT_CHECKER)
+
+    def test_checker_that_calls_exit(self):
+        self.exercise(FLOOR + "    return\n", "published", checker=EXIT_CHECKER)
+
+    @unittest.skipUnless(Path("/proc/self/smaps_rollup").exists(), "needs proportional memory sizes")
+    def test_forked_worker_is_not_counted_twice(self):
+        logs = self.exercise(FLOOR + """    data = bytearray(64_000_000)
+    data[::4096] = bytes([1]) * len(data[::4096])
+    worker = os.fork()
+    if worker == 0:
+        time.sleep(30)
+        os._exit(0)
+    time.sleep(1.5)
+    os.kill(worker, 9)
+    os.waitpid(worker, 0)
+""", "child_exit", memory=110_000_000)
+        self.assertFalse([row for row in logs if row["event"] == "memory"], logs)
+        self.assertGreater(max(row.get("rss_peak_bytes", 0) for row in logs), 110_000_000)
+
+    def test_supervisor_error_keeps_a_published_answer(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
+        import supervisor
+
+        def broken(args, work, soft_end, hard_end, floor_only):
+            (work / "incumbent.json").write_text('{"objective_value": 4}')
+            raise RuntimeError("synthetic supervisor fault")
+
+        with TemporaryDirectory() as directory:
+            target = Path(directory) / "solution.json"
+            args = argparse.Namespace(time_limit=10.0, output=target)
+            with patch.object(supervisor, "_run_child", broken), redirect_stderr(io.StringIO()) as log:
+                self.assertEqual(supervisor._parent(args), 0)
+            self.assertIn("supervisor_error", log.getvalue())
+            self.assertEqual(json.loads(target.read_text()), {"objective_value": 4})
+
+
+def run_fault(path, source, event, memory, expected_code=None, checker=CHECKER, sense="minimize", value=4):
+    algorithm, checker_file, solver, instance, solution, result = [
         path / name for name in ("algorithm.py", "checker.py", "solve.py", "instance.json",
                                  "solution.json", "result.json")]
     algorithm.write_text(source)
-    checker.write_text(CHECKER)
+    checker_file.write_text(checker)
+    checker = checker_file
     instance.write_text('{"minimum":4}')
-    assemble(algorithm, checker, solver, memory_bytes=memory)
+    assemble(algorithm, checker, solver, sense, memory_bytes=memory)
     start = time.monotonic()
     proc = subprocess.run(
         [sys.executable, "-B", str(solver), "--problem", "fault", "--instance", str(instance),
@@ -110,12 +164,13 @@ def run_fault(path, source, event, memory, expected_code=None):
     assert all(not row.get("remaining_pids") for row in logs), logs
     if event == "proof":
         assert wall < 2, (wall, proc.stderr)
-    assert json.loads(solution.read_bytes()) == {"objective_value": 4, "value": 4}
+    assert json.loads(solution.read_bytes()) == {"objective_value": value, "value": value}
     subprocess.run(
         [sys.executable, "-B", str(checker), "--instance_path", str(instance),
          "--solution_path", str(solution), "--result_path", str(result)],
         check=True, timeout=2)
-    assert json.loads(result.read_bytes()) == {"feasible": True, "computed_objective_value": 4}
+    assert json.loads(result.read_bytes()) == {"feasible": True, "computed_objective_value": value}
+    return logs
 
 
 if __name__ == "__main__":

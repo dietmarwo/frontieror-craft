@@ -18,6 +18,7 @@ from time import sleep
 _MEMORY_BYTES = 3_400_000_000
 _OUTPUT_BYTES = 16_000_000
 _PAGE_BYTES = os.sysconf("SC_PAGE_SIZE")
+_SCAN_SECONDS = 0.05
 
 
 def _log(event, **fields):
@@ -36,21 +37,47 @@ def _margins(limit):
 
 
 def _members(group):
+    """Resident bytes of each live process in the group."""
     members = {}
-    for path in Path("/proc").glob("[0-9]*/stat"):
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return members
+    for name in names:
+        if not name.isdigit():
+            continue
         try:
-            fields = path.read_text().rsplit(")", 1)[1].split()
+            with open(f"/proc/{name}/stat") as stream:
+                fields = stream.read().rsplit(")", 1)[1].split()
             if int(fields[2]) == group and fields[0] != "Z":
-                members[int(path.parent.name)] = max(0, int(fields[21])) * _PAGE_BYTES
+                members[int(name)] = max(0, int(fields[21])) * _PAGE_BYTES
         except (OSError, ValueError, IndexError):
             continue
     return members
 
 
+def _proportional(pids):
+    """Summed proportional set size, or None where the kernel does not report it.
+
+    Resident sizes count a page once per process that maps it, so a solver and
+    a worker it forked look twice as large as they are. This counts it once.
+    """
+    total = 0
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/smaps_rollup") as stream:
+                size = next(int(line.split()[1]) for line in stream if line.startswith("Pss:"))
+            total += size * 1024
+        except (OSError, ValueError, IndexError, StopIteration):
+            if os.path.exists(f"/proc/{pid}/stat"):
+                return None
+    return total
+
+
 def _kill(group):
     try:
         os.killpg(group, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 
@@ -64,15 +91,27 @@ def _run_child(args, work, soft_end, hard_end, floor_only):
         command.append("--floor-only")
     child = subprocess.Popen(command, start_new_session=True)
     peak = 0
+    shared = None
     stop = None
+    scan_at = 0
     incumbent = work / "incumbent.json"
     reserve = min(2.25, (hard_end - _START) * 0.45)
     try:
         while child.poll() is None:
-            peak = max(peak, sum(_members(child.pid).values()))
-            if peak >= _MEMORY_BYTES:
-                stop = "memory"
-                break
+            if monotonic() >= scan_at:
+                members = _members(child.pid)
+                used = sum(members.values())
+                peak = max(peak, used)
+                scan_at = monotonic() + _SCAN_SECONDS
+                if used >= _MEMORY_BYTES:
+                    exact = _proportional(members)
+                    if exact is not None:
+                        shared = max(shared or 0, exact)
+                        used = exact
+                        scan_at = monotonic() + 5 * _SCAN_SECONDS
+                if used >= _MEMORY_BYTES:
+                    stop = "memory"
+                    break
             cutoff = hard_end
             if not floor_only and not incumbent.exists():
                 cutoff -= reserve
@@ -83,7 +122,10 @@ def _run_child(args, work, soft_end, hard_end, floor_only):
             sleep(min(0.015, remaining))
     finally:
         _kill(child.pid)
-        child.wait(timeout=0.25)
+        try:
+            child.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            pass
         survivors = _members(child.pid)
         cleanup_end = min(hard_end + 0.15, monotonic() + 0.15)
         while survivors and monotonic() < cleanup_end:
@@ -93,7 +135,8 @@ def _run_child(args, work, soft_end, hard_end, floor_only):
     if stop is None and child.returncode and incumbent.exists():
         _log("early_stop", reason="child exited after publishing", code=child.returncode)
     _log(stop or "child_exit", code=child.returncode, floor_only=floor_only,
-         rss_peak_bytes=peak, remaining_pids=sorted(survivors), published=incumbent.exists())
+         rss_peak_bytes=peak, pss_peak_bytes=shared, remaining_pids=sorted(survivors),
+         published=incumbent.exists())
 
 
 def _parent(args):
@@ -102,13 +145,21 @@ def _parent(args):
     soft_end = _START + args.time_limit - soft_margin - cushion
     hard_end = _START + args.time_limit - hard_margin - cushion
     _log("budget", limit=args.time_limit, soft=soft_end - _START, hard=hard_end - _START)
-    with tempfile.TemporaryDirectory(prefix=".solve-", dir=args.output.parent) as name:
+    # Nothing after a published answer may turn it into a failure: not a
+    # supervisor error, not a child that is slow to die, not a cleanup error.
+    with tempfile.TemporaryDirectory(prefix=".solve-", dir=args.output.parent,
+                                     ignore_cleanup_errors=True) as name:
         work = Path(name)
         incumbent = work / "incumbent.json"
-        _run_child(args, work, soft_end, hard_end, False)
-        if not incumbent.exists() and monotonic() < hard_end:
-            _log("retry_floor")
-            _run_child(args, work, hard_end, hard_end, True)
+        for floor_only in (False, True):
+            if floor_only:
+                if incumbent.exists() or monotonic() >= hard_end:
+                    break
+                _log("retry_floor")
+            try:
+                _run_child(args, work, hard_end if floor_only else soft_end, hard_end, floor_only)
+            except Exception as error:
+                _log("supervisor_error", reason=repr(error))
         if not incumbent.is_file():
             _log("no_valid_incumbent")
             return 1
@@ -125,16 +176,14 @@ def _child(args):
     incumbent = work / "incumbent.json"
     incoming = work / "checking.json"
     report = work / "report.json"
-    saved_at = -math.inf
+    logged_at = -math.inf
     best = None
     proof = False
-    pending = None
+    published = 0
     solver_globals = dict(__name__="__main__" if not _FUNCTION_API else "_generated_solver",
                           __file__=__file__)
     checker_source = _CHECKER_SOURCE
-    checker_globals = dict(__name__="_published_checker", __file__=__file__)
-    if checker_source:
-        exec(compile(checker_source, "<published checker>", "exec"), checker_globals)
+    checker_code = compile(checker_source, "<published checker>", "exec") if checker_source else None
     instance = None
 
     def check(answer):
@@ -148,28 +197,19 @@ def _child(args):
             sys.argv = [__file__, "--instance_path", str(args.instance),
                         "--solution_path", str(incoming), "--result_path", str(report)]
             with redirect_stdout(sys.stderr):
-                checker_globals["main"]()
+                # Run it as a script, as the evaluator does. This covers a
+                # checker without main() and one that ends with sys.exit(0).
+                try:
+                    exec(checker_code, dict(__name__="__main__", __file__=__file__))
+                except SystemExit as stop:
+                    if stop.code not in (0, None):
+                        raise
         finally:
             sys.argv = previous
         return json.loads(report.read_bytes())
 
-    def flush():
-        nonlocal saved_at, best, pending
-        if pending is None:
-            return
-        payload, objective = pending
-        temporary = work / "incumbent.tmp"
-        temporary.write_bytes(payload)
-        os.replace(temporary, incumbent)
-        best = objective
-        pending = None
-        saved_at = monotonic()
-        _log("published", objective=objective)
-
     def publish(answer):
-        nonlocal pending
-        if monotonic() - saved_at >= 1:
-            flush()
+        nonlocal best, published, logged_at
         try:
             candidate = dict(answer)
             candidate.setdefault("objective_value", 0)
@@ -184,10 +224,9 @@ def _child(args):
             if result.get("feasible") is not True or result.get("computed_objective_value") != objective:
                 _log("rejected", reason="checker rejected candidate")
                 return False
-            incumbent_objective = pending[1] if pending else best
-            if incumbent_objective is not None and (
-                (_SENSE == "minimize" and objective >= incumbent_objective)
-                or (_SENSE == "maximize" and objective <= incumbent_objective)
+            if best is not None and (
+                (_SENSE == "minimize" and objective >= best)
+                or (_SENSE == "maximize" and objective <= best)
             ):
                 return False
             candidate["objective_value"] = objective
@@ -195,10 +234,17 @@ def _child(args):
             if len(payload) > _OUTPUT_BYTES:
                 _log("rejected", reason="output too large")
                 return False
-            pending = payload, objective
-            if monotonic() - saved_at >= 1:
-                flush()
-                return best == objective
+            # Write at once. A buffered improvement is lost if the solver
+            # never publishes again and is stopped at the deadline.
+            temporary = work / "incumbent.tmp"
+            temporary.write_bytes(payload)
+            os.replace(temporary, incumbent)
+            best = objective
+            published += 1
+            # Log the first improvements in full, then at most four a second.
+            if published <= 20 or monotonic() - logged_at >= 0.25:
+                logged_at = monotonic()
+                _log("published", objective=objective, count=published)
             return True
         except (Exception, SystemExit) as error:
             _log("rejected", reason=str(error))
@@ -207,7 +253,6 @@ def _child(args):
     def prove(reason):
         nonlocal proof
         if best is not None:
-            flush()
             proof = True
             _log("proof", reason=str(reason), objective=best)
             raise SystemExit(0)
@@ -226,15 +271,11 @@ def _child(args):
                 return 1
             if not args.floor_only and "improve" in solver_globals:
                 solver_globals["improve"](instance, _START, args.soft_end, publish)
-        flush()
         return 0
-    except SystemExit as stop:
-        if stop.code in (0, None):
-            flush()
-        raise
     finally:
         if best is not None and not proof:
-            _log("deadline" if monotonic() >= args.soft_end else "early_stop", objective=best)
+            _log("deadline" if monotonic() >= args.soft_end else "early_stop", objective=best,
+                 count=published)
 
 
 def _main():
