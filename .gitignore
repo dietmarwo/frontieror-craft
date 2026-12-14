@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# frontieror-craft: local exchange work, archives and credentials.
+# These never belong in this public repository.
+inputs/
+exchange/
+results/
+history/
+*.zip
+.env*
+MANIFEST.json
