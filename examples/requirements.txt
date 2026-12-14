@@ -1,0 +1,4 @@
+LP-IP-craft==0.35.0
+highspy==1.15.1
+numpy==2.5.3
+scipy==1.18.1

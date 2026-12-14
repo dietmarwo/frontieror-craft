@@ -1,0 +1,2173 @@
+{
+  "python": "3.12.16",
+  "system": "Linux",
+  "architecture": "x86_64",
+  "highspy": "1.15.1",
+  "numpy": "2.5.3",
+  "scipy": "1.18.1",
+  "lp_ip_craft": "0.35.0",
+  "limit_seconds": 5.0,
+  "repeats": 4,
+  "tests": [
+    {
+      "legs": 12,
+      "rotations": 48,
+      "seed": 4100,
+      "optimum": 126,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0006817159992351662,
+            "cost": 126,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0006781599995520082,
+            "cost": 126,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0005754359999627923,
+            "cost": 126,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0007260630000018864,
+            "cost": 126,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.005420258999947691,
+            "cost": 126,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.00541254800009483,
+            "cost": 126,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.005564185999901383,
+            "cost": 126,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.0054824329999974,
+            "cost": 126,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 0.68,
+        "HiGHS": 5.451
+      }
+    },
+    {
+      "legs": 12,
+      "rotations": 48,
+      "seed": 4101,
+      "optimum": 158,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0008048919999055215,
+            "cost": 158,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0008627690003777388,
+            "cost": 158,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0008386830004383228,
+            "cost": 158,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0009300800002165488,
+            "cost": 158,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.012345764000201598,
+            "cost": 158,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.012588198999765154,
+            "cost": 158,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.01303790600013599,
+            "cost": 158,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.013091245999930834,
+            "cost": 158,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 0.851,
+        "HiGHS": 12.813
+      }
+    },
+    {
+      "legs": 12,
+      "rotations": 48,
+      "seed": 4102,
+      "optimum": 129,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0007604849997733254,
+            "cost": 129,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0009599050008546328,
+            "cost": 129,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0007320630002141115,
+            "cost": 129,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0008125929998641368,
+            "cost": 129,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.005859378999957698,
+            "cost": 129,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.0056677920001675375,
+            "cost": 129,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.005703494999579561,
+            "cost": 129,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.007958819999657862,
+            "cost": 129,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 0.787,
+        "HiGHS": 5.781
+      }
+    },
+    {
+      "legs": 12,
+      "rotations": 48,
+      "seed": 4103,
+      "optimum": 118,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0006402230001185671,
+            "cost": 118,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0007419169996865094,
+            "cost": 118,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.000677689999974973,
+            "cost": 118,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0007268540002769441,
+            "cost": 118,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.0056978860002345755,
+            "cost": 118,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.005716906000088784,
+            "cost": 118,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.006076267000025837,
+            "cost": 118,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.005883826000172121,
+            "cost": 118,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 0.702,
+        "HiGHS": 5.8
+      }
+    },
+    {
+      "legs": 12,
+      "rotations": 48,
+      "seed": 4104,
+      "optimum": 95,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0007192729999587755,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.00065636799990898,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.000685191000229679,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0007383620004475233,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.0047545360002914094,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.004759783999361389,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.004825264000828611,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.005151975000444509,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 0.702,
+        "HiGHS": 4.793
+      }
+    },
+    {
+      "legs": 12,
+      "rotations": 48,
+      "seed": 4105,
+      "optimum": 146,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.001474188999964099,
+            "cost": 146,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0023342240001511527,
+            "cost": 146,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0020928199992340524,
+            "cost": 146,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.001501099999586586,
+            "cost": 146,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.029166970000005676,
+            "cost": 146,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.026109200999599125,
+            "cost": 146,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.023511741000220354,
+            "cost": 146,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.01867407900044782,
+            "cost": 146,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 1.797,
+        "HiGHS": 24.81
+      }
+    },
+    {
+      "legs": 12,
+      "rotations": 48,
+      "seed": 4106,
+      "optimum": 89,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0005495069999597035,
+            "cost": 89,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0005703979995814734,
+            "cost": 89,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0004809140000361367,
+            "cost": 89,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0005558969996855012,
+            "cost": 89,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.0034261479995620903,
+            "cost": 89,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.0033675380000204314,
+            "cost": 89,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.0034136990007027634,
+            "cost": 89,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.003386177000720636,
+            "cost": 89,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 0.553,
+        "HiGHS": 3.4
+      }
+    },
+    {
+      "legs": 12,
+      "rotations": 48,
+      "seed": 4107,
+      "optimum": 150,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0006821669994678814,
+            "cost": 150,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0007017660000201431,
+            "cost": 150,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.000688987000103225,
+            "cost": 150,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0007028580002952367,
+            "cost": 150,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.004079891000401403,
+            "cost": 150,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.004076927000824071,
+            "cost": 150,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.004083056000126817,
+            "cost": 150,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.004080401999999594,
+            "cost": 150,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 0.695,
+        "HiGHS": 4.08
+      }
+    },
+    {
+      "legs": 12,
+      "rotations": 48,
+      "seed": 4108,
+      "optimum": 145,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0005939540005783783,
+            "cost": 145,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.000603088000389107,
+            "cost": 145,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0006005639997965773,
+            "cost": 145,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0006471740007327753,
+            "cost": 145,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.0038004509997335845,
+            "cost": 145,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.0038020330002837,
+            "cost": 145,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.004060000999743352,
+            "cost": 145,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.003898197000125947,
+            "cost": 145,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 0.602,
+        "HiGHS": 3.85
+      }
+    },
+    {
+      "legs": 12,
+      "rotations": 48,
+      "seed": 4109,
+      "optimum": 95,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0005886560002181795,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0006783809994885814,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0005882049999854644,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0006830380007158965,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.0065834890001497115,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.006464199999754783,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.006479413000306522,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.006509898999865982,
+            "cost": 95,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 0.634,
+        "HiGHS": 6.495
+      }
+    },
+    {
+      "legs": 18,
+      "rotations": 72,
+      "seed": 4100,
+      "optimum": 128,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0010989049997078837,
+            "cost": 128,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0012053039999955217,
+            "cost": 128,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0010075569998662104,
+            "cost": 128,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0011045029996239464,
+            "cost": 128,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.008183597999959602,
+            "cost": 128,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.00789668699962931,
+            "cost": 128,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.007868003000112367,
+            "cost": 128,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.007832489999600512,
+            "cost": 128,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 1.102,
+        "HiGHS": 7.882
+      }
+    },
+    {
+      "legs": 18,
+      "rotations": 72,
+      "seed": 4101,
+      "optimum": 157,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0008855129999574274,
+            "cost": 157,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.00099738199969579,
+            "cost": 157,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0008795539997663582,
+            "cost": 157,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.001017921999846294,
+            "cost": 157,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.008087223999609705,
+            "cost": 157,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.007766601000184892,
+            "cost": 157,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.007771016999868152,
+            "cost": 157,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.007794563000061316,
+            "cost": 157,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 0.941,
+        "HiGHS": 7.783
+      }
+    },
+    {
+      "legs": 18,
+      "rotations": 72,
+      "seed": 4102,
+      "optimum": 210,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0009320230001321761,
+            "cost": 210,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0009840709999480168,
+            "cost": 210,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0008553979996577254,
+            "cost": 210,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.000941598000281374,
+            "cost": 210,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.0070932469998297165,
+            "cost": 210,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.006884632999572204,
+            "cost": 210,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.0069303830005083,
+            "cost": 210,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.0069551799997498165,
+            "cost": 210,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 0.937,
+        "HiGHS": 6.943
+      }
+    },
+    {
+      "legs": 18,
+      "rotations": 72,
+      "seed": 4103,
+      "optimum": 215,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.001561600999593793,
+            "cost": 215,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0017454170001656166,
+            "cost": 215,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0015179140000327607,
+            "cost": 215,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0017138000002887566,
+            "cost": 215,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.04114101800041681,
+            "cost": 215,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.04050738400019327,
+            "cost": 215,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.038829738999993424,
+            "cost": 215,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.03852335800002038,
+            "cost": 215,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 1.638,
+        "HiGHS": 39.669
+      }
+    },
+    {
+      "legs": 18,
+      "rotations": 72,
+      "seed": 4104,
+      "optimum": 179,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0013336370002434705,
+            "cost": 179,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0013400770003499929,
+            "cost": 179,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0012616889998753322,
+            "cost": 179,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0013620110003103036,
+            "cost": 179,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.00984535999941727,
+            "cost": 179,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.009827183000197692,
+            "cost": 179,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.009802634999687143,
+            "cost": 179,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.009782065000763396,
+            "cost": 179,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 1.337,
+        "HiGHS": 9.815
+      }
+    },
+    {
+      "legs": 18,
+      "rotations": 72,
+      "seed": 4105,
+      "optimum": 193,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0010141060001842561,
+            "cost": 193,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0010334859998692991,
+            "cost": 193,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0009282869996241061,
+            "cost": 193,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.00099759200020344,
+            "cost": 193,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.005194218999349687,
+            "cost": 193,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.005205075000048964,
+            "cost": 193,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.005206206000366365,
+            "cost": 193,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.005215820999183052,
+            "cost": 193,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 1.006,
+        "HiGHS": 5.206
+      }
+    },
+    {
+      "legs": 18,
+      "rotations": 72,
+      "seed": 4106,
+      "optimum": 208,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0018632450000950485,
+            "cost": 208,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0019032449999940582,
+            "cost": 208,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0018482920004316838,
+            "cost": 208,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0018763749994832324,
+            "cost": 208,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.00795222000033391,
+            "cost": 208,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.007900522999989334,
+            "cost": 208,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.007955584999763232,
+            "cost": 208,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.007894993999798317,
+            "cost": 208,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 1.87,
+        "HiGHS": 7.926
+      }
+    },
+    {
+      "legs": 18,
+      "rotations": 72,
+      "seed": 4107,
+      "optimum": 202,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0009991140004785848,
+            "cost": 202,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.00116185799925006,
+            "cost": 202,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.000941606999731448,
+            "cost": 202,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0010345170003347448,
+            "cost": 202,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.009019046000503295,
+            "cost": 202,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.008879867000359809,
+            "cost": 202,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.008948329999839189,
+            "cost": 202,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.008828218999951787,
+            "cost": 202,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 1.017,
+        "HiGHS": 8.914
+      }
+    },
+    {
+      "legs": 18,
+      "rotations": 72,
+      "seed": 4108,
+      "optimum": 201,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0020663000004788046,
+            "cost": 201,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0022554749994014855,
+            "cost": 201,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0020121290008319193,
+            "cost": 201,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0022868629994263756,
+            "cost": 201,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.07393597200007207,
+            "cost": 201,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.07352387300034025,
+            "cost": 201,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.07848136499978864,
+            "cost": 201,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.08313147300032142,
+            "cost": 201,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 2.161,
+        "HiGHS": 76.209
+      }
+    },
+    {
+      "legs": 18,
+      "rotations": 72,
+      "seed": 4109,
+      "optimum": 170,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0032107330007420387,
+            "cost": 170,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0025075339999602875,
+            "cost": 170,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.002277458999742521,
+            "cost": 170,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.002559403000304883,
+            "cost": 170,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.023271570000360953,
+            "cost": 170,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.020242210000105842,
+            "cost": 170,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.02028515499932837,
+            "cost": 170,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.020516863000011654,
+            "cost": 170,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 2.533,
+        "HiGHS": 20.401
+      }
+    },
+    {
+      "legs": 24,
+      "rotations": 96,
+      "seed": 4100,
+      "optimum": 221,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.007148130000132369,
+            "cost": 221,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.005394329999944603,
+            "cost": 221,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.005334329999641341,
+            "cost": 221,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.00556830200002878,
+            "cost": 221,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.11464836100003595,
+            "cost": 221,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.10833868200006691,
+            "cost": 221,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.08819280300031096,
+            "cost": 221,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.08407755799998995,
+            "cost": 221,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 5.481,
+        "HiGHS": 98.266
+      }
+    },
+    {
+      "legs": 24,
+      "rotations": 96,
+      "seed": 4101,
+      "optimum": 239,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.002593443000478146,
+            "cost": 239,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0025625179996495717,
+            "cost": 239,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.00257671899998968,
+            "cost": 239,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0026404239997646073,
+            "cost": 239,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.09968479100007244,
+            "cost": 239,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.07754891100012173,
+            "cost": 239,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.07556283200028702,
+            "cost": 239,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.07570424400000775,
+            "cost": 239,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 2.585,
+        "HiGHS": 76.627
+      }
+    },
+    {
+      "legs": 24,
+      "rotations": 96,
+      "seed": 4102,
+      "optimum": 312,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.003708142000505177,
+            "cost": 312,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0036529790004351526,
+            "cost": 312,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0034876199997597723,
+            "cost": 312,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.004102926000086882,
+            "cost": 312,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.15093697900010739,
+            "cost": 312,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.14283113700003014,
+            "cost": 312,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.14965211499929865,
+            "cost": 312,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.1462495529995067,
+            "cost": 312,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 3.681,
+        "HiGHS": 147.951
+      }
+    },
+    {
+      "legs": 24,
+      "rotations": 96,
+      "seed": 4103,
+      "optimum": 237,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0013052449994575,
+            "cost": 237,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0016987669996524346,
+            "cost": 237,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0011732459997801925,
+            "cost": 237,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0012225210002725362,
+            "cost": 237,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.006470680000347784,
+            "cost": 237,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.006122886999946786,
+            "cost": 237,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.006180162999953609,
+            "cost": 237,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.006197949999659613,
+            "cost": 237,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 1.264,
+        "HiGHS": 6.189
+      }
+    },
+    {
+      "legs": 24,
+      "rotations": 96,
+      "seed": 4104,
+      "optimum": 232,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0020781579996764776,
+            "cost": 232,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.003299056000287237,
+            "cost": 232,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0030471969994323445,
+            "cost": 232,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.002179160000196134,
+            "cost": 232,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.024033345000134432,
+            "cost": 232,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.027462117000141006,
+            "cost": 232,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.03309142099988094,
+            "cost": 232,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.02961116300048161,
+            "cost": 232,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 2.613,
+        "HiGHS": 28.537
+      }
+    },
+    {
+      "legs": 24,
+      "rotations": 96,
+      "seed": 4105,
+      "optimum": 264,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0016218310001931968,
+            "cost": 264,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0015885419998085126,
+            "cost": 264,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.001380507999783731,
+            "cost": 264,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0015253559995471733,
+            "cost": 264,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.013008070000068983,
+            "cost": 264,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.012927359000059369,
+            "cost": 264,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.012498572999902535,
+            "cost": 264,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.012190299999929266,
+            "cost": 264,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 1.557,
+        "HiGHS": 12.713
+      }
+    },
+    {
+      "legs": 24,
+      "rotations": 96,
+      "seed": 4106,
+      "optimum": 293,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0048391440004706965,
+            "cost": 293,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0041818139998213155,
+            "cost": 293,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.00428353799998149,
+            "cost": 293,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.005309342000145989,
+            "cost": 293,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.20501018300001306,
+            "cost": 293,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.20627331500054424,
+            "cost": 293,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.20489808500042272,
+            "cost": 293,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.24209685899950273,
+            "cost": 293,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 4.561,
+        "HiGHS": 205.642
+      }
+    },
+    {
+      "legs": 24,
+      "rotations": 96,
+      "seed": 4107,
+      "optimum": 244,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.0010930750004263246,
+            "cost": 244,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0009813070000745938,
+            "cost": 244,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0009323340000264579,
+            "cost": 244,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.000964963000114949,
+            "cost": 244,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.004657649999899149,
+            "cost": 244,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.0043412439999883645,
+            "cost": 244,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.004323938000197813,
+            "cost": 244,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.004406121999636525,
+            "cost": 244,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 0.973,
+        "HiGHS": 4.374
+      }
+    },
+    {
+      "legs": 24,
+      "rotations": 96,
+      "seed": 4108,
+      "optimum": 252,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.001945699000316381,
+            "cost": 252,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0022195510000528884,
+            "cost": 252,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0018312470001546899,
+            "cost": 252,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.00211124799989193,
+            "cost": 252,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.1553062860002683,
+            "cost": 252,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.1513565600007496,
+            "cost": 252,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.15115666899964708,
+            "cost": 252,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.17654000299990003,
+            "cost": 252,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 2.028,
+        "HiGHS": 153.331
+      }
+    },
+    {
+      "legs": 24,
+      "rotations": 96,
+      "seed": 4109,
+      "optimum": 258,
+      "runs": {
+        "LP-IP-craft": [
+          {
+            "seconds": 0.003278545000284794,
+            "cost": 258,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0033123659995908383,
+            "cost": 258,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.0031140179999056272,
+            "cost": 258,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          },
+          {
+            "seconds": 0.003267168000093079,
+            "cost": 258,
+            "valid": true,
+            "matched": true,
+            "status": "optimal"
+          }
+        ],
+        "HiGHS": [
+          {
+            "seconds": 0.01878639800088422,
+            "cost": 258,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.018893639000452822,
+            "cost": 258,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.018596101999719394,
+            "cost": 258,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          },
+          {
+            "seconds": 0.018381498999588075,
+            "cost": 258,
+            "valid": true,
+            "matched": true,
+            "status": "Optimal"
+          }
+        ]
+      },
+      "median_ms": {
+        "LP-IP-craft": 3.273,
+        "HiGHS": 18.691
+      }
+    }
+  ]
+}
