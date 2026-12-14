@@ -94,3 +94,34 @@ The second test needs no solver. It regenerates the 30 crew models, recomputes e
 ## License
 
 [MIT](LICENSE)
+
+## Standalone round and rehearsal tools
+
+The optional workflow uses Python 3.12 on Linux. Run it against a workspace outside this checkout. Store its inputs, model exchanges, generated solvers, catalogs, results and credentials there. The source tree contains the tooling and original synthetic tests.
+
+| Command | Purpose |
+| --- | --- |
+| `python -B framework/assemble.py SOURCE CHECKER TARGET --sense minimize` | Build a standalone solver from generated Python and a checker. Use `--sense maximize` when needed. Pass `-` for the checker when the solver supplies the validator. |
+| `python -B framework/round.py --root WORKSPACE intake STARTER_DATA` | Normalize data from a previously initialized starter workspace. |
+| `python -B framework/round.py --root WORKSPACE request SLUG STAGE REQUEST.json` | Prepare an analyst, floor or candidate request. Use `--prior FILE` for earlier work or test feedback. |
+| `python -B framework/round.py --root WORKSPACE record-chat REQUEST.json REPLY --model MODEL` | Record and hash the chat reply. Add `--select` to select a passing solver reply. |
+| `python -B framework/round.py --root WORKSPACE freeze --model MODEL` | Bind selected sources, inputs and the framework to assembled solver hashes. |
+| `python -B framework/round.py --root WORKSPACE replay EMPTY_DIR` | Rebuild, check and test a frozen workspace offline. A successful replay writes a local candidate archive. |
+| `python -B framework/round.py preflight REPLAY_DIR` | Verify the replayed algorithms and test their public cases at the official limit and at 10 seconds. |
+| `python -B framework/round.py status REPLAY_DIR` | Read the local run ledger. |
+| `python -B framework/sample.py PUBLIC_INDEX.json SAMPLE_DIR` | Fetch a bounded sample and metadata from the pinned public benchmark revision. This command uses `curl` and HTTPS. |
+| `python -B framework/rehearse.py REPLAY_DIR CATALOG.json REPORT.json` | Run a prepared workspace at 10, 60 and 300 seconds and report scores where references are available. |
+
+For generated functions, supply `floor(instance)` and `improve(instance, start, deadline, publish)`. Publish feasible improvements and use `prove(reason)` for a global optimality certificate. Use a generated `validate(instance, answer)` returning `feasible` and `computed_objective_value` when the checker is unavailable or depends on sidecar files. An independent published checker can still be used in local preflight. Review generated Python and checker dependencies before execution. The supervisor uses Linux process groups, monotonic deadlines and an RSS guard. Use a separate execution sandbox for filesystem and network isolation. Local timings and memory observations depend on the host.
+
+An optional model client requires a configured provider key and spending limits. The submission command is outside this patch's verification. It requires the installed starter client, a token and an interactive confirmation. The commands and tests below create no real submission.
+
+```sh
+python -B tests/supervisor09.py
+python -B tests/memory09.py
+python -B tests/round_replay.py
+python -B tests/rehearse09.py
+python -B tests/sample09.py
+```
+
+The memory tests use scaled RSS limits and synthetic allocations. The round tests use fake model and submission clients, and the sample test uses mocked files.

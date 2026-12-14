@@ -1,0 +1,735 @@
+"""Freeze, replay, preflight and review FrontierOR Main-track rounds."""
+import argparse
+import hashlib
+import io
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import zipfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+from assemble import assemble
+import flow
+
+ROOT = Path(__file__).resolve().parents[1]
+FORMAT = 1
+OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
+
+
+def timestamp():
+    return datetime.now(UTC).isoformat()
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def save(path, item):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        stream.write((json.dumps(item, sort_keys=True, indent=2, allow_nan=False) + "\n").encode())
+    Path(stream.name).replace(path)
+
+
+def slugs(root):
+    result = sorted(p.parent.name for p in (root / "inputs").glob("*/task.json"))
+    require(result and all(flow.plain_name(s) for s in result), "No eligible problem inputs")
+    return result
+
+
+def bytes_at(root, relative):
+    path = root / relative
+    require(path.is_file() and path.resolve().is_relative_to(root.resolve()), f"Missing or external file {relative}")
+    return path.read_bytes()
+
+
+def input_files(root, slug):
+    base = root / "inputs" / slug
+    return {
+        p.relative_to(root).as_posix(): digest(bytes_at(root, p.relative_to(root)))
+        for p in sorted(base.rglob("*"))
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+    }
+
+
+def task_paths(task):
+    names = task["instances"]
+    require(bool(names) and len(names) == len(set(names)) and all(flow.plain_name(n) for n in names),
+            "Invalid task instance names")
+    checker = task.get("checker")
+    require(checker is None or flow.plain_name(checker), "Invalid checker filename")
+    return names, checker
+
+
+def embedded_checker(task, base):
+    checker = task.get("checker")
+    return base / checker if checker and not task.get("checker_assets") else None
+
+
+def freeze(root, model):
+    """Bind authentic, locally recorded responses to the exact source and assembled product."""
+    manifest = {"version": FORMAT, "framework": framework_hashes(), "problems": {}}
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "solve.py"
+        for slug in slugs(root):
+            base = Path("inputs") / slug
+            request_path = Path("exchange") / slug / "request.json"
+            response_path = request_path.with_name("response.json")
+            code = Path("generation") / (slug + ".py")
+            request = json.loads(bytes_at(root, request_path))
+            request_id = request.get("request_id")
+            if request_id:
+                require(flow.digest({k: v for k, v in request.items() if k != "request_id"}) == request_id,
+                        f"{slug}: modified request")
+            task = json.loads(bytes_at(root, base / "task.json"))
+            require(request.get("task") == task, f"{slug}: request task differs")
+            _, checker = task_paths(task)
+            selected_path = root / "runs" / slug / "selected.json"
+            selected = flow.read(selected_path) if selected_path.is_file() else {}
+            response = json.loads(bytes_at(root, response_path)) if (root / response_path).is_file() else {}
+            if response:
+                require(response.get("request_id") == request_id, f"{slug}: recorded response request differs")
+                saved_solver = response_path.with_name("solve.py")
+                require(digest(bytes_at(root, saved_solver)) == response.get("sha256"),
+                        f"{slug}: recorded response solver differs")
+            source_hash = digest(bytes_at(root, code))
+            if response.get("generation_sha256"):
+                require(response["generation_sha256"] == source_hash, f"{slug}: recorded generation differs")
+            assemble(root / code, embedded_checker(task, root / base), target, task["objective"])
+            if response:
+                require(flow.sha(target) == response["sha256"], f"{slug}: assembled bytes differ from recorded solver")
+            paths = {request_path.as_posix(): digest(bytes_at(root, request_path)), code.as_posix(): source_hash}
+            if response:
+                paths[response_path.as_posix()] = digest(bytes_at(root, response_path))
+            manifest["problems"][slug] = {
+                "files": input_files(root, slug) | paths,
+                "source": code.as_posix(),
+                "request": request_path.as_posix(),
+                "algorithm_sha256": flow.sha(target),
+                "model": response.get("model") or selected.get("model") or model,
+                "spend_usd": selected.get("spend_usd"),
+            }
+    save(root / "round-lock.json", manifest)
+    return manifest
+
+
+def framework_hashes():
+    folder = Path(__file__).resolve().parent
+    return {name: flow.sha(folder / name) for name in ("flow.py", "assemble.py", "supervisor.py", "round.py")}
+
+
+def verify_record(root, manifest):
+    require(manifest["version"] == FORMAT and manifest["framework"] == framework_hashes(), "Framework hash changed")
+    require(list(manifest["problems"]) == slugs(root), "Problem coverage changed")
+    for slug, record in manifest["problems"].items():
+        stored = {k: v for k, v in record["files"].items() if k.startswith(f"inputs/{slug}/")}
+        require(input_files(root, slug) == stored, f"{slug}: input inventory changed")
+        for path, value in record["files"].items():
+            require(digest(bytes_at(root, path)) == value, f"{slug}: changed {path}")
+
+
+def replay(root, work):
+    lock = flow.read(root / "round-lock.json")
+    verify_record(root, lock)
+    require(not work.exists() or (work.is_dir() and not any(work.iterdir())), "Replay requires an empty work directory")
+    work.mkdir(parents=True, exist_ok=True)
+    for slug, record in lock["problems"].items():
+        started = time.monotonic()
+        for relative in record["files"]:
+            if relative.startswith(f"inputs/{slug}/"):
+                target = work / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(bytes_at(root, relative))
+        task = flow.read(work / "inputs" / slug / "task.json")
+        task_paths(task)
+        target = work / "algorithms" / slug / "solve.py"
+        target.parent.mkdir(parents=True)
+        assemble(root / record["source"], embedded_checker(task, work / "inputs" / slug), target, task["objective"])
+        require(flow.sha(target) == record["algorithm_sha256"], f"{slug}: assembled hash mismatch")
+        save(work / "runs" / slug / "replay.json", {
+            **record, "elapsed_s": time.monotonic() - started, "at": timestamp(),
+        })
+    save(work / "round-lock.json", lock)
+    result = preflight(work)
+    if result["passed"]:
+        _, archive = package(work)
+        (work / "candidate.zip").write_bytes(archive)
+    return result
+
+
+def verify_work(work):
+    lock = flow.read(work / "round-lock.json")
+    require(lock["version"] == FORMAT and lock["framework"] == framework_hashes(), "Framework hash changed")
+    require(sorted(p.name for p in (work / "algorithms").iterdir()) == list(lock["problems"]), "Algorithm coverage changed")
+    for slug, record in lock["problems"].items():
+        algorithm = work / "algorithms" / slug / "solve.py"
+        require(not algorithm.is_symlink() and sorted(p.name for p in algorithm.parent.iterdir()) == ["solve.py"],
+                f"{slug}: unexpected algorithm files")
+        require(flow.sha(algorithm) == record["algorithm_sha256"], f"{slug}: algorithm hash changed")
+        require(input_files(work, slug) == {k: v for k, v in record["files"].items() if k.startswith(f"inputs/{slug}/")},
+                f"{slug}: inputs changed")
+    return lock
+
+
+def case(work, slug, name, seconds, checker, cause="full"):
+    base = work / "inputs" / slug
+    algorithm = work / "algorithms" / slug / "solve.py"
+    label = f"{slug}/{name}/{seconds:g}s/{cause}"
+    with tempfile.TemporaryDirectory() as temporary:
+        tmp = Path(temporary)
+        original = base / name
+        inp, out, report = (tmp / name, tmp / "solution.json", tmp / "check.json")
+        shutil.copyfile(original, inp)
+        command = [sys.executable, "-B", algorithm, "--problem", slug, "--instance", inp,
+                   "--output", out, "--time-limit", seconds]
+        if cause == "floor":
+            floor_work = tmp / "floor"
+            floor_work.mkdir()
+            out = floor_work / "incumbent.json"
+            command.extend(["--supervised-work", floor_work, "--soft-end", time.monotonic() + seconds, "--floor-only"])
+        usage = tmp / "peak-kib"
+        command = measure_command(command, usage)
+        elapsed, log, stray = flow.run_limited(command, algorithm.parent, seconds, label)
+        require(elapsed < seconds and not stray and out.is_file(), f"{label}: late, orphaned or missing solution")
+        require(flow.sha(inp) == flow.sha(original), f"{label}: modified input")
+        answer = flow.read(out)
+        objective = answer["objective_value"]
+        require(isinstance(objective, (int, float)) and not isinstance(objective, bool) and math.isfinite(objective),
+                f"{label}: invalid objective")
+        if checker:
+            flow.run_limited([sys.executable, "-B", base / checker, "--instance_path", inp,
+                              "--solution_path", out, "--result_path", report], tmp, 60, label + " checker")
+            result = flow.read(report)
+            require(result.get("feasible") is True and result.get("computed_objective_value") == objective,
+                    f"{label}: independent checker rejected output")
+        return {"instance": name, "limit": seconds, "elapsed_s": elapsed,
+                "peak_process_kib": int(usage.read_text()) if usage.is_file() else None,
+                "objective": objective, "independent_checker": bool(checker), "log": log}
+
+
+def preflight(work):
+    work = work.resolve()
+    lock = verify_work(work)
+    rows = {}
+    for slug in lock["problems"]:
+        task = flow.read(work / "inputs" / slug / "task.json")
+        names, checker = task_paths(task)
+        values = []
+        for name in names:
+            official = task.get("limits", {}).get(name, task["seconds"])
+            for limit in sorted({10, official}):
+                try:
+                    values.append(case(work, slug, name, limit, checker))
+                except (ValueError, OSError, KeyError, SyntaxError) as error:
+                    values.append({"instance": name, "limit": limit, "error": str(error)})
+        rows[slug] = values
+        summary = ", ".join(
+            f"{x['instance']} {x['limit']}s {x['elapsed_s']:.2f}s/{x['peak_process_kib']}KiB"
+            if "error" not in x else f"{x['instance']} {x['limit']}s FAIL {x['error'].splitlines()[0]}" for x in values
+        )
+        print(f"{slug} hashes OK  {summary}", flush=True)
+    report = {"lock_sha256": flow.sha(work / "round-lock.json"), "problems": rows,
+              "passed": all("error" not in v for row in rows.values() for v in row), "at": timestamp()}
+    save(work / "preflight.json", report)
+    return report
+
+
+def starter_intake(data, root):
+    """Read the starter's downloaded data/problems layout, including checker assets."""
+    problems = sorted((data / "problems").glob("*/problem.json"))
+    require(problems, "No starter init data found")
+    require(not (root / "inputs").exists(), "Use a fresh destination for intake")
+    for problem_file in problems:
+        problem = flow.read(problem_file)
+        slug = problem["slug"]
+        require(flow.plain_name(slug) and slug == problem_file.parent.name, "Invalid starter slug")
+        model_dir = problem_file.parent
+        target = root / "inputs" / slug
+        target.mkdir(parents=True)
+        index = flow.read(model_dir / "instances" / "index.json")
+        limits = {}
+        for instance in index:
+            name = instance["file"]
+            require(flow.plain_name(name) and name not in limits, "Duplicate or invalid instance name")
+            (target / name).write_bytes(bytes_at(model_dir, Path("instances") / name))
+            limits[name] = instance["time_limit_s"]
+        checker = None
+        assets = []
+        if problem.get("checker"):
+            require(problem["checker"] == "checker/feasibility_check.py", "Unexpected starter checker path")
+            source = model_dir / "checker"
+            for entry in source.rglob("*"):
+                if entry.is_file():
+                    destination = target / entry.relative_to(source)
+                    require(destination.name != "task.json" and destination.name not in limits, "Checker asset collision")
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(bytes_at(source, entry.relative_to(source)))
+                    if destination.name != "feasibility_check.py":
+                        assets.append(destination.relative_to(target).as_posix())
+            checker = "feasibility_check.py"
+        require(limits, f"{slug}: no public instances")
+        save(target / "task.json", {
+            "slug": slug, "objective": problem["objective"], "statement": problem["description"],
+            "input_schema": problem["instance_schema"], "output_schema": problem["solution_schema"],
+            "output_json_schema": problem["solution_json_schema"], "checker": checker, "checker_assets": sorted(assets),
+            "seconds": max(limits.values()), "instances": list(limits), "limits": limits,
+        })
+
+
+def openrouter(payload, url=OPENROUTER):
+    token = os.environ.get("OPENROUTER_API_KEY")
+    require(token, "OPENROUTER_API_KEY is required")
+    request = urllib.request.Request(url, json.dumps(payload).encode(),
+                                     {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=300) as response:
+        return json.load(response)
+
+
+def model_call(request_path, output, model, cap, estimate, sender=openrouter, code=True):
+    """Read request.json and save one response. Reserve its declared maximum against the cap."""
+    require(math.isfinite(cap) and math.isfinite(estimate) and 0 < estimate <= cap, "Model spend estimate exceeds cap")
+    request = flow.read(request_path)
+    run = output.parent
+    run.mkdir(parents=True, exist_ok=True)
+    require(not output.exists() and not (run / "call.json").exists(), "Use a fresh model output directory")
+    prompt = request.get("messages") or [{"role": "user", "content": json.dumps(request, ensure_ascii=False)}]
+    started = time.monotonic()
+    record = {"request_sha256": flow.sha(request_path), "model": model, "messages": prompt,
+              "spend_usd": None, "reserved_usd": estimate, "at": timestamp()}
+    save(run / "call.json", record)
+    try:
+        response = sender({"model": model, "messages": prompt, "max_tokens": request.get("max_tokens", 12000),
+                           "usage": {"include": True}})
+        save(run / "reply.json", response)
+        text = response["choices"][0]["message"]["content"]
+        spend = response.get("usage", {}).get("cost")
+        record.update(reply_sha256=flow.sha(run / "reply.json"), spend_usd=spend)
+        require(isinstance(spend, (int, float)) and not isinstance(spend, bool) and 0 <= spend <= estimate,
+                "Model cost missing or above reserved estimate")
+        if code:
+            fenced = re.fullmatch(r"\s*```(?:python)?\s*\n(.*?)\n```\s*", text, re.S)
+            if fenced:
+                text = fenced.group(1)
+            compile(text, str(output), "exec")
+        output.write_text(text, encoding="utf-8")
+        record.update(output_sha256=flow.sha(output), status="ok")
+    except Exception as exc:
+        record.update(status="failed", error=type(exc).__name__)
+        raise
+    finally:
+        record["elapsed_s"] = time.monotonic() - started
+        save(run / "call.json", record)
+    return record
+
+
+def training_request(root, slug, stage, previous=()):
+    base = root / "inputs" / slug
+    task = flow.read(base / "task.json")
+    _, checker = task_paths(task)
+    contract = {
+        "analyst": "Explain the problem, all hard constraints, exact objective, and two candidate approaches.",
+        "floor": "Write a complete Python module defining floor(instance), improve(instance,start,deadline,publish), "
+                 "and validate(instance,answer) when the checker is absent or needs sidecars. "
+                 "The floor must produce a feasible solution in one second or ten percent of the solver limit, whichever is smaller. "
+                 "The improve function may be empty at this stage.",
+        "candidate": "Return a complete Python module preserving the feasible floor and validator. Implement a different "
+                     "improvement algorithm as improve(instance,start,deadline,publish), publishing each improvement. "
+                     "Finish by the monotonic deadline. Call prove(reason) only with a global certificate.",
+    }
+    if task.get("checker_assets") and stage != "analyst":
+        contract[stage] += " The published checker relies on assets, so define validate(instance, answer) returning a dict with feasible and computed_objective_value."
+    prompt = {"instructions": contract[stage] + " Derive all solutions from the input. Use no network or embedded answers. "
+              "The supervisor provides prove(reason) for a global certificate and a monotonic deadline. "
+              "If unproven, use the remaining useful search time and stop by the deadline.",
+              "task": task, "checker": (base / checker).read_text() if checker else None, "prior": list(previous)}
+    return {"task": task, "stage": stage, "max_tokens": 12000, "messages": [{"role": "user", "content": json.dumps(prompt)}]}
+
+
+def score(task, results):
+    references = task.get("references", {})
+    ratios = []
+    for row in results:
+        if "error" in row or row["instance"] not in references:
+            continue
+        reference = references[row["instance"]]
+        value = row["objective"]
+        if reference == value:
+            ratio = 1.
+        elif not reference or not value or (reference < 0) != (value < 0):
+            ratio = 0.
+        else:
+            ratio = reference / value if task["objective"] == "minimize" else value / reference
+        ratios.append(min(2., ratio))
+    return (sum(ratios) / len(ratios) if ratios else 0.,
+            -sum("error" in row for row in results),
+            -sum(row.get("elapsed_s", 0.) for row in results))
+
+
+def check_source(root, slug, path, floor=False):
+    task = flow.read(root / "inputs" / slug / "task.json")
+    names, checker = task_paths(task)
+    with tempfile.TemporaryDirectory() as temporary:
+        tmp = Path(temporary)
+        shutil.copytree(root / "inputs" / slug, tmp / "inputs" / slug)
+        target = tmp / "algorithms" / slug / "solve.py"
+        target.parent.mkdir(parents=True)
+        base = root / "inputs" / slug
+        assemble(path, embedded_checker(task, base), target, task["objective"])
+        results = []
+        for name in names:
+            official = task.get("limits", {}).get(name, task["seconds"])
+            for limit in ([min(1, .1 * official)] if floor else sorted({official, 10})):
+                try:
+                    results.append(case(tmp, slug, name, limit, checker, "floor" if floor else "candidate"))
+                except (OSError, ValueError, KeyError) as error:
+                    results.append({"instance": name, "limit": limit, "error": str(error)})
+        save(path.parent / "tests.json", results)
+        return results
+
+
+def generate(root, slug, config, sender=openrouter):
+    """Run analyst, floor and one candidate with bounded feedback attempts."""
+    import tomllib
+
+    settings = tomllib.loads(config.read_text())["round"]
+    methods = settings["models"]
+    estimate = float(settings["reserve_per_call_usd"])
+    max_attempts = int(settings.get("candidate_attempts", 2))
+    require(1 <= max_attempts <= 10, "candidate_attempts must be in 1..10")
+    run = root / "runs" / slug
+    task = flow.read(root / "inputs" / slug / "task.json")
+    require(not (root / "generation" / (slug + ".py")).exists(), "Generation already selected; use a fresh root")
+    require(not (root / "exchange" / slug / "request.json").exists(), "Generation request already present")
+
+    def call(stage, attempt, prior, output, code):
+        used = {"problem": 0., "round": 0.}
+        for item in (root / "runs").glob("*/*/call.json"):
+            record = flow.read(item)
+            cost = record.get("spend_usd")
+            reserved = record["reserved_usd"] if cost is None else cost
+            used["round"] += reserved
+            if item.is_relative_to(run):
+                used["problem"] += reserved
+        remaining = min(settings["round_cap_usd"] - used["round"], settings["problem_cap_usd"] - used["problem"])
+        folder = run / f"{stage}-{attempt}"
+        request_path = folder / "request.json"
+        require(not request_path.exists(), f"Model stage output exists: {folder}")
+        save(request_path, training_request(root, slug, stage, prior))
+        return model_call(request_path, folder / output, methods[stage], remaining, estimate, sender, code)
+
+
+    call("analyst", 1, (), "analysis.txt", False)
+    analysis = (run / "analyst-1" / "analysis.txt").read_text()
+    call("floor", 1, (analysis,), "solve.py", True)
+    floor = run / "floor-1" / "solve.py"
+    require(all("error" not in row for row in check_source(root, slug, floor, floor=True)), f"{slug}: floor gate failed")
+    alternatives = [(floor, check_source(root, slug, floor))]
+    feedback = []
+    for attempt in range(1, max_attempts + 1):
+        try:
+            call("candidate", attempt, [analysis, floor.read_text(), *feedback], "solve.py", True)
+            answer = run / f"candidate-{attempt}" / "solve.py"
+            results = check_source(root, slug, answer, floor=True) + check_source(root, slug, answer)
+            save(answer.parent / "tests.json", results)
+        except (ValueError, SyntaxError, OSError, KeyError) as error:
+            feedback.append(str(error))
+            continue
+        alternatives.append((answer, results))
+        if all("error" not in row for row in results):
+            break
+        feedback.append(json.dumps(results))
+    eligible = [(path, results) for path, results in alternatives if all("error" not in row for row in results)]
+    require(eligible, f"{slug}: no candidate passed")
+    source, results = max(eligible, key=lambda item: score(task, item[1]))
+    target = root / "generation" / (slug + ".py")
+    target.parent.mkdir(exist_ok=True, parents=True)
+    shutil.copyfile(source, target)
+    request_path = root / "exchange" / slug / "request.json"
+    selection = flow.read(source.parent / "call.json")
+    require(not request_path.exists(), "Generation request already present")
+    request_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source.parent / "request.json", request_path)
+    save(run / "selected.json", {"algorithm_sha256": flow.sha(target), "model": selection["model"],
+                                 "spend_usd": selection["spend_usd"], "tests": results,
+                                 "selected_source": source.relative_to(root).as_posix()})
+    return results
+
+
+def record_chat(root, request_path, reply, model, select=False):
+    request = flow.read(request_path)
+    slug = request["task"]["slug"]
+    require(slug in slugs(root), "Unknown problem")
+    task = flow.read(root / "inputs" / slug / "task.json")
+    require(request["task"] == task, "Chat request task changed")
+    stage = request["stage"]
+    require(stage in {"analyst", "floor", "candidate"}, "Unknown chat stage")
+    require(not select or stage in {"floor", "candidate"}, "Only solver replies can be selected")
+    request_hash = flow.sha(request_path)
+    output = root / "runs" / slug / f"chat-{stage}-{request_hash[:16]}"
+    already_recorded = output.exists()
+    require(not already_recorded or select, "Chat reply already recorded")
+    raw = reply.read_text()
+    text = raw
+    if stage != "analyst":
+        match = re.fullmatch(r"\s*```(?:python)?\s*\n(.*?)\n```\s*", text, re.S)
+        if match:
+            text = match.group(1)
+        compile(text, str(reply), "exec")
+    source = output / ("analysis.txt" if stage == "analyst" else "solve.py")
+    if already_recorded:
+        record = flow.read(output / "call.json")
+        require(record["model"] == model and record["request_sha256"] == request_hash
+                and record["reply_sha256"] == flow.sha(reply)
+                and record["reply_sha256"] == flow.sha(output / "reply.txt")
+                and record["output_sha256"] == flow.sha(source), "Chat reply or provenance changed")
+    else:
+        output.mkdir(parents=True)
+        shutil.copyfile(request_path, output / "request.json")
+        shutil.copyfile(reply, output / "reply.txt")
+        source.write_text(text)
+        record = {"model": model, "request_sha256": request_hash, "reply_sha256": flow.sha(output / "reply.txt"),
+                  "output_sha256": flow.sha(source), "elapsed_s": None, "spend_usd": None, "at": timestamp()}
+        save(output / "call.json", record)
+    if stage == "analyst":
+        return output
+    checked = check_source(root, slug, source, floor=True)
+    if stage == "candidate" or select:
+        checked += check_source(root, slug, source)
+        save(output / "tests.json", checked)
+    require(all("error" not in row for row in checked), f"{slug}: chat reply failed checker or timing gate; see {output}")
+    if select:
+        target = root / "generation" / (slug + ".py")
+        request_target = root / "exchange" / slug / "request.json"
+        require(not target.exists() and not request_target.exists(), "A reply is already selected")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        request_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        shutil.copyfile(request_path, request_target)
+        save(root / "runs" / slug / "selected.json", {
+            "model": model, "spend_usd": None, "algorithm_sha256": flow.sha(target),
+            "tests": checked, "selected_source": source.relative_to(root).as_posix(),
+        })
+    return output
+
+
+def package(work):
+    lock = verify_work(work)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for slug in lock["problems"]:
+            entry = zipfile.ZipInfo(f"{slug}/solve.py", (1980, 1, 1, 0, 0, 0))
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, bytes_at(work, Path("algorithms") / slug / "solve.py"),
+                             compress_type=zipfile.ZIP_DEFLATED, compresslevel=flow.COMPRESS_LEVEL)
+    data = buffer.getvalue()
+    require(len(data) <= flow.MAX_ARCHIVE_BYTES, "Archive exceeds Main-track size limit")
+    return lock, data
+
+
+def ledger(work):
+    path = work / "ledger.json"
+    return flow.read(path) if path.exists() else []
+
+
+def submission_api():
+    # Uses the starter's API formats and client without modifying the starter.
+    from frontieror.api import api
+    return api
+
+
+def submit(work, image, requirements, api, confirm=input, now=None, wait=time.sleep, attempts=180):
+    require(image in {"python-3.12", "python-3.14"}, "Unsupported submission image")
+    require(not requirements or all(re.fullmatch(r"[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+", p)
+                                    for p in requirements.splitlines()), "Extra packages must be pinned")
+    clock = now or (lambda: datetime.now(UTC))
+    require(5 <= clock().astimezone(UTC).hour < 24, "Outside submission window")
+    lock, archive = package(work)
+    report = preflight(work)
+    require(report["passed"] and report["lock_sha256"] == flow.sha(work / "round-lock.json"), "Preflight unavailable or stale")
+    me = api.me()
+    require(me.get("submissions_left_today", 0) > 0, "No submissions left today")
+    require(set(lock["problems"]) == {p["slug"] for p in api.problems()}, "Current round coverage differs")
+    archive_hash = digest(archive)
+    phrase = f"yes {archive_hash[:12]}"
+    question = f"Submit {archive_hash} in {image}, packages {requirements or '(none)'}? Type {phrase}: "
+    require(confirm(question).strip() == phrase, "Submission declined")
+    require(5 <= clock().astimezone(UTC).hour < 24, "Submission window changed")
+    require(package(work) == (lock, archive), "Algorithms changed after confirmation")
+    queued = api.submit_main(archive, image, requirements, acknowledge_missing=False)
+    submission_id = queued["id"]
+    records = ledger(work)
+    entry = {"id": submission_id, "at": timestamp(), "archive_sha256": archive_hash,
+             "algorithms": {s: r["algorithm_sha256"] for s, r in lock["problems"].items()}, "result": queued}
+    records.append(entry)
+    save(work / "ledger.json", records)
+    versions = work / "versions"
+    versions.mkdir(exist_ok=True)
+    for slug, key in entry["algorithms"].items():
+        with zipfile.ZipFile(io.BytesIO(archive)) as packed:
+            (versions / (key + ".py")).write_bytes(packed.read(f"{slug}/solve.py"))
+    for _ in range(attempts):
+        result = api.submission(submission_id)
+        entry["result"] = result
+        save(work / "ledger.json", records)
+        if result["status"] in {"completed", "failed"}:
+            break
+        wait(10)
+    return entry
+
+
+def private_scores(entry):
+    for problem in entry["result"].get("problems", []):
+        scores = [i["score"] for i in problem.get("instances", [])
+                  if i.get("set") == "private" and isinstance(i.get("score"), (int, float))]
+        if scores:
+            yield problem["slug"], sum(scores) / len(scores)
+
+
+def status(work):
+    records = ledger(work)
+    if not records:
+        print("No recorded submissions.")
+        return
+    previous = dict(private_scores(records[-2])) if len(records) > 1 else {}
+    latest = records[-1]
+    print(latest["id"], latest["result"]["status"])
+    for slug, score in private_scores(latest):
+        print(slug, score, "change", score - previous[slug] if slug in previous else None)
+    for problem in latest["result"].get("problems", []):
+        for instance in problem.get("instances", []):
+            if instance.get("error") or instance.get("score") == 0:
+                print(problem["slug"], instance["name"], instance.get("error") or "zero")
+
+
+def champion(work, destination):
+    lock = verify_work(work)
+    best = {}
+    for entry in ledger(work):
+        if entry["result"]["status"] != "completed":
+            continue
+        for slug, score in private_scores(entry):
+            if slug not in best or score > best[slug][0]:
+                best[slug] = score, entry["algorithms"][slug]
+    require(set(best) == set(lock["problems"]), "No complete privately scored champion")
+    require(not destination.exists(), "Champion target already exists")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for slug, (_, key) in sorted(best.items()):
+            data = bytes_at(work, Path("versions") / (key + ".py"))
+            require(digest(data) == key, f"{slug}: champion algorithm changed")
+            entry = zipfile.ZipInfo(f"{slug}/solve.py", (1980, 1, 1, 0, 0, 0))
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED,
+                             compresslevel=flow.COMPRESS_LEVEL)
+    archive_bytes = buffer.getvalue()
+    require(len(archive_bytes) <= flow.MAX_ARCHIVE_BYTES, "Champion exceeds Main-track size limit")
+    with destination.open("xb") as stream:
+        stream.write(archive_bytes)
+
+
+def measure_command(command, usage):
+    return [sys.executable, "-B", "-c", """
+import resource
+import runpy
+import sys
+from pathlib import Path
+
+usage = Path(sys.argv[1])
+sys.argv = sys.argv[2:]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+finally:
+    peak = max(resource.getrusage(who).ru_maxrss
+               for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
+    usage.write_text(str(peak))
+""", usage, *command[2:]]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    sub = parser.add_subparsers(dest="mode", required=True)
+    command = sub.add_parser("intake")
+    command.add_argument("data", type=Path)
+    command = sub.add_parser("freeze")
+    command.add_argument("--model", default="gpt-6.2-sol")
+    for name in ("replay", "preflight", "status", "submit", "champion"):
+        command = sub.add_parser(name)
+        command.add_argument("work", type=Path)
+        if name == "submit":
+            command.add_argument("--image", choices=("python-3.12", "python-3.14"), default="python-3.12")
+            command.add_argument("--requirements", type=Path)
+        if name == "champion":
+            command.add_argument("archive", type=Path)
+    command = sub.add_parser("request")
+    command.add_argument("slug")
+    command.add_argument("stage", choices=("analyst", "floor", "candidate"))
+    command.add_argument("output", type=Path)
+    command.add_argument("--prior", type=Path, action="append", default=[])
+    command = sub.add_parser("record-chat")
+    command.add_argument("request", type=Path)
+    command.add_argument("reply", type=Path)
+    command.add_argument("--model", required=True)
+    command.add_argument("--select", action="store_true")
+    command = sub.add_parser("generate")
+    command.add_argument("slug")
+    command.add_argument("config", type=Path)
+    command = sub.add_parser("model")
+    command.add_argument("request", type=Path)
+    command.add_argument("output", type=Path)
+    command.add_argument("--model", required=True)
+    command.add_argument("--cap", type=float, required=True)
+    command.add_argument("--estimate", type=float, required=True)
+    command.add_argument("--text", action="store_true")
+    args = parser.parse_args(argv)
+    if args.mode == "intake":
+        starter_intake(args.data, args.root)
+    elif args.mode == "freeze":
+        lock = freeze(args.root, args.model)
+        print(f"Frozen {len(lock['problems'])} problem responses")
+    elif args.mode == "replay":
+        return int(not replay(args.root, args.work)["passed"])
+    elif args.mode == "preflight":
+        return int(not preflight(args.work)["passed"])
+    elif args.mode == "status":
+        status(args.work)
+    elif args.mode == "submit":
+        require(sys.stdin.isatty(), "Submission requires an interactive terminal for fresh confirmation")
+        requirements = args.requirements.read_text().strip() if args.requirements else None
+        print(submit(args.work, args.image, requirements, submission_api())["id"])
+    elif args.mode == "champion":
+        champion(args.work, args.archive)
+    elif args.mode == "request":
+        require(args.slug in slugs(args.root), "Unknown problem")
+        save(args.output, training_request(args.root, args.slug, args.stage, [p.read_text() for p in args.prior]))
+    elif args.mode == "record-chat":
+        print(record_chat(args.root, args.request, args.reply, args.model, args.select))
+    elif args.mode == "generate":
+        require(args.slug in slugs(args.root), "Unknown problem")
+        generate(args.root, args.slug, args.config)
+    elif args.mode == "model":
+        model_call(args.request, args.output, args.model, args.cap, args.estimate, code=not args.text)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, KeyError, SyntaxError) as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)
