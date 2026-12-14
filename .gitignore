@@ -229,5 +229,6 @@ exchange/
 results/
 history/
 *.zip
+*.npz
 .env*
 MANIFEST.json
