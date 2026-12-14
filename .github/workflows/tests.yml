@@ -21,6 +21,15 @@ jobs:
         run: python -B tests/smoke.py
       - name: Published results, README tables and tracked files
         run: python -B tests/check_results.py
+      - name: Supervisor faults
+        run: |
+          python -B tests/supervisor09.py
+          python -B tests/memory09.py
+      - name: Round workflow, rehearsal and sampling
+        run: |
+          python -B tests/round_replay.py
+          python -B tests/rehearse09.py
+          python -B tests/sample09.py
       - name: Install the pinned solvers
         run: python -m pip install -r examples/requirements.txt
       - name: Crew comparison against the independent optimum
