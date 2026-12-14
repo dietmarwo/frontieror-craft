@@ -43,7 +43,8 @@ def readme_tables(text):
     """Each results table in the README, paired with the raw file linked after it."""
     tables = []
     for block in re.split(r'\n(?=\| Legs \|)', text)[1:]:
-        rows = [[c.strip() for c in line.strip('|').split('|')] for line in block.splitlines()
+        table = block.split('\n\n')[0]
+        rows = [[c.strip() for c in line.strip('|').split('|')] for line in table.splitlines()
                 if re.match(r'\|\s*\d', line)]
         link = re.search(r'\]\((examples/crew-results[\w.-]*\.json)\)', block)
         assert rows and link, 'a results table needs a link to its raw timings'

@@ -82,14 +82,80 @@ Review generated code and run only trusted files in an isolated execution enviro
 - **Environment.** Solvers and checkers see only the variables listed as `PASS_ENV` in `framework/flow.py`, such as `PATH`, `HOME` and `PYTHONPATH`, and thread counts such as `OMP_NUM_THREADS`. Name further variables, separated by commas, in `FLOW_PASS_ENV`. Tokens in files remain readable.
 - **Reproducible archive.** The ZIP has fixed metadata, so the same zlib build produces the same bytes. Python builds linked against zlib-ng compress to different bytes than builds with zlib. `results/run.json` therefore also records a digest of the entry names and uncompressed contents. `verify` accepts a rebuild that matches this digest and says when the bytes differ. Upload the recorded `candidate.zip`, not a rebuilt one.
 
+## Supervised solvers
+
+`framework/assemble.py` builds one standalone `solve.py` from a generated solver, a checker and `framework/supervisor.py`. The result has no other files and uses only the standard library around the solver.
+
+```sh
+python -B framework/assemble.py SOURCE CHECKER TARGET --sense minimize
+```
+
+Use `--sense maximize` where needed. Pass `-` for the checker when the solver supplies `validate(instance, answer)`.
+
+A generated solver defines `floor(instance)` and `improve(instance, start, deadline, publish)`. It calls `publish(answer)` for its first feasible answer and for every improvement, and `prove(reason)` only with a certificate of global optimality. `validate` returns `feasible` and `computed_objective_value`. It is needed when no checker is available or the checker depends on other files.
+
+The supervisor does the following.
+
+- **Two processes.** The parent never runs solver code. The solver runs in a child with its own process group.
+- **Checked answers only.** Each published answer goes through the checker, run as a script, or through `validate`. The objective is the recomputed one. An accepted improvement is written at once by atomic rename.
+- **Deadlines.** The solver is told a soft deadline. At the hard deadline the parent stops the whole group and exits with the best checked answer.
+
+| Limit | Soft deadline | Hard deadline |
+|---:|---:|---:|
+| 10 s | 6.75 s | 8.25 s |
+| 60 s | 51.75 s | 55.75 s |
+| 300 s | 284.75 s | 292.75 s |
+
+- **Floor retry.** If the child ends without a checked answer, the parent runs the floor alone in the time that is left.
+- **Memory.** The parent stops the child when its processes reach 3.4 GB. Where the kernel reports proportional sizes, memory shared between a solver and a worker it forked counts once.
+- **Exit status.** 0 with a checked answer, 1 without one. A supervisor error or a slow cleanup after a published answer still ends with status 0.
+- **Log.** Standard error carries one JSON line per event. A run ends with `proof`, `deadline` or `early_stop`.
+
+The supervisor needs Linux and `/proc`. It is not a sandbox. Local timings and memory figures depend on the host.
+
+## Round workflow
+
+`framework/round.py` keeps a round replayable. Requests, replies and selected solvers are hashed. A frozen workspace can be rebuilt and tested in an empty directory. Run it against a workspace outside this checkout. Inputs, model exchanges, generated solvers, results and credentials belong there.
+
+| Command | Purpose |
+|---|---|
+| `round.py --root WORK intake STARTER_DATA` | Normalize the data of an initialized starter workspace. |
+| `round.py --root WORK request SLUG STAGE REQUEST.json` | Prepare an analyst, floor or candidate request. `--prior FILE` adds earlier work or test feedback. |
+| `round.py --root WORK record-chat REQUEST.json REPLY --model MODEL` | Record and hash a chat reply and test it. `--select` selects a passing solver reply. |
+| `round.py --root WORK generate SLUG CONFIG.toml` | Run analyst, floor and one candidate through a model API, within spending caps. |
+| `round.py --root WORK freeze --model MODEL` | Bind selected sources, inputs and the framework to the assembled solver hashes. |
+| `round.py --root WORK replay EMPTY_DIR` | Rebuild and test a frozen workspace offline. A passing replay writes `candidate.zip`. |
+| `round.py preflight REPLAY_DIR` | Check hashes and run every public case at its official limit and at 10 seconds. |
+| `round.py submit REPLAY_DIR` | Submit through the installed starter client after a typed confirmation. |
+| `round.py status REPLAY_DIR`, `round.py champion REPLAY_DIR ARCHIVE` | Read the run ledger. Assemble the best privately scored version of each problem. |
+
+**Tested with mocks only.** The model client, the starter intake and the submission path have run against fake clients and fixtures. No real model request or submission has gone through them. The model client needs `OPENROUTER_API_KEY`. `submit` needs the starter client, a token and an interactive terminal.
+
+## Rehearsal
+
+`framework/sample.py PUBLIC_INDEX.json SAMPLE_DIR` fetches a bounded sample of 24 tasks from a pinned revision of the public FrontierOR benchmark: instances, checkers, schemas, descriptions and reference objectives. It uses `curl` over HTTPS. It leaves out the practice tasks, formulations and reference implementations.
+
+`framework/rehearse.py REPLAY_DIR CATALOG.json REPORT.json` runs a frozen workspace on every instance at 10, 60 and 300 seconds and scores each accepted answer against its reference. The pass gate is 95% of runs accepted within 12 hours.
+
 ## Tests
 
 ```sh
 python -B tests/smoke.py
 python -B tests/check_results.py
+python -B tests/supervisor09.py
+python -B tests/memory09.py
+python -B tests/round_replay.py
+python -B tests/rehearse09.py
+python -B tests/sample09.py
 ```
 
-The second test needs no solver. It regenerates the 30 crew models, recomputes each optimum by enumeration and confirms that every published solve reached it. It recomputes both tables above from the raw timings. It also fails if the repository tracks an archive, a credential file or a local exchange folder. Both tests and the comparison run on every pull request.
+None of them needs a solver package, a network or a credential.
+
+- `check_results.py` regenerates the 30 crew models, recomputes each optimum by enumeration and confirms that every published solve reached it. It recomputes both tables above from the raw timings. It also fails if the repository tracks an archive, a credential file or a local exchange folder.
+- `supervisor09.py` and `memory09.py` run assembled solvers through faults: a hanging descendant, a crash after publication, memory pressure, an infeasible answer, an ignored deadline, a failed first attempt, a proof, an improvement followed by a hang, a forked worker, and checkers written as plain scripts or ending in `sys.exit`.
+- `round_replay.py`, `rehearse09.py` and `sample09.py` use original synthetic tasks, fake model and submission clients and mocked downloads.
+
+All seven tests and the comparison run on every pull request.
 
 ## License
 
