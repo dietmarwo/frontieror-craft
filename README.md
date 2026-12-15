@@ -170,7 +170,7 @@ None of them needs a solver package, a network or a credential.
 - `supervisor09.py` and `memory09.py` run assembled solvers through faults: a hanging descendant, a crash after publication, memory pressure, an infeasible answer, an ignored deadline, a failed first attempt, a proof, an improvement followed by a hang, a forked worker, and checkers written as plain scripts or ending in `sys.exit`.
 - `round_replay.py`, `rehearse09.py` and `sample09.py` use original synthetic tasks, fake model and submission clients and mocked downloads.
 
-All seven tests and the comparison run on every pull request.
+Pull requests also run the [pinned Craft integration tests](AUTOMATION.md#using-the-published-craft-packages) in a separate Python environment.
 
 ## License
 

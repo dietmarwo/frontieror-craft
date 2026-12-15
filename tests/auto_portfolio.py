@@ -86,6 +86,82 @@ class PortfolioTests(unittest.TestCase):
             self.assertEqual(backends(select(profile('routing', *blocked), package, 60)), ['python'])
         self.assertEqual(backends(select(model, ['vrp-craft==0.2.0'], 60)), ['python'])
 
+    def test_pinned_strategies_and_conflicting_features(self):
+        pins = ['vrp-craft==0.4.0', 'scheduling-craft==0.1.0a4', 'lp-ip-craft==0.37.0']
+        cases = (
+            ('divisible-delivery-pickup', 'routing',
+             ('pickup_delivery', 'separate_pickup_delivery', 'unlimited_fleet', 'divisible'), 'split_demands'),
+            ('divisible-delivery-pickup', 'routing',
+             ('pickup_delivery', 'separate_pickup_delivery', 'unlimited_fleet'), 'paired_pickup_delivery'),
+            ('rich-routing', 'routing', ('required_edges', 'heterogeneous_fleet'), 'open_routes'),
+            ('rich-routing', 'routing', ('required_edges', 'robust_capacity', 'budgeted_uncertainty'), 'demand_scenarios'),
+            ('rich-routing', 'routing', ('robust_capacity', 'demand_scenarios', 'scenarios'), 'travel_uncertainty'),
+            ('fixed-job-shop', 'scheduling', ('job_shop', 'weighted_tardiness'), 'machine_downtime'),
+            ('parallel-completion', 'scheduling',
+             ('parallel_machines', 'weighted_completion', 'nonidentical_machines'), 'setup_times'),
+            ('parallel-load', 'scheduling', ('parallel_machines', 'load_deviation', 'load_balance'), 'makespan'),
+            ('project-rcpsp', 'scheduling',
+             ('project_scheduling', 'renewable_resources', 'project_delay', 'multimode'), 'resource_calendar'),
+            ('project-calendar', 'scheduling',
+             ('project_scheduling', 'period_resource_budget', 'makespan', 'resource_calendar'), 'machine_downtime'),
+            ('shift-roster', 'scheduling', ('shift_roster',), 'unsupported_scheduling_objective'),
+            ('nurse-roster', 'scheduling', ('shift_roster', 'nurse_roster'), 'resource_calendar'),
+            ('duty-partition', 'exact_cover', ('duty_partition', 'exact_partition', 'binary'), 'set_covering'),
+            ('partition-repair', 'exact_cover', ('exact_partition',), 'set_covering'),
+            ('binary-selection', 'knapsack', ('binary_selection', 'conflicts'), 'nonlinear'),
+            ('binary-selection', 'graph', ('independent_set', 'conflicts'), 'clique'),
+            ('binary-clique', 'graph', ('clique', 'binary'), 'set_packing'),
+            ('binary-assignment', 'packing', ('bin_packing', 'multidimensional'), 'geometric_packing'),
+            ('binary-assignment', 'assignment', ('generalized_assignment',), 'quadratic'),
+            ('quadratic-selection', 'integer', ('quadratic', 'binary', 'conflicts'), 'nonlinear'),
+            ('scenario-recourse', 'facility_location',
+             ('two_stage', 'continuous_recourse', 'scenarios', 'stochastic', 'integer', 'divisible'), 'integer_recourse'),
+            ('budgeted-robust', 'linear', ('budgeted_uncertainty', 'budgeted_rows', 'robust'), 'stochastic'),
+            ('repeated-lp', 'linear', ('repeated_lp',), 'integer'),
+        )
+        for strategy, family, features, conflicting in cases:
+            with self.subTest(strategy=strategy, features=features):
+                problem = profile(family, *features)
+                long = select(problem, pins, 60)
+                self.assertEqual(long['primary']['id'], strategy)
+                self.assertEqual(long, select(problem, pins[::-1], 60))
+                self.assertEqual(len(backends(long)), len(set(backends(long))))
+                for plan in (select(problem, pins, 10),
+                             select(profile(family, *features, confidence='medium'), pins, 60)):
+                    self.assertEqual(plan['primary']['backend'], 'python')
+                    self.assertEqual(plan['alternatives'][0]['id'], strategy)
+                self.assertEqual(backends(select(profile(family, *features, confidence='low'), pins, 60)),
+                                 ['python'])
+                for declarations in ([], list(PACKAGES),
+                                     ['vrp-craft==0.2.0', 'scheduling-craft==0.1.0a3', 'lp-ip-craft==0.35.0']):
+                    self.assertNotIn(strategy, [option['id'] for option in ranked(select(problem, declarations, 60))])
+                mixed = select(profile(family, *features, conflicting), pins, 60)
+                self.assertNotIn(strategy, [option['id'] for option in ranked(mixed)])
+
+    def test_specialized_eligibility_requires_the_model_and_objective(self):
+        packages = ['vrp-craft==0.4.0', 'scheduling-craft==0.1.0a4', 'lp-ip-craft==0.37.0', 'highspy']
+        near_misses = (
+            profile('routing', 'time_windows', 'robust_capacity'),
+            profile('routing', 'required_edges', 'budgeted_uncertainty'),
+            profile('routing', 'time_windows', 'robust_capacity', 'budgeted_uncertainty', 'scenarios'),
+            profile('routing', 'time_windows', 'travel_uncertainty'),
+            profile('routing', 'time_windows', 'fixed_fleet', 'unlimited_fleet'),
+            profile('routing', 'time_windows', 'single_depot', 'multiple_depots'),
+            profile('scheduling', 'parallel_machines', 'makespan'),
+            profile('scheduling', 'parallel_machines', 'load_balance'),
+            profile('scheduling', 'project_scheduling', 'multimode', 'renewable_resources', 'makespan'),
+            profile('scheduling', 'project_scheduling', 'resource_calendar', 'makespan'),
+            profile('linear', 'two_stage', 'scenarios'),
+            profile('linear', 'stochastic', 'scenarios'),
+            profile('integer', 'robust', 'budgeted_uncertainty'),
+            profile('integer', 'nonlinear'),
+            profile('integer', 'quadratic'),
+            profile('packing', 'bin_packing', 'geometric_packing'),
+        )
+        for problem in near_misses:
+            with self.subTest(problem=problem):
+                self.assertEqual(backends(select(problem, packages, 60)), ['python'])
+
     def test_invalid_capabilities_and_budgets(self):
         problem = profile('integer')
         for packages in ('ortools', ['python'], ['ortools>=9'], ['ortools==9.*'], ['ortools==9junk'], ['ortools=='],

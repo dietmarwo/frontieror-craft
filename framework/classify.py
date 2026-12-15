@@ -17,7 +17,7 @@ FAMILIES = {
         ("visit sequence", 2, r"visits?|visited|serve[sd]?", r"stops?|customers?|cities|depots?", r"travel|tours?|routes?"),
     ),
     "scheduling": (
-        ("named scheduling model", 3, r"job shop|flow shop|open shop|parallel machines?|project schedul\w+|unit commitment|timetabling|crew rostering"),
+        ("named scheduling model", 3, r"job shop|flow shop|open shop|parallel machines?|project schedul\w+|rcpsp|shift roster\w*|nurse (?:rostering|scheduling|roster)|unit commitment|timetabling|crew rostering"),
         ("jobs on resources", 3, r"jobs?|operations?|tasks?|shifts?", r"machines?|processors?|workers?|resources?",
          r"durations?|processing times?|start times?|makespan|schedule[sd]?"),
         ("schedule timing", 2, r"makespan|sequence dependent setup|shift scheduling|machine schedule|machine of"),
@@ -51,7 +51,7 @@ FAMILIES = {
         ("assignment output", 2, r"assignment|matching", r"columns?|assigned to|cost matrix|costs"),
     ),
     "packing": (
-        ("named packing model", 3, r"bin packing|strip packing|rectangle packing|set packing|cutting stock|container loading|pallet loading"),
+        ("named packing model", 3, r"bin packing|bin capacit(?:y|ies)|strip packing|rectangle packing|set packing|cutting stock|container loading|pallet loading"),
         ("items in containers", 3, r"items?|pieces?|rectangles?|boxes?|products?", r"bins?|containers?|pallets?|strips?", r"sizes?|dimensions?|capacit(?:y|ies)|pack(?:ed|ing)?|widths?"),
         ("nonoverlapping pieces", 2, r"non overlap|nonoverlap|overlap|placements?", r"rectangles?|boxes?|pieces?", r"widths?|heights?|dimensions?"),
     ),
@@ -72,13 +72,14 @@ FAMILIES = {
          r"orders?|demand|prices?|sales|stockouts?"),
     ),
     "linear": (
-        ("linear model", 3, r"linear program(?:ming)?|linear optimization|linear objective|continuous variables"),
+        ("linear model", 3, r"linear program(?:s|ming)?|linear optimization|linear objective|continuous variables|repeated lp solves?|sequence of related lps"),
         ("matrix model", 2, r"constraint matrix|coefficient matrix|objective coefficients", r"constraints?|bounds?|cost vector|right hand side"),
     ),
     "integer": (
         ("integer model", 3, r"mixed integer|integer program(?:ming)?|integer optimization|milp|mip|ilp|binary variables?|integer variables?"),
         ("discrete decision variables", 2, r"binary|integers?|integrality", r"variable(?:s| values)|decision variables?|variable types?"),
         ("set covering model", 3, SET_COVERING),
+        ("binary subset model", 3, r"binary (?:selection|quadratic program(?:ming)?)|quadratic (?:unconstrained )?binary optimization|qubo"),
     ),
 }
 
@@ -107,7 +108,7 @@ FEATURES = {
     "open_routes": (r"open routes?|open vehicle routing|need not return|do not return to (?:the )?depot",),
     "service_times": (r"service times?|service durations?",),
     "route_duration": (r"route durations?|route time limits?|maximum route times?",),
-    "multidimensional": (r"multi dimensional|multidimensional|multiple (?:dimensions?|capacity constraints?)",),
+    "multidimensional": (r"multi dimensional|multidimensional|multiple (?:dimensions?|capacity dimensions?|capacity constraints?)",),
     "optional_jobs": (r"optional (?:jobs?|tasks?|operations?)|rejected (?:jobs?|tasks?)|select a subset of jobs",),
     "nonidentical_machines": (r"unrelated (?:parallel )?machines?|non identical machines?|nonidentical machines?|machine dependent (?:durations?|processing times?)",),
     "setup_times": (r"setup times?|changeover times?|sequence dependent setups?",),
@@ -118,6 +119,112 @@ FEATURES = {
     "job_shop": (r"job shop",),
     "duty_partition": (r"duty partition|set partitioning over (?:a )?(?:given |supplied )?(?:crew )?duties",),
 }
+
+# Alternatives describe the same decision structure in prose or data fields.
+STRUCTURAL_FEATURES = {
+    "robust_capacity": (
+        (r"robust (?:vehicle |route )?(?:capacity|load)(?: constraints?)?",),
+        (r"(?:worst case|maximum possible) (?:route |vehicle )?(?:demands?|loads?)", r"capacit(?:y|ies)"),
+        (r"demand (?:uncertainty|scenarios?|deviations?)|uncertain (?:customer )?demands?",
+         r"capacity (?:must hold|constraints? must hold) (?:in|for) (?:all|every|each)"),
+    ),
+    "budgeted_uncertainty": (
+        (r"budgeted (?:demand )?uncertainty|budget of uncertainty|uncertainty budget",),
+        (r"gamma", r"(?:coefficient|demand) deviations?"),
+    ),
+    "budgeted_rows": (
+        (r"budgeted (?:robust )?(?:rows?|coefficients?|constraints?)",),
+        (r"(?:coefficient|row) deviations?|uncertain (?:row |constraint )?coefficients?",
+         r"uncertainty budgets?|budgeted uncertainty|gamma"),
+    ),
+    "demand_scenarios": ((r"(?:customer )?demand scenarios?|scenario demands?",),),
+    "travel_uncertainty": ((r"uncertain travel (?:times?|costs?)|travel (?:time |cost )?uncertainty|travel (?:time |cost )?scenarios?",),),
+    "unrecognized_uncertainty": (
+        (r"distributionally robust|ellipsoidal uncertainty|chance constraints?|correlated uncertainty|interval uncertainty",),
+    ),
+    "parallel_machines": ((r"parallel (?:machines?|processors?)",),
+                          (r"identical (?:machines?|processors?)", r"assign|schedule|processing times?")),
+    "weighted_completion": ((r"weighted (?:job )?completion (?:times?|objective)|sum of (?:the )?weighted completion",),),
+    "makespan": ((r"makespan|maximum completion time|time to finish all jobs",),),
+    "project_scheduling": (
+        (r"project schedul\w+|rcpsp|resource constrained project",),
+        (r"project (?:activities|tasks)|project durations?", r"precedence|predecessors?|finish to start"),
+    ),
+    "multimode": ((r"multi mode|multimode|execution modes?|activity modes?|modes per activity",),),
+    "resource_calendar": ((r"resource calendars?|calendar capacities|period specific (?:resource )?capacit(?:y|ies)|varying resource capacit(?:y|ies)",),),
+    "project_delay": ((r"total project delay|sum of (?:the )?project (?:completion )?delays?|delays? (?:above|beyond) (?:the )?critical paths?",),),
+    "load_deviation": ((r"normalized euclidean norm|relative (?:rms|root mean square)|coefficient of variation",
+                        r"(?:machine )?loads?|workloads?"),),
+    "period_resource_budget": (
+        (r"partially renewable resources?",),
+        (r"(?:total )?(?:resource )?(?:consumption|usage) budgets?", r"specified periods?|resource periods?|sets? of periods?"),
+    ),
+    "renewable_resources": ((r"renewable (?:resources?|capacit(?:y|ies))",),),
+    "machine_downtime": ((r"machine downtime|machine (?:outages?|blackouts?|unavailability|calendars?)|maintenance windows?",),),
+    "unsupported_scheduling_objective": (
+        (r"(?:minimi[sz]e|objective is|objective) (?:the )?(?:(?:total |maximum )?tardiness|(?:total |maximum |weighted )?(?:lateness|earliness|flow time|operating cost|energy consumption|number of late jobs))",),
+    ),
+    "shift_roster": (
+        (r"shift roster|shift rostering", r"workers?|employees?|staff(?:ing)?|coverage|demand"),
+        (r"assign(?:ing|ment)? (?:[a-z]+ ){0,4}(?:workers?|employees?|staff|technicians?) (?:[a-z]+ ){0,3}shifts?",
+         r"coverage|staffing requirements?|shift demands?|cover (?:each|every|all)"),
+        (r"shift (?:demands?|coverage|requirements?)", r"worker availability|eligible workers?|employee availability"),
+    ),
+    "nurse_roster": (
+        (r"nurse (?:rostering|roster|scheduling)", r"shifts?|staffing|coverage|demand"),
+        (r"nurses?", r"assign(?:ing|ment)?|roster(?:ing)?", r"shift (?:coverage|requirements?|demands?)|cover (?:each|every|all) shift"),
+    ),
+    "binary_selection": (
+        (r"binary selection|selected items?|(?:choose|select) (?:a )?subset of items", r"profits?|values?|rewards?|weights?|conflicts?|capacity"),
+        (r"(?:choose|select) items?|knapsack", r"profits?|values?|rewards?|weights?"),
+        (r"binary (?:decision )?variables?", r"pairwise (?:profits?|bonuses?)|quadratic (?:profits?|objective)"),
+    ),
+    "conflicts": (
+        (r"(?:item|pairwise) conflicts?|conflict (?:pairs?|edges?|graph|matrix|constraints?)|incompatible (?:pairs?|items?)|mutually exclusive",),
+        (r"conflicts?", r"cannot (?:both be|be jointly)|at most one|selected together"),
+    ),
+    "independent_set": ((r"(?:maximum|weighted|select|find|choose) (?:weight )?(?:an? )?independent set|independent set problem",),),
+    "clique": ((r"(?:maximum|weighted|select|find|choose) (?:weight )?(?:an? )?clique|clique problem",),),
+    "bin_packing": ((r"bin packing|fewest bins|minimum number of bins",),
+                    (r"bin capacit(?:y|ies)", r"item sizes?|piece sizes?")),
+    "geometric_packing": (
+        (r"(?:rectangle|geometric|two dimensional|three dimensional|[23] ?d|strip) (?:bin )?packing",),
+        (r"rectangles?|boxes?", r"widths?|heights?|dimensions?", r"placements?|rotation|overlap|non overlap|nonoverlap"),
+    ),
+    "quadratic": ((r"quadratic (?:binary|unconstrained binary|objective|profits?|rewards?|selection|knapsack|program(?:ming)?)|pairwise (?:profits?|bonuses?)|qubo",),),
+    "binary": ((r"binary (?:decision |selection )?variables?|binary (?:selection|optimization|quadratic program(?:ming)?)|qubo",),),
+    "fractional_selection": ((r"fractional knapsack|continuous (?:selection|knapsack)|fractions of items",),),
+    "nonlinear": (
+        (r"nonlinear (?:constraints?|programs?|programming)|cubic (?:objective|terms)|continuous quadratic|higher order terms",),
+        (r"continuous variables?", r"quadratic objective"),
+    ),
+    "set_packing": ((r"set packing|pairwise disjoint (?:sets?|subsets?)",),),
+    "generalized_assignment": ((r"generalized assignment",),),
+    "bin_dependent_loads": ((r"(?:bin|agent|worker) (?:dependent|specific) (?:loads?|weights?|resource use|consumption|sizes?|processing times?)",),),
+    "two_stage": ((r"two stage (?:stochastic|program(?:ming)?|optimization|model|recourse)|first stage decisions?", r"second stage|recourse"),),
+    "continuous_recourse": (
+        (r"continuous recourse|linear recourse|second stage (?:continuous|linear) (?:variables?|flows?|program|decisions?)",),
+    ),
+    "integer_recourse": (
+        (r"(?:integer|binary|discrete) recourse|second stage (?:integer|binary|discrete) (?:variables?|decisions?|program)",),
+    ),
+    "exact_partition": (
+        (r"exact cover|set partitioning",),
+        (r"cover(?:s|ed|ing)? (?:[a-z]+ ){0,5}exactly once|covered by exactly one",),
+    ),
+    "split_demands": (
+        (r"split (?:customer )?demands?|split deliver(?:y|ies)|splittable (?:customer )?demands?",),
+        (r"(?:customer )?demands? (?:may|can) be split",),
+    ),
+    "paired_pickup_delivery": (
+        (r"paired pickup(?: and)? deliver(?:y|ies)|dial a ride",),
+    ),
+    "repeated_lp": (
+        (r"repeated (?:linear programs?|lp solves?|lps)|sequence of (?:related )?(?:linear programs?|lp solves?|lps)|lp basis reuse",),
+        (r"linear programs?|lp solves?", r"same (?:constraint|coefficient) matrix|changing right hand sides"),
+    ),
+}
+
 
 SOURCE_WEIGHTS = {"statement": 4, "input_schema": 3, "output_schema": 3, "instances": 2, "checker": 1}
 GENERIC = {"integer", "linear"}
@@ -131,7 +238,11 @@ METADATA = {
 WORD = re.compile(r"[a-z0-9]+")
 CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 FIELD = re.compile(r"[a-zA-Z][a-zA-Z0-9_ -]{0,79}")
-NEGATION = re.compile(r"\b(?:no|without|ignore[sd]?) (?:any |the )?(?:[a-z]+ ){0,2}$")
+NEGATION = re.compile(
+    r"\b(?:no(?! longer| more than| limit)|without|ignore[sd]?|(?:is|are|do|does|will|must|need) not) "
+    r"(?:any |the )?(?:(?!and |or |but |instead |with )[a-z]+ ){0,3}$"
+)
+POST_NEGATION = re.compile(r"^ (?:is |are )?(?:not (?:required|allowed|present|used|supported)|excluded|ignored)\b")
 
 
 def normalize(text):
@@ -198,6 +309,20 @@ FAMILY_RULES = {
 FEATURE_RULES = {name: (patterns(terms),) for name, terms in FEATURES.items()}
 FEATURE_RULES["time_windows"] += (patterns((r"earliest (?:time|start|arrival)", r"latest (?:time|start|arrival)")),)
 FEATURE_RULES["stochastic"] += (patterns((r"scenarios?", r"probabilit(?:y|ies)|expected (?:cost|profit|objective)")),)
+FEATURE_RULES.update({
+    name: tuple(patterns(terms) for terms in alternatives)
+    for name, alternatives in STRUCTURAL_FEATURES.items()
+})
+FEATURE_RULES["duty_partition"] += (
+    patterns((r"(?:supplied|given|enumerated|candidate|selected) (?:driver |crew |staff )?duties",
+              FAMILIES["exact_cover"][1][2])),
+)
+SHARED_FACILITY_RECOURSE = patterns((
+    r"shared (?:set of )?(?:open facilities|facility openings)|same (?:set of )?facilities",
+    r"across (?:all )?scenarios|(?:for|in|per) (?:all |every |each )?scenarios?",
+    r"(?:probability weighted|expected) (?:sum of )?(?:shipping|transportation) costs?",
+))
+SCENARIO_SHIPMENTS = patterns((r"continuous (?:shipments?|flows?)", r"scenarios?"))
 PICKUP, DELIVERY = FEATURES["pickup_delivery"]
 SEPARATE = r"(?:different|separate) (?:vehicles|trucks|routes)"
 PAIR = rf"(?:{PICKUP}) (?:[a-z]+ ){{0,8}}(?:{DELIVERY})|(?:{DELIVERY}) (?:[a-z]+ ){{0,8}}(?:{PICKUP})"
@@ -211,7 +336,7 @@ SAME_VEHICLE = patterns((rf"(?:{PAIR}) (?:[a-z]+ ){{0,8}}(?:must|required to) (?
 def present(pattern, content):
     for match in pattern.finditer(content):
         prefix = content[max(0, match.start() - 40):match.start()]
-        if not NEGATION.search(prefix):
+        if not NEGATION.search(prefix) and not POST_NEGATION.match(content[match.end():]):
             return True
     return False
 
@@ -246,8 +371,11 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     feature_text = " | ".join(sample for source, sample in content.items() if source != "checker")
     features = sorted(name for name, rules in FEATURE_RULES.items()
                       if any(all(present(term, feature_text) for term in terms) for terms in rules))
-    if "separate_pickup_delivery" in features and present(SAME_VEHICLE, feature_text):
-        features.remove("separate_pickup_delivery")
+    if (all(present(term, content["statement"]) for term in SHARED_FACILITY_RECOURSE)
+            and all(present(term, content["output_schema"]) for term in SCENARIO_SHIPMENTS)):
+        features = sorted(set(features) | {"two_stage", "continuous_recourse"})
+    if present(SAME_VEHICLE, feature_text):
+        features = sorted((set(features) - {"separate_pickup_delivery"}) | {"paired_pickup_delivery"})
     # Commodity flows and shortest paths can be inputs to a location model.
     # Prefer an explicit site-selection witness when no decisions on arcs
     # are requested. Preserve the conflicting evidence and lower confidence.
@@ -277,6 +405,7 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
         if score - runner_up >= 5 and score >= 1.25 * runner_up:
             confidence = "high" if len(support) >= 2 and score >= 17 else "medium"
     return {
+        **({"objective": task["objective"]} if task.get("objective") in ("minimize", "maximize") else {}),
         "family": family,
         "features": features,
         "confidence": confidence,

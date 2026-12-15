@@ -1,0 +1,123 @@
+"""Trace each pinned recommendation from task text to the offline candidate prompt."""
+import json
+from pathlib import Path
+import sys
+import unittest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "framework"))
+import classify
+import portfolio
+import requests_auto
+
+PINS = (HERE / "requirements-craft.txt").read_text().splitlines()
+FLOOR = 'def floor(instance):\n    return {"objective_value": 0}\n'
+CASES = (
+    ("divisible-delivery-pickup", "Vehicle routing with an unlimited fleet. "
+     "Deliveries and pickups may use separate vehicles.", "vrpddp"),
+    ("rich-routing", "Vehicle routing with time windows and a heterogeneous fleet.", "rich"),
+    ("rich-routing", "Capacitated arc routing. Serve each required edge once.", "rich"),
+    ("rich-routing", "Vehicle routing with robust capacity under budgeted demand uncertainty.", "Budgeted"),
+    ("rich-routing", "Vehicle routing with robust capacity for all demand scenarios.", "Scenarios"),
+    ("fixed-job-shop", "Job shop scheduling with fixed machines and weighted tardiness.", "JobShop"),
+    ("parallel-completion", "Parallel machines. Minimize total weighted completion time.", "WeightedCompletion"),
+    ("parallel-load", "Load balancing on identical parallel machines. Minimize the normalized Euclidean norm of load deviations from mean machine load.", "LoadBalance"),
+    ("project-rcpsp", "Multi-mode resource-constrained project scheduling with renewable resources. Minimize total project delay.",
+     "MultimodeRCPSP"),
+    ("project-calendar", "Project scheduling with partially renewable resources and a resource calendar "
+     "limiting total consumption over selected periods. Minimize makespan.", "CalendarProject"),
+    ("shift-roster", "Shift rostering for employees with coverage penalties and forbidden shift successions.",
+     "ShiftRoster"),
+    ("nurse-roster", "Nurse rostering with minimum coverage by shift and skill.", "NurseScheduling"),
+    ("duty-partition", "Set partitioning over supplied crew duties. Cover each trip exactly once.", "DutyPartition"),
+    ("binary-selection", "Knapsack with item conflicts. Maximize profits under a weight limit.", "solve_selection"),
+    ("binary-selection", "Find a maximum weight independent set on a graph with conflict edges.", "solve_selection"),
+    ("binary-clique", "Find a maximum weight clique in an undirected graph.", "clique_edges"),
+    ("binary-assignment", "Bin packing. Minimize bins used for items with sizes and conflicts.", "solve_assignment"),
+    ("quadratic-selection", "Quadratic knapsack with binary variables and pairwise profits.", "quadratic"),
+    ("quadratic-selection", "Quadratic unconstrained binary optimization.", "quadratic"),
+    ("binary-selection", "Set packing. Select pairwise disjoint subsets.", "solve_selection"),
+    ("partition-repair", "Set partitioning. Cover each element exactly once at minimum cost.", "residual_fallback"),
+    ("scenario-recourse", "Two-stage stochastic linear program with continuous recourse in each scenario.",
+     "ScenarioRecourse"),
+    ("budgeted-robust", "Robust linear program with budgeted uncertainty in row coefficients and uncertain constraint coefficients.", "budget"),
+    ("repeated-lp", "Repeated LP solves for a linear program with changing row bounds.", "LpSession"),
+)
+
+
+def context(statement, *, schema="", seconds=60, packages=PINS, stage="candidate"):
+    task = dict(statement=statement, input_schema=schema, instances=["x.json"], seconds=seconds,
+                objective="maximize" if "Maximize" in statement or "maximum" in statement else "minimize")
+    profile = classify.classify(task, [{}], "")
+    strategies = portfolio.select(profile, packages, seconds)
+    request = requests_auto.build(task, "", [{}], profile, strategies, packages, {}, {}, stage, 1,
+                                  floor=FLOOR if stage == "candidate" else None)
+    return json.loads(request["messages"][1]["content"])
+
+
+class Integration(unittest.TestCase):
+    def test_applicable_guides(self):
+        versions = dict(pin.split("==") for pin in PINS)
+        for strategy, statement, api in CASES:
+            with self.subTest(statement=statement):
+                data = context(statement)
+                guide = next((g for g in data.get("api_guides", []) if g["id"] == strategy), None)
+                self.assertIsNotNone(guide, (data["classification"], data["portfolio"]["primary"]["id"]))
+                self.assertEqual(guide["version"], versions[guide["backend"]])
+                self.assertIn(api, guide["guidance"])
+                self.assertEqual(data, context(statement, packages=PINS[::-1]))
+                self.assertNotIn("api_guides", context(statement, stage="floor"))
+                self.assertNotIn("api_guides", context(statement, packages=[]))
+
+    def test_stable_vrpddp_primary_and_short_budget(self):
+        statement = CASES[0][1]
+        schema = "Depot, vehicles, distance matrix and routes serving customers."
+        long = context(statement, schema=schema)
+        self.assertEqual(long["portfolio"]["primary"]["id"], "divisible-delivery-pickup")
+        short = context(statement, schema=schema, seconds=10)
+        self.assertEqual(short["portfolio"]["primary"]["backend"], "python")
+        self.assertEqual(short["api_guides"][0]["id"], "divisible-delivery-pickup")
+
+    def test_implied_recourse_with_shared_openings(self):
+        task = dict(statement="Choose the same facilities in every scenario. Minimize opening costs plus "
+                    "the expected transportation costs.", objective="minimize",
+                    input_schema="Facilities with opening costs and scenarios with probabilities.",
+                    output_schema="Binary numbers for open facilities and a scenario table of continuous flows.")
+        profile = classify.classify(task, [], "")
+        self.assertEqual(portfolio.select(profile, PINS, 60)["primary"]["id"], "scenario-recourse")
+        task["output_schema"] = "For each scenario return integer recourse decisions."
+        profile = classify.classify(task, [], "")
+        self.assertEqual(portfolio.select(profile, PINS, 60)["primary"]["backend"], "python")
+
+    def test_reversed_objectives(self):
+        for statement, objective, strategy in (
+            ("Find a maximum clique on a graph.", "minimize", "binary-clique"),
+            ("Job shop scheduling with weighted tardiness.", "maximize", "fixed-job-shop"),
+            ("Vehicle routing with service time windows.", "maximize", "rich-routing"),
+        ):
+            with self.subTest(statement=statement):
+                profile = classify.classify(dict(statement=statement, objective=objective), [], "")
+                options = portfolio.select(profile, PINS, 60)
+                self.assertNotIn(strategy, [s["id"] for s in [options["primary"], *options["alternatives"]]])
+
+    def test_near_misses(self):
+        for statement in (
+            "Dial-a-ride vehicle routing with pickup and delivery time windows and maximum ride times.",
+            "Vehicle routing with time windows and uncertain travel times under worst case conditions.",
+            "Parallel machines with sequence dependent setup times and weighted completion time.",
+            "Rectangle packing in two dimensions with widths and heights.",
+            "2D bin packing with rotation.",
+            "Fractional knapsack with item weights and profits.",
+            "Generalized assignment with agent-dependent weights.",
+            "Project scheduling with a resource calendar for machine downtime. Minimize makespan.",
+            "Load balancing on identical parallel machines to minimize makespan.",
+            "Two-stage stochastic linear program with integer recourse.",
+            "Facility location with scenarios.",
+            "Find a shortest path in a graph with weighted edges.",
+        ):
+            with self.subTest(statement=statement):
+                self.assertNotIn("api_guides", context(statement))
+
+
+if __name__ == "__main__":
+    unittest.main()
