@@ -87,7 +87,20 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(backends(select(model, ['vrp-craft==0.2.0'], 60)), ['python'])
 
     def test_pinned_strategies_and_conflicting_features(self):
-        pins = ['vrp-craft==0.4.0', 'scheduling-craft==0.1.0a4', 'lp-ip-craft==0.37.0']
+        for pins in (['vrp-craft==0.4.0', 'scheduling-craft==0.1.0a4', 'lp-ip-craft==0.37.0'],
+                     ['vrp-craft==0.5.0', 'scheduling-craft==0.1.0', 'lp-ip-craft==0.37.0']):
+            with self.subTest(pins=pins):
+                self.check_pinned_strategies(pins)
+
+    def test_unknown_newer_pins_get_no_specialized_strategy(self):
+        problem = profile('routing', 'required_edges', 'heterogeneous_fleet')
+        plan = select(problem, ['vrp-craft==0.5.1'], 60)
+        self.assertEqual(backends(plan), ['python'])
+        self.assertTrue(any('vrp-craft==0.5.0' in risk for risk in plan['risks']))
+        shop = profile('scheduling', 'integer', 'job_shop', 'weighted_tardiness')
+        self.assertEqual(backends(select(shop, ['scheduling-craft==0.1.1'], 60)), ['python'])
+
+    def check_pinned_strategies(self, pins):
         cases = (
             ('divisible-delivery-pickup', 'routing',
              ('pickup_delivery', 'separate_pickup_delivery', 'unlimited_fleet', 'divisible'), 'split_demands'),

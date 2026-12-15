@@ -19,7 +19,7 @@ def box(objective, upper, *, sense="minimize"):
 class WheelSmoke(unittest.TestCase):
     def test_versions(self):
         for name, expected in {
-            "vrp-craft": "0.4.0", "scheduling-craft": "0.1.0a4", "lp-ip-craft": "0.37.0",
+            "vrp-craft": "0.5.0", "scheduling-craft": "0.1.0", "lp-ip-craft": "0.37.0",
         }.items():
             with self.subTest(name=name):
                 self.assertEqual(version(name), expected)
@@ -36,6 +36,41 @@ class WheelSmoke(unittest.TestCase):
         result = vrpddp.solve(data, time_limit=None, iterations=20, workers=1, seed=17)
         self.assertEqual(vrpddp.validate_solution(data, result), 12)
         self.assertEqual(result["objective_value"], 12)
+
+    def test_paired_delivery_pickup_search(self):
+        # The call that the 0.5.0 guide describes: two searches, per-worker results.
+        data = {
+            "num_customers": 3, "vehicle_capacity": 10,
+            "customers": [
+                {"id": 1, "delivery_demand": 8, "pickup_demand": 2},
+                {"id": 2, "delivery_demand": 2, "pickup_demand": 8},
+                {"id": 3, "delivery_demand": 0, "pickup_demand": 0},
+            ],
+            "distance_matrix": [[0, 5, 5, 2], [5, 0, 1, 3], [5, 1, 0, 3], [2, 3, 3, 0]],
+        }
+        stats = {}
+        result = vrpddp.solve(data, strategy="dual", workers=2, time_limit=None, iterations=40,
+                              seed=17, stats=stats)
+        self.assertEqual(vrpddp.validate_solution(data, result), result["objective_value"])
+        self.assertEqual([worker["mode"] for worker in stats["ils_workers"]], ["joint", "separate"])
+        classic = vrpddp.solve(data, time_limit=None, iterations=40, seed=17)
+        self.assertLessEqual(result["objective_value"], classic["objective_value"])
+        with self.assertRaises(ValueError):
+            vrpddp.solve(data, strategy="dual", workers=1, time_limit=0)
+
+    def test_schedule_work_cap_is_reported(self):
+        # The 0.1.0 guide tells the solver to test stop_reason and continue with improve.
+        jobs = [[{"alternatives": [{"machine": (j + k) % 3, "duration": 2 + (3 * j + k) % 5},
+                                   {"machine": (j + k + 1) % 3, "duration": 3 + (j + 2 * k) % 4}]}
+                 for k in range(3)] for j in range(6)]
+        problem = sc.shop.Flexible(3, jobs)
+        capped = sc.solve(problem, limits=sc.Limits(seconds=5, max_moves=200, seed=41))
+        self.assertEqual(capped.stop_reason, "work_limit")
+        self.assertTrue(sc.check(problem, capped.solution).feasible)
+        longer = sc.improve(problem, capped.solution,
+                            limits=sc.Limits(seconds=5, max_moves=20_000, seed=41))
+        self.assertLessEqual(longer.objective, capped.objective)
+        self.assertTrue(sc.check(problem, longer.solution).feasible)
 
     def test_robust_required_edge_routing(self):
         network = rich.Network(3, [

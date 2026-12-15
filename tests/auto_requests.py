@@ -173,6 +173,21 @@ def test_api_guides():
     assert context(attempt=2, packages=list(reversed(pins)))["api_guides"] == guides
     assert "api_guides" not in context(stage="floor", floor=None)
     assert "api_guides" not in context(packages=["vrp-craft==0.4.1", "scheduling-craft"])
+
+    # Newer exact pins keep the same guides and add what their release introduced.
+    newer = ["lp-ip-craft==0.37.0", "vrp-craft==0.5.0", "scheduling-craft==0.1.0"]
+    current = context(packages=newer)["api_guides"]
+    assert [(guide["id"], guide["version"]) for guide in current] == [
+        ("divisible-delivery-pickup", "0.5.0"), ("parallel-load", "0.1.0"),
+        ("quadratic-selection", "0.37.0"),
+    ]
+    for old, new in zip(guides[:2], current[:2]):
+        assert old["guidance"] != new["guidance"]
+        assert new["guidance"].endswith(old["guidance"][-200:])
+    assert "strategy='dual'" in current[0]["guidance"] and "strategy=" not in guides[0]["guidance"]
+    assert "stop_reason" in current[1]["guidance"] and "stop_reason" not in guides[1]["guidance"]
+    assert current[2] == guides[2]
+    assert "api_guides" not in context(packages=["vrp-craft==0.5.1", "scheduling-craft==0.1.1"])
     assert "api_guides" not in context(portfolio=PORTFOLIO)
 
 

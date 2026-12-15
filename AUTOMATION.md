@@ -97,10 +97,12 @@ Use a fresh work directory containing the imported tasks. The package declaratio
 ```sh
 python -B framework/auto.py --root "$work" plan \
   --package lp-ip-craft==0.37.0 \
-  --package vrp-craft==0.4.0 \
-  --package scheduling-craft==0.1.0a4
+  --package vrp-craft==0.5.0 \
+  --package scheduling-craft==0.1.0
 python -B framework/auto.py --root "$work" run
 ```
+
+The guides accept `vrp-craft` 0.5.0 and 0.4.0 and `scheduling-craft` 0.1.0 and 0.1.0a4. Any other version gets no specialized strategy and no guide. With the newer pins, the delivery-and-pickup guide also describes the paired search `strategy='dual'`, and every scheduling guide says how to keep the default work cap from ending a search early. Guidance for the older pins is unchanged.
 
 The planner uses only the declared packages. It never inspects the local installation. Check the primary strategy and alternatives in `automation/SLUG/plan.json`. In the model workflow, the candidate's `chat.json` carries `api_guides` in the user message for matching strategies and exact versions, including alternatives. The guides explain how to translate inputs, check native results and bound search time. A repair receives the same API guidance. The floor uses the standard library and receives no API guide.
 
