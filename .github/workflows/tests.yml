@@ -30,6 +30,16 @@ jobs:
           python -B tests/round_replay.py
           python -B tests/rehearse09.py
           python -B tests/sample09.py
+      - name: Automatic planning, generation and independent selection
+        run: |
+          python -B tests/auto_classify.py
+          python -B tests/auto_portfolio.py
+          python -B tests/auto_requests.py
+          python -B tests/auto_emit.py
+          python -B tests/auto_fixtures.py
+          python -B tests/auto_choose.py
+          python -B tests/auto_workflow.py
+          python -B tests/auto_batch.py
       - name: Install the pinned solvers
         run: python -m pip install -r examples/requirements.txt
       - name: Crew comparison against the independent optimum

@@ -2,7 +2,22 @@
 
 Can a small Rust integer solver find the cheapest set of crew rotations? In this example, [LP-IP-craft](https://github.com/dietmarwo/LP-IP-craft) and [HiGHS](https://github.com/ERGO-Code/HiGHS) both reached the independently verified minimum on every run. LP-IP-craft had the lower median solve time on all 30 small generated models.
 
-The repository also holds the small [exchange workflow](#exchange-workflow) used to generate, check and package solvers across model sessions.
+The [automatic workflow](AUTOMATION.md) classifies new optimization tasks, ranks solver strategies, generates or requests code, and selects a checked solver for offline replay. The original [exchange workflow](#exchange-workflow) remains available for individual responses.
+
+## Try a complete offline round
+
+On Linux with Python 3.12, run the following from this checkout. The demonstration uses three original problems and needs no credentials or extra packages.
+
+```sh
+work=$(mktemp -d)
+python -B examples/auto_demo.py "$work"
+python -B framework/auto.py --root "$work" plan
+python -B framework/auto.py --root "$work" run
+python -B framework/auto.py --root "$work" build "$work/bundle"
+python -B framework/auto.py --root "$work/bundle" verify
+```
+
+A passing run writes `bundle/replay/candidate.zip`. For unfamiliar schemas the default workflow produces a chat request and waits for a recorded reply. [Generation modes and limits](AUTOMATION.md) explains the offline and optional hosted paths.
 
 ## Reproduce the comparison
 
@@ -46,7 +61,7 @@ Millisecond timings depend on host load and interface overhead. These small gene
 
 ## Exchange workflow
 
-A small, file-based workflow for generating, checking and packaging optimization solvers across model sessions. The operator transfers files between a model and the runner. There is no model API client. Each request and response is hashed, so the solver in the archive is the one that was recorded and tested.
+A small, file-based workflow for generating, checking and packaging optimization solvers across model sessions. The operator transfers files between a model and the runner. This manual exchange path uses no model API. The round workflow also offers an optional hosted client. Each request and response is hashed, so the solver in the archive is the one that was recorded and tested.
 
 Run the self-contained demonstration with Python 3.12 on Linux. It needs no packages.
 

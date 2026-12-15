@@ -232,3 +232,14 @@ history/
 *.npz
 .env*
 MANIFEST.json
+
+# Automatic generation artifacts belong in a disposable work directory.
+automation/
+.auto.lock
+generation/
+algorithms/
+runs/
+round-lock.json
+automation-lock.json
+preflight.json
+ledger.json

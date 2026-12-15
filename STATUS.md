@@ -2,14 +2,19 @@
 
 14 December 2026
 
-The repository contains four parts.
+The repository contains five parts.
 
+- **[Automatic workflow](AUTOMATION.md)** (`framework/auto.py`) classifies problem structure, ranks compatible strategies, compares checked solver alternatives and creates a frozen offline round.
 - **Exchange runner** (`framework/flow.py`): hashed requests and responses, a test gate and a reproducible archive.
 - **Supervisor** (`framework/supervisor.py`, `assemble.py`): a standalone `solve.py` that keeps the best checked answer and exits before its limit.
 - **Round workflow and rehearsal** (`framework/round.py`, `rehearse.py`, `sample.py`): replayable rounds, preflight, and a scored rehearsal on a public benchmark sample.
 - **Crew comparison** (`examples/`): 30 original crew-cover instances. Each backend matched the independent optimum in 120 measured solves, in the original run and in a rerun on a second machine.
 
 See README.md for commands and results.
+
+## Automatic workflow qualification
+
+A generated 15-task synthetic batch covered three explicit formats. All 50 full replay checks matched the small-instance enumeration. A separate crew task used a model-generated floor and improvement through the offline exchange. The three selected costs matched the independent optimum. These examples exercise the pipeline on original inputs. Official benchmark performance and remote execution remain unverified.
 
 ## Changes in the second pull request
 

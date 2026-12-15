@@ -1,0 +1,109 @@
+# Automatic solver workflow
+
+Use `framework/auto.py` from a checkout on Linux with Python 3.12. The default path is offline. One directory represents one round, with a single set of package declarations and attempt limits. Use a separate directory for each new round or change in policy.
+
+## Run a round
+
+Start with an existing `WORK/inputs/` tree or import downloaded starter data into a fresh directory. In the shell examples, substitute paths appropriate for your machine.
+
+```sh
+work=$(mktemp -d)
+python -B framework/round.py --root "$work" intake /path/to/data
+python -B framework/auto.py --root "$work" plan --package highspy==1.15.1 --attempts 2
+python -B framework/auto.py --root "$work" run
+```
+
+For a standalone example replace the intake line with `python -B examples/auto_crew.py "$work"`. This creates an original minimum-cost exact-cover task for a chat model. To test all stages without a model, use `examples/auto_demo.py` instead. Never point an example at an active round.
+
+The planner writes `automation/SLUG/plan.json`. Inspect the supported features, alternative families, evidence weights, minimum time limit, allowed backends and risks. It reads checker syntax without importing it. It does not run any solver or execute the checker. Repeating the same plan is safe. A changed input, framework hash or policy requires a fresh work directory.
+
+| Exit | Meaning |
+|---:|---|
+| 0 | The requested action completed. A successful plan only describes the tasks. |
+| 1 | A command or one or more tasks failed. Review the task report. Other eligible tasks can still advance. |
+| 2 | The run needs one or more model answers. The JSON report supplies the pending IDs and chat file paths. |
+
+### Chat sessions and offline replay
+
+1. Give the model only the indicated `chat.json` for each pending task. It contains a request ID and the model messages. Review the file before sharing. The local `request.json` contains additional information, including the full original task and hashes. Keep it local.
+2. Save the raw module exactly as returned. Markdown fences are rejected. Run the following with the task's actual ID and model label.
+
+```sh
+python -B framework/auto.py --root "$work" record roster REQUEST_ID /path/to/reply.py --model MODEL_ID
+python -B framework/auto.py --root "$work" run
+```
+
+3. Repeat for the candidate or a repair. Independent tasks can be answered in any order. A candidate request includes the passing floor. Diagnostics contain a bounded summary of the latest failure. The default allows two attempts per stage, with a configurable range of one to five. The first passing candidate ends the improvement stage. A failed candidate cannot displace a verified floor. To finalize remaining tasks using only their passing floor, use `run --floor-only`. Existing selections stay fixed. A failed floor blocks its task.
+4. Build to a **new** path after all tasks are selected.
+
+```sh
+python -B framework/auto.py --root "$work" build "$work/bundle"
+python -B framework/auto.py --root "$work/bundle" verify
+python -B framework/round.py --root "$work/bundle/frozen" replay "$work/second-replay"
+cmp "$work/bundle/replay/candidate.zip" "$work/second-replay/candidate.zip"
+```
+
+Build copies the inputs and trial records, rechecks selections and freezes exact source using the existing round workflow. It independently reassembles the supervised programs and runs preflight. Only a passing replay publishes the destination. The resulting ZIP contains only `SLUG/solve.py` members. No automatic command submits or installs anything. Byte comparisons assume a matching compression runtime.
+
+The bundle includes an automation lock over the frozen and replay trees. Keep this evidence unchanged and use a separate replay for further tests. Hashes detect drift relative to the trusted records. They do not authenticate a model label or defend against someone rewriting both files and hashes.
+
+### Optional hosted generation
+
+Supplying `run --hosted /path/to/settings.toml` explicitly enables the existing OpenRouter client. Without that flag, no model API is called. This example uses placeholder model IDs. Configure the key in the runner's environment as `OPENROUTER_API_KEY` and keep it out of task files.
+
+```toml
+[round]
+round_cap_usd = 4.0
+problem_cap_usd = 1.0
+reserve_per_call_usd = 0.25
+
+[round.models]
+floor = "PROVIDER/FLOOR_MODEL"
+candidate = "PROVIDER/CANDIDATE_MODEL"
+```
+
+The adapter sends only the model messages, model ID, generation limit and usage request. Those messages contain task text, schemas, published checker, instance shapes, strategy guidance and prior floor when applicable. Keep secrets out of every shared field. Review the data-sharing terms before enabling hosted generation. Hosted runs execute returned code during the same invocation. Use a disposable isolated environment with external controls on network, files, memory, CPU and credentials. The supervisor's process groups, time limits and filtered environment are insufficient as a security boundary for untrusted Python.
+
+Before a call the adapter checks the declared reservation against remaining round and task budgets for this automatic workspace. Actual usage must be reported and fit the reservation. An incomplete charge blocks new spending pending review. This cannot enforce the provider's bill. Configure provider-side limits too. Calls made by other clients or workspaces are outside these totals. Recorded chat spend stays unknown. Built-in generators report zero model spend.
+
+## How decisions are made
+
+### Input contract
+
+Each `inputs/SLUG/task.json` uses a Python identifier for `slug`, a nonempty list of JSON object filenames in `instances`, a `checker` filename, `objective` set to `minimize` or `maximize`, and positive `seconds`. Include `statement`, `input_schema` and `output_schema` for useful generation. Optional `limits` and `references` are maps keyed by instance filename. Checker sidecar paths go in `checker_assets`. A missing checker permits classification only. Put any checker assets inside the task directory. Avoid links and reserve the runner's output filenames.
+
+### Family and backend
+
+Rules look for related terms in statements, schemas, instance keys and checker identifiers. Multiple terms in one rule must co-occur in an evidence source. The result includes alternative scores and confidence. Specialized domain evidence takes precedence over generic integer and linear terminology. An explicit site-selection output can outweigh background traffic-flow vocabulary. Scores are rule weights, not probabilities. A novel task may receive `unknown` or low confidence. Mixed tasks need review even when confidence is high.
+
+| Family | Starting approach |
+|---|---|
+| Routing | Constrained insertion, resource checks and route repair. Check the exact variant before mapping to vrp-craft or OR-Tools. |
+| Scheduling | Construct ready jobs and repair resource conflicts. Consider CP-SAT for discrete time or scheduling-craft on supported models. |
+| Exact cover | Branch on scarce elements. A compatible sparse set-partitioning solver can improve the cover. At-least-once covering needs different rows. |
+| Assignment and network flow | Build matching or path witnesses. Enforce unsplittability and capacity across commodities. |
+| Facility location and inventory | Open and reassign facilities, or preserve material balances over periods. Check scenario coupling explicitly. |
+| Knapsack, packing and graph | Use problem-specific selection, placement or graph invariants. |
+| Linear and integer models | Consider a sparse HiGHS, SciPy or LP-IP-craft model after deriving all required rows and checking units. |
+
+The default capability is Python's standard library. Repeat `--package` to declare target availability. Supported declarations are `highspy`, `lp-ip-craft`, `numpy`, `ortools`, `scipy`, `scheduling-craft` and `vrp-craft`, optionally pinned using `==`. Pin development builds explicitly. The rich routing and scheduling recommendations use the exact versions listed in `framework/portfolio.py`. The VRPDDP recommendation requires separate pickups and deliveries and an unlimited fleet. A paired passenger trip is a different model. Specialized advice is conditional on faithful schema conversion.
+
+At ten seconds or below, or with medium confidence, a Python constructor comes first. Low confidence keeps a general strategy. A declared dependency is a planning assumption. The parser checks direct imports against declarations. Dynamic imports and installed versions still require a controlled test environment. Package names do not install packages, guarantee performance or certify that a model followed the strategy.
+
+### Sources and tests
+
+The deterministic generators require one of the following explicit `auto_contract` values. Inputs are JSON objects with exactly the specified fields. All indices start at zero.
+
+| Contract | Input and output | Improvement |
+|---|---|---|
+| `knapsack-v1` | Positive integer weights, nonnegative integer values and capacity. Return selected item indices in `selected`. | Pareto frontier dynamic programming with work and state guards |
+| `assignment-v1` | Nonempty square matrix of nonnegative integer `costs`. Return one distinct column per row in `assignment`. | Hungarian algorithm |
+| `parallel-machines-v1` | Positive integer `durations` and `machines`. Return a machine per job in `machine_of`. | Bounded branch and bound |
+
+The first maximizes value. The other two minimize cost and makespan respectively. All answers include `objective_value`. The formats are original examples for exercising generation. A classification alone never activates a generator. Confirm organizer policy before using any reusable code in a competition.
+
+For other schemas, the model writes `floor(instance)` returning a complete solution and `improve(instance, start, deadline, publish)`. Times are absolute monotonic timestamps. Call `publish(answer)` on improvements, and use `prove(reason)` only with a valid global proof. The supervisor cannot independently verify the proof itself. For an asset-dependent checker, also supply `validate(instance, answer)` returning `feasible` and `computed_objective_value`. The full published checker still runs independently in the trials.
+
+Each alternative faces the same floor-only tests at the smaller of one second and 10 percent of the official limit, then full runs at 10 seconds and the official limit. Identical limits are deduplicated. Any missing or failed row disqualifies the alternative. Only full runs contribute to ranking. Complete references use the round's mean oriented ratio, capped at two. With partial or absent references, the solver winning more paired comparisons in the correct objective direction wins. A tie preserves the floor. These are local selection rules. They do not predict private leaderboard scores.
+
+Run `python -B tests/auto_batch.py` to generate a 15-task mixed-budget batch and independently check the replay against exhaustive optima. The full CI command list is in `.github/workflows/tests.yml`.

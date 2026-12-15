@@ -1,0 +1,149 @@
+"""Exercise task classification with original public-input shapes."""
+
+import json
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
+from classify import classify
+
+
+class ClassifierTests(unittest.TestCase):
+    def test_decision_variable_vs_network_data(self):
+        task = {"statement": "Origins, destinations and commodity flows on capacitated arcs. "
+                             "Precomputed shortest paths. Open charging stations at candidate sites.",
+                "output_schema": "The chosen stations and total traffic served."}
+        evidence = {"arcs": [], "commodities": [], "paths": [], "origins": [], "destinations": []}
+        task["input_schema"] = evidence
+        self.assertEqual(classify(task, [evidence], "")["family"], "facility_location")
+        order = {"statement": "Schedule orders with release dates and due dates using overtime."}
+        self.assertEqual(classify(order, [], "")["family"], "scheduling")
+
+    def test_covers_families(self):
+        examples = {
+            "routing": ("Return a tour from the depot that visits the stops with minimum travel time.",
+                        {"depot": 0, "travel_times": [[0, 4], [4, 0]]}),
+            "scheduling": ("Schedule jobs on parallel machines to minimize makespan.",
+                           {"machines": 2, "job_durations": [5, 1]}),
+            "network_flow": ("Route as much network flow as possible from the source to the sink.",
+                             {"source_node": 0, "sink": 4, "arcs": [{"capacity": 5}]}),
+            "facility_location": ("Open facilities to serve customer demands with minimum fixed and shipping costs.",
+                                  {"facilities": [{"opening_cost": 5}], "customers": [10]}),
+            "exact_cover": ("Choose sets to cover each element exactly once.",
+                            {"subsets": [[0, 2], [1]], "elements": [0, 1, 2]}),
+            "assignment": ("Find a one-to-one assignment of workers to jobs at minimum cost.",
+                           {"costs": [[9, 3], [2, 5]]}),
+            "packing": ("Fit all pieces into the fewest bins, keeping each bin within capacity.",
+                        {"piece_sizes": [3, 2], "bin_capacity": 5}),
+            "knapsack": ("Choose items with the greatest total value and total weight within the capacity.",
+                         {"weights": [3, 2], "values": [5, 8], "capacity": 4}),
+            "graph": ("Return a minimum spanning tree of the undirected graph.",
+                      {"vertices": [0, 1], "edges": [[0, 1]]}),
+            "inventory": ("Plan replenishment orders over periods under demand and inventory holding costs.",
+                          {"period_demand": [8, 4], "stock": 5, "holding_cost": 4}),
+            "linear": ("Solve a linear program with continuous variables and bounded constraints.",
+                       {"constraint_matrix": [[1, 3]], "bounds": [[0, 2], [0, 4]]}),
+            "integer": ("Find a mixed-integer solution to the linear program.",
+                        {"constraint_matrix": [[1, 4]], "variable_types": ["B", "I"]}),
+        }
+        for family, (statement, data) in examples.items():
+            with self.subTest(family=family):
+                profile = classify({"statement": statement}, [data], "")
+                self.assertEqual(profile["family"], family)
+                self.assertIn(profile["confidence"], {"medium", "high"})
+
+    def test_renaming_ignores_provenance_and_reference_data(self):
+        original = {
+            "slug": "sample",
+            "source": "source note",
+            "checker": "local.py",
+            "statement": "Serve each customer on a depot route using one fleet of identical vehicles.",
+            "input_schema": {"properties": {"depot": {}, "routes": {}, "vehicleCapacity": {}}},
+            "output_schema": {"description": "Routes by vehicle."},
+        }
+        instances = [{"depot": 0, "vehicleCapacity": 6}, {"routes": [[0, 1, 0]], "depot": 0}]
+        checker = 'assert len(solution["routes"]) <= len(instance["vehicles"])'
+        profile = classify(original, instances, checker)
+        renamed = dict(original, slug="bin-packing", source="solve a knapsack", checker="integer_program.py",
+                       references={"graph": {"label": "graph coloring"}})
+        rewritten = [{**case, "metadata": {"knapsack": "assignment"}} for case in reversed(instances)]
+        new_checker = '# This external filename says linear programming.py\n"packing"\n' + checker
+        self.assertEqual(classify(renamed, rewritten, new_checker), profile)
+        self.assertEqual(json.loads(json.dumps(profile)), profile)
+        self.assertEqual(profile["family"], "routing")
+        self.assertEqual(profile["confidence"], "high")
+        self.assertEqual({row["source"] for row in profile["evidence"]},
+                         {"statement", "input_schema", "output_schema", "instances", "checker"})
+
+    def test_unknown_and_ambiguous_are_low_confidence(self):
+        unknown = classify({"statement": "Minimize cost under the capacity limit."},
+                           [{"capacity": 6, "cost": 3, "label": "bin packing"}], "import knapsack")
+        self.assertEqual((unknown["family"], unknown["confidence"]), ("unknown", "low"))
+        unclear = classify({"statement": "Compare graph coloring and bin packing."}, [], "bad Python (")
+        self.assertEqual(unclear["confidence"], "low")
+        self.assertEqual({unclear["family"], *(item["family"] for item in unclear["alternatives"])},
+                         {"graph", "packing"})
+
+    def test_route_features_are_explicit(self):
+        task = {
+            "statement": "Use a fixed fleet of identical vehicles with symmetric distances and a single depot. "
+                         "Enforce precedence between pickups and deliveries and respect maximum ride time. "
+                         "The instance has no open routes.",
+            "output_schema": "Routes by vehicle, with an earliest and latest service time for each stop.",
+        }
+        profile = classify(task, [{"earliestTime": [2], "latestTime": [6], "required_edges": False}], "")
+        self.assertTrue({"fixed_fleet", "homogeneous_fleet", "symmetric_costs", "single_depot", "precedence",
+                         "pickup_delivery", "ride_time", "time_windows"}.issubset(profile["features"]))
+        self.assertTrue({"open_routes", "required_edges", "heterogeneous_fleet"}.isdisjoint(profile["features"]))
+        self.assertEqual(profile["features"], sorted(set(profile["features"])))
+
+    def test_separates_generic_variables_from_domain(self):
+        profile = classify({"statement": "This mixed-integer program will open facilities to satisfy demand. "
+                                         "Use the worst case across scenarios and then probability-weighted costs. "
+                                         "Choose binary variables for open facilities and continuous shipments."}, [], "")
+        self.assertEqual(profile["family"], "facility_location")
+        self.assertEqual(profile["alternatives"][0]["family"], "integer")
+        self.assertTrue({"integer", "divisible", "scenarios", "robust", "stochastic"}.issubset(profile["features"]))
+
+    def test_incidental_quantities_are_not_constraints(self):
+        profile = classify({"statement": "A depot tour connects the report collections and deliveries."},
+                           [{"depot": 0, "fleet_type": "standard"}],
+                           'expected_value = 3\nvehicle_type = route["vehicle_type"]')
+        self.assertTrue({"stochastic", "heterogeneous_fleet", "pickup_delivery"}.isdisjoint(profile["features"]))
+        with_scenarios = classify({}, [{"scenarios": [{"probability": 1}]}], "")
+        self.assertIn("stochastic", with_scenarios["features"])
+
+    def test_additional_inventory_facility_and_scheduling_language(self):
+        cases = {
+            "Set an order-up-to level for the retail store for every product.": "inventory",
+            "Establish hubs at selected candidate sites and allocate terminals to hubs.": "facility_location",
+            "Install refueling stations at candidate sites for the freight corridor.": "facility_location",
+            "Match technicians to work periods to meet demand while respecting availability.": "scheduling",
+            "Choose among the supplied driver duties to staff the service.": "scheduling",
+        }
+        for statement, family in cases.items():
+            with self.subTest(statement=statement):
+                self.assertEqual(classify({"statement": statement}, [], "")["family"], family)
+
+    def test_set_covering_and_exact_cover_are_distinct(self):
+        covering = classify({"statement": "Choose subsets to cover every element at least once."}, [], "")
+        self.assertEqual(covering["family"], "integer")
+        self.assertIn("set_covering", covering["features"])
+        partition = classify({"statement": "Select supplied driver duties to cover each trip exactly once."}, [], "")
+        self.assertEqual(partition["family"], "exact_cover")
+        self.assertNotIn("set_covering", partition["features"])
+
+    def test_separate_pickups_and_unlimited_fleet_require_positive_evidence(self):
+        separate = classify({"statement": "Use an unlimited number of depot-to-depot routes. Each delivery and pickup "
+                                          "is indivisible, must be handled exactly once, and can use separate vehicles."}, [], "")
+        paired = classify({"statement": "Use different vehicles on the depot routes. Each pickup and delivery "
+                                        "must be handled by the same vehicle."}, [], "")
+        distinctive = {"separate_pickup_delivery", "unlimited_fleet"}
+        self.assertTrue(distinctive.issubset(separate["features"]))
+        self.assertTrue(distinctive.isdisjoint(paired["features"]))
+        self.assertIn("pickup_delivery", paired["features"])
+
+
+if __name__ == "__main__":
+    unittest.main()
