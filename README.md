@@ -4,6 +4,8 @@ Can a small Rust integer solver find the cheapest set of crew rotations? In this
 
 The [automatic workflow](AUTOMATION.md) classifies new optimization tasks, ranks solver strategies, generates or requests code, and selects a checked solver for offline replay. The original [exchange workflow](#exchange-workflow) remains available for individual responses.
 
+[Compare multiple solver candidates](CANDIDATES.md) on two-CPU workers. Screen improvements, freeze a finalist, run paired blind checks and rebuild a complete portfolio locally. The [incremental plan](CANDIDATE-PLAN.md) describes the experiment design.
+
 ## Try a complete offline round
 
 On Linux with Python 3.12, run the following from this checkout. The demonstration uses three original problems and needs no credentials or extra packages.

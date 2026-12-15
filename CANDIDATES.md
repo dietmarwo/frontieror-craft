@@ -1,0 +1,105 @@
+# Choosing a solver offline
+
+Use a campaign to compare several independent improvements to **one** problem in a complete, previously checked portfolio. The reference stays in every comparison. A single finalist sees the blind cases. Only a challenger that clears every gate replaces the reference. A final build can combine campaigns on several problems. None of these commands contacts the competition or consumes an upload.
+
+## Run a complete example
+
+Use Linux, Python 3.12 and at least two logical CPUs. The example uses only the standard library. Keep real work outside the repository. Run from the repository root.
+
+```sh
+work=$(mktemp -d)
+python -B examples/race_demo.py "$work/demo"
+python -B framework/candidates.py run "$work/demo/config.json" "$work/run"
+python -B framework/candidates.py verify "$work/run"
+python -B framework/candidates.py report "$work/run" > "$work/report.md"
+python -B framework/candidates.py build "$work/portfolio" "$work/run"
+```
+
+The example schedules orders with overlapping time windows on one machine. The exact weighted interval algorithm should beat two greedy algorithms. Its deliberately small sample tests the mechanics. The portfolio directory receives a solver-only `candidate.zip` and a separate `portfolio.json` with source hashes, timing and checker evidence. Use `resume "$work/run"` after an interruption. A changed or missing trial in an already sealed stage is an error. For a new experiment use a new directory.
+
+## Set up a real campaign
+
+Run the existing [offline workflow](AUTOMATION.md) first. Use its checked `bundle/replay/candidate.zip` as the reference and `bundle/replay/inputs` for public fixtures. Candidate paths point to **standalone** programs with the competition CLI, such as `bundle/replay/algorithms/SLUG/solve.py`. The function modules in `generation/` need the supervisor before evaluation. The candidates may also come from the request workflow below.
+
+A delivery configuration could be saved as `config.json` in a private workspace. Resolve paths relative to that file. Replace the example paths with the actual ones.
+
+```json
+{
+  "baseline": "bundle/replay/candidate.zip",
+  "inputs": "bundle/replay/inputs",
+  "slug": "nagy2015",
+  "generator": "race_vrpddp.py",
+  "candidates": {
+    "pricing": "briefs/pricing/response/solve.py",
+    "repair": "briefs/repair/response/solve.py",
+    "long_search": "briefs/long_search/response/solve.py"
+  },
+  "protect": "long_search",
+  "threads": 8,
+  "job_mib": 1024,
+  "screen": 8,
+  "select": 12,
+  "blind": 24,
+  "repeat": 8,
+  "threshold": 0.3
+}
+```
+
+Copy `examples/race_vrpddp.py` into the workspace for this schema. Use exactly the Python environment that should execute the solvers. Keep the complete inventory of public tasks with each task's original standalone checker, JSON instances, objective sense and time limits. Folder names must be Python identifiers. The base ZIP must have exactly one `SLUG/solve.py` per task. Checkers requiring sidecar assets are unsupported. A generator must emit JSON objects in the schema the checker accepts.
+
+- The reference, inputs, generator, sources, settings, evaluation code hashes, Python build and installed package versions are bound in `lock.json`. Inspect the snapshot in `frozen/`. Copying these files does not install packages.
+- Omitting `seed` generates a random seed when freezing. A positive integer explicitly reproduces a case design. This is helpful for debugging. Repeated use of the same seed with the same generator gives previously seen evidence. Never count it as a fresh holdout.
+- `threads` defaults to eight and is capped at eight. Each worker receives two disjoint logical CPUs picked from the process affinity mask. An odd leftover CPU is unused. An estimate of `job_mib` MiB per worker plus a 256 MiB reserve determines concurrency against available system memory and visible cgroup limits. Raise the estimate for large models. There is no enforced per-job RAM ceiling. The recorded process peak can understate combined worker memory.
+- Every generator, checker and solver runs locally as trusted code. Subprocess timeouts, limited environment forwarding, CPU affinity, temporary directories, process groups and orphan cleanup are operational safeguards. Use a dedicated isolated environment for untrusted code. The generator runs in the evaluator during verification as well as execution.
+- Save only original generators, documentation and reusable tests in the public repository. Keep full histories and archives in private storage.
+
+## Request different strategies with offline chat
+
+This optional path reuses automatic classification, the solver portfolio, package guides, strict reply validation and the supervisor. It accepts a checked function module with `floor(instance)` and `improve(instance, start, deadline, publish)`. The previous module is included in each request. Preserve the full exchange for later review. Existing standalone archives can be raced directly.
+
+```sh
+# root contains inputs/, floor.py, and ideas.json
+cat > "$root/ideas.json" <<'JSON'
+{
+  "pricing": "Use smoothed prices to guide the generation of promising routes.",
+  "repair": "Optimize a small neighborhood over previously validated routes.",
+  "long_search": "Spend more time on the restricted master after stagnation."
+}
+JSON
+python -B framework/race_requests.py --root "$root" draft nagy2015 \
+  "$root/floor.py" "$root/ideas.json" "$root/briefs" \
+  --package numpy --package scipy --package highspy \
+  --package lp-ip-craft==0.37.0 --package vrp-craft==0.4.0 \
+  --package scheduling-craft==0.1.0a4
+```
+
+For each hypothesis give the model the corresponding `request.json` messages. Store its raw Python reply as a file. Use the printed request ID and actual model identifier. The following example records one response.
+
+```sh
+python -B framework/race_requests.py --root "$root" record \
+  "$root/briefs/pricing" "$request_id" "$model" "$root/pricing-reply.py"
+```
+
+The command checks the request, dependencies, current task and framework. It preserves the exact reply, assembles a supervised solver and records hashes under `response/`. It does not call a model API or change the approved solution. A campaign locks the solver bytes. Keep the model receipts separately as provenance. A campaign cannot establish who wrote a standalone source file.
+
+## How selection works
+
+1. Run every entrant on every target public instance. Honor per-instance limits. Exclude candidates with a missing, late, invalid or checker-rejected result. Public objective changes are reported separately and carry no synthetic weight.
+2. Run all survivors at the smaller of 10 seconds or the task limit on eight generated cases. Sort by mean gain, then median gain, then name. Keep the best two challengers. An optional `protect` name reserves the last place for an eligible method that needs a long startup. Protection applies only to screening.
+3. Run the surviving challengers and the reference at the full task limit on 12 new cases. Record the best challenger in `select.json` before generating blind cases. The blind stage always compares just that challenger to the reference. Never try a runner-up on the opened set.
+4. Run the 24 blind pairs at the full limit. Repeat eight predetermined cases with a separately shuffled order. Retries are a timing check. They add no independent samples. Any reference failure blocks a build from the affected campaign. If a challenger fails, its missing pairs are never silently dropped.
+5. For minimization compute 100 × (reference − challenger) / |reference| for each pair. Reverse the sign for maximization. A double zero gives a tie. A zero reference paired with a nonzero result makes the relative comparison ineligible. These percentages estimate improvement on this generator. They are not leaderboard scores.
+6. Promote only if the blind mean reaches the threshold in percentage points (default 0.3), the median is nonnegative, the mean after removing the best case is positive, the lower endpoint of the 95% interval is positive and the repeat mean is nonnegative. The interval uses 4,096 deterministic percentile bootstrap draws resampling paired gains. It describes this small generated sample. It gives no guarantee on private data or against adaptive reuse.
+7. Review the full stage JSON, including losses and per-case gains. For multiple problems run `python -B framework/candidates.py build NEW_DIRECTORY RUN_A RUN_B`. Each run must use a different slug, the same original ZIP and identical inputs. Worker settings come from the first run. Untouched solver bytes are preserved. The rebuilt archive appears only after every extracted member passes all public instances. A failed public run leaves separate evidence in `failed.json`. If no change passes, the checked portfolio contains only the reference solvers. There is no reason to upload an unchanged portfolio.
+
+## Design a new instance family
+
+Provide a standalone Python file with `generate(stage, index, seed) -> dict`. Use a local random number generator, stable JSON values and a known feasible construction. Stage is one of `screen`, `select`, `blind`. The index starts at zero. The seed is independently derived per stage and case. Do not use candidate results or previously hidden answers. Repeats read existing blind inputs. Canonical JSON hashes catch exact duplicates across stages but cannot detect near duplicates. Always vary the features that drive feasibility, solver cost and solution quality. Check generated witnesses with the independent checker first.
+
+The delivery generator crosses three sizes, two spatial patterns and two levels of capacity pressure. Its default stage sizes are also its supported maxima. It builds original rounded Euclidean data and admits one route per customer. For another domain, replace it with a schema-specific generator. Avoid reading holdout inputs before selection. The freeze is a procedural control and assumes a trusted operator. Use new random seeds after any tuning.
+
+## Cost and recovery
+
+For six challengers the default synthetic workload is 56 short solves, 36 full selection solves, 48 blind solves and 16 repetitions. With four CPU pairs and a 60-second task, the nominal synthetic budget is about 27 minutes and 20 seconds. Public checks, checker time, memory pressure, process setup and early solver exits affect wall time. For five-minute tasks the same design takes about 127 minutes plus overhead. Reduce the number of challengers or use a smaller development pilot if necessary. Reserve untouched evidence for the final decision.
+
+Rows in `trials/` bind the solver, instance and lock hashes to checker verdicts, CPU pairs, wall times, bounded diagnostics and objectives. `verify` regenerates the cases and recomputes stage decisions without running a solver. On a second machine, use `python -B framework/candidates.py audit RUN` to check saved files, pairings, verdicts and decisions without launching any generator, solver or checker. This read-only audit skips the runtime comparison. It cannot authorize a build. A full timing replay uses a new output directory and the same seed with the original source paths. Timing-sensitive objectives may differ. Hashes detect accidental changes and are not signatures. Retain the exact framework version for replay.

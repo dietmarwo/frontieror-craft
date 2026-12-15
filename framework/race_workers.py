@@ -1,0 +1,225 @@
+"""Run offline race trials in disjoint pairs of Linux logical CPUs."""
+
+from concurrent.futures import ThreadPoolExecutor
+import ctypes
+import json
+import math
+import os
+from pathlib import Path
+from queue import SimpleQueue
+import resource
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+import flow
+import round as round_workflow
+
+
+MIB = 1024 * 1024
+MEMORY_RESERVE = 256 * MIB
+WORKER_SCRIPT = Path(__file__).resolve()
+THREAD_POOLS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+                "BLIS_NUM_THREADS", "GOTO_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "RAYON_NUM_THREADS")
+
+
+def _available_memory():
+    fields = Path("/proc/meminfo").read_text().splitlines()
+    available = next(int(line.split()[1]) * 1024 for line in fields if line.startswith("MemAvailable:"))
+    # The host's MemAvailable can exceed the job's cgroup limit.
+    group = next((line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines()
+                  if line.startswith("0::")), "/")
+    root = Path("/sys/fs/cgroup")
+    leaf = root / group.lstrip("/")
+    for path in (leaf, *leaf.parents):
+        if not path.is_relative_to(root):
+            break
+        try:
+            limit = (path / "memory.max").read_text().strip()
+            if limit != "max":
+                available = min(available, int(limit) - int((path / "memory.current").read_text()))
+        except (OSError, ValueError):
+            continue
+    return max(0, available)
+
+
+def _failure(cpus, error, elapsed_s=None, peak_process_kib=None, independent_checker=False, log=""):
+    return dict(ok=False, error=error, cpus=list(cpus), elapsed_s=elapsed_s,
+                peak_process_kib=peak_process_kib, independent_checker=independent_checker, log=log)
+
+
+def _launch(job, cpus):
+    try:
+        slug, limit = job["slug"], job["limit"]
+        flow.check(flow.plain_name(slug), "invalid job slug")
+        flow.check(type(limit) in (float, int) and math.isfinite(limit) and limit > 0, "invalid job limit")
+        paths = {name: Path(job[name]) for name in ("solver", "instance", "checker")}
+        for name, path in paths.items():
+            flow.check(path.is_absolute() and path.is_file(), f"missing or non-absolute {name} file")
+        flow.check(paths["instance"].name != paths["checker"].name, "instance and checker filenames collide")
+        with tempfile.TemporaryDirectory(prefix="race-") as folder:
+            work = Path(folder)
+            inputs = work / "inputs" / slug
+            algorithm = work / "algorithms" / slug
+            inputs.mkdir(parents=True)
+            algorithm.mkdir(parents=True)
+            shutil.copyfile(paths["solver"], algorithm / "solve.py")
+            for name in ("instance", "checker"):
+                shutil.copyfile(paths[name], inputs / paths[name].name)
+            env = flow.child_env()
+            env.update({name: str(len(cpus)) for name in THREAD_POOLS})
+            env["OMP_MAX_ACTIVE_LEVELS"] = "1"
+            env["TMPDIR"] = folder
+            env["FLOW_PASS_ENV"] = ",".join((os.environ.get("FLOW_PASS_ENV", ""),
+                                             "VECLIB_MAXIMUM_THREADS", "OMP_MAX_ACTIVE_LEVELS"))
+            command = [sys.executable, "-B", str(WORKER_SCRIPT), str(work), slug, paths["instance"].name,
+                       str(limit), paths["checker"].name, *map(str, cpus)]
+            run = subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, errors="replace")
+            if run.returncode:
+                return _failure(cpus, f"trial worker exit code {run.returncode}",
+                                log=run.stderr.strip()[-flow.DIAGNOSTIC_CHARS:])
+            result = json.loads(run.stdout)
+            result["cpus"] = list(cpus)
+            return result
+    except (KeyError, OSError, ValueError, TypeError, OverflowError) as error:
+        return _failure(cpus, f"trial setup failed: {error}")
+
+
+def run_jobs(jobs, threads=8, job_mib=1024):
+    """Yield each original job and verdict as trials complete. No job is dropped."""
+    flow.check(type(threads) is int and threads >= 2, "threads must be an integer of at least two")
+    flow.check(type(job_mib) is int and job_mib > 0, "job_mib must be a positive integer")
+    flow.check(hasattr(os, "sched_getaffinity"), "race workers require Linux CPU affinity")
+    cpus = sorted(os.sched_getaffinity(0))[:min(8, threads)]
+    idle = list(zip(cpus[::2], cpus[1::2]))
+    flow.check(idle, "race workers require at least two available CPUs")
+    remaining = iter(jobs)
+    pending = next(remaining, None)
+    active = 0
+    completed = SimpleQueue()
+    with ThreadPoolExecutor(max_workers=len(idle)) as pool:
+        while pending is not None or active:
+            while pending is not None and idle:
+                needed = MEMORY_RESERVE + (active + 1) * job_mib * MIB
+                if _available_memory() < needed:
+                    break
+                pair = idle.pop(0)
+                submitted = pool.submit(_launch, pending, pair)
+                submitted.add_done_callback(lambda result, job=pending, cpus=pair: completed.put((job, cpus, result)))
+                active += 1
+                pending = next(remaining, None)
+            if not active:
+                while pending is not None:
+                    yield pending, _failure([], "insufficient available memory for a trial")
+                    pending = next(remaining, None)
+                return
+            job, pair, future = completed.get()
+            active -= 1
+            idle.append(pair)
+            yield job, future.result()
+
+
+def _adopt_orphans():
+    # Different process sessions are common in assembled solvers. Adoption
+    # catches these descendants after the direct subprocess has exited.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:  # Linux PR_SET_CHILD_SUBREAPER
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def _children():
+    pid = os.getpid()
+    try:
+        return [int(child) for child in Path(f"/proc/self/task/{pid}/children").read_text().split()]
+    except FileNotFoundError:
+        # Some procfs implementations omit task/<tid>/children.
+        children = []
+        for entry in Path("/proc").iterdir():
+            if entry.name.isdigit():
+                try:
+                    fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+                    if int(fields[1]) == pid:
+                        children.append(int(entry.name))
+                except (OSError, ValueError, IndexError):
+                    continue
+        return children
+
+
+def _reap_orphans():
+    stray = False
+    while True:
+        try:
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            return stray
+        for child in _children():
+            try:
+                os.kill(child, signal.SIGKILL)
+            except ProcessLookupError:
+                continue
+            stray = True
+        time.sleep(0.002)
+
+
+def _worker(work, slug, instance, limit, checker, cpus):
+    diagnostics = dict(elapsed_s=None, peak_process_kib=None, independent_checker=False, log="")
+    try:
+        os.sched_setaffinity(0, cpus)
+        _adopt_orphans()
+        original = work / "inputs" / slug / instance
+        original_hash = flow.sha(original)
+        run_limited, read = flow.run_limited, flow.read
+
+        def checked_run(command, cwd, seconds, label):
+            checking = label.endswith(" checker")
+            start = time.monotonic()
+            elapsed, log = None, ""
+            try:
+                elapsed, log, stray = run_limited(command, cwd, seconds, label)
+            except (ValueError, OSError) as error:
+                elapsed = time.monotonic() - start
+                log = str(error).partition("\n")[2]
+                raise
+            finally:
+                orphaned = _reap_orphans()
+                if not checking:
+                    diagnostics["elapsed_s"] = elapsed
+                    diagnostics["peak_process_kib"] = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss or None
+                if log:
+                    diagnostics["log"] = (diagnostics["log"] + "\n" + log).strip()[-flow.DIAGNOSTIC_CHARS:]
+            flow.check(not (stray or orphaned), f"{label}: orphaned processes")
+            return elapsed, log, stray
+
+        def checked_read(path):
+            flow.check(path.is_file() and not path.is_symlink(), f"missing or invalid {path.name}")
+            flow.check(path.stat().st_size <= flow.MAX_OUTPUT_BYTES, f"oversized {path.name}")
+            value = read(path)
+            flow.check(isinstance(value, dict), f"invalid {path.name}")
+            if path.name == "check.json":
+                diagnostics["independent_checker"] = True
+                objective = value.get("computed_objective_value")
+                flow.check(type(objective) in (int, float) and math.isfinite(objective),
+                           "independent checker supplied no finite objective")
+            return value
+
+        # These overrides are scoped to this disposable worker interpreter.
+        flow.run_limited, flow.read = checked_run, checked_read
+        result = round_workflow.case(work, slug, instance, limit, checker)
+        flow.check(flow.sha(original) == original_hash, "modified input")
+        return {**result, "ok": True, "log": diagnostics["log"],
+                "peak_process_kib": max(result["peak_process_kib"] or 0, diagnostics["peak_process_kib"] or 0) or None}
+    except (KeyError, OSError, ValueError, TypeError, OverflowError) as error:
+        message = str(error).split("\n", 1)[0][:flow.DIAGNOSTIC_CHARS]
+        return _failure(cpus, message, **diagnostics)
+
+
+if __name__ == "__main__":
+    directory, slug, instance, limit, checker, *cpus = sys.argv[1:]
+    verdict = _worker(Path(directory), slug, instance, float(limit), checker, [int(cpu) for cpu in cpus])
+    print(json.dumps(verdict, allow_nan=False))
