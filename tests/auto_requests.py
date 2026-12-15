@@ -1,0 +1,150 @@
+"""Offline request binding, model context and reply validation."""
+
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
+
+import flow
+from requests_auto import build, parse_reply
+
+
+TASK = {
+    "slug": "fixture",
+    "statement": "Maximize the number of selected jobs subject to the capacity.",
+    "input_schema": "Input has jobs and capacity.",
+    "output_schema": "Output has chosen jobs and objective_value.",
+    "output_json_schema": {"type": "object", "required": ["objective_value"]},
+    "checker": "checker.py",
+    "checker_assets": ["private-path/asset.json"],
+    "objective": "maximize",
+    "seconds": 10,
+    "limits": {"large.json": 20},
+    "instances": ["small.json", "large.json"],
+    "references": {"small.json": 477_310},
+    "private_feedback": {"notes": "private-feedback-fixture"},
+    "credentials": "credential-fixture",
+}
+INSTANCES = [
+    {"jobs": [{"cost": 3, "label": "nonpublic-scalar"}], "capacity": 850_351},
+    {"jobs": [{"cost": 2, "label": "larger"}, {"cost": 4}], "capacity": 10},
+]
+CHECKER = "def check(instance, answer):\n    return 'independent-checker-fixture'\n"
+FLOOR = """# Original line endings and whitespace are part of the answer.
+def floor(instance):
+    return {"objective_value": 0, "chosen": []}
+
+def improve(instance, start, deadline, publish):
+    pass
+""".replace("\n", "\r\n")
+PROFILE = {"family": "packing", "features": ["integer"], "confidence": "medium",
+           "alternatives": [{"family": "knapsack", "score": 2}]}
+PORTFOLIO = {"primary": {"id": "construct", "backend": "python", "reason": "Capacity",
+                        "method": "Greedy constructor"}, "floor": "Pick cheap jobs",
+             "alternatives": [], "risks": ["schema review"]}
+
+
+def request(**changes):
+    fields = dict(task=TASK, checker=CHECKER, instances=INSTANCES, profile=PROFILE,
+                  portfolio=PORTFOLIO, packages=["numpy"], files={"checker.py": "file hash"},
+                  framework={"auto.py": "source hash"}, stage="floor", attempt=1)
+    return build(**(fields | changes))
+
+
+def reject(action, expected):
+    try:
+        action()
+    except ValueError as exc:
+        assert expected in str(exc), str(exc)
+    else:
+        raise AssertionError(f"Expected ValueError containing {expected!r}")
+
+
+def run():
+    floor = request()
+    token = floor["request_id"]
+    assert floor == request()
+    assert flow.digest({key: value for key, value in floor.items() if key != "request_id"}) == token
+    assert floor["task"] == TASK and floor["task"] is not TASK
+    messages = floor["messages"]
+    assert [message["role"] for message in messages] == ["system", "user"]
+    assert "raw Python source" in messages[0]["content"] and "publish(answer)" in messages[0]["content"]
+    content = messages[1]["content"]
+    context = json.loads(content)
+    assert context["published_checker"] == CHECKER
+    assert context["task"]["output_json_schema"] == TASK["output_json_schema"]
+    assert context["official_limits_s"] == [10, 20]
+    assert context["portfolio"]["primary"] == PORTFOLIO["primary"]
+    assert context["classification"] == PROFILE | {"alternatives": [{"family": "knapsack"}]}
+    assert context["permitted_packages"] == ["numpy"]
+    assert "validate(instance, answer)" in context["validation_instruction"]
+    assert context["first_instance_shapes"][0]["fields"]["jobs"]["array_length"] == 1
+    assert all(value not in content for value in (
+        "477310", "850351", "nonpublic-scalar", "small.json", "private-feedback-fixture",
+        "credential-fixture", "private-path/asset.json", "source hash", "file hash",
+    ))
+
+    diagnostics = [{"phase": "floor", "instance": "small.json",
+                    "error": "/private/path: independent checker rejected output\nraw child secrets"},
+                   {"phase": "full", "instance": "large.json",
+                    "error": "fixture/large.json/10s/full checker: exit code 2\nTraceback"},
+                   {"phase": "source", "error": "Invalid Python source"}]
+    retry = request(attempt=2, feedback=diagnostics)
+    retry_content = retry["messages"][1]["content"]
+    assert json.loads(retry_content)["previous_failures"] == [
+        {"error": "independent checker rejected output", "phase": "floor", "instance_number": 1},
+        {"error": "Independent checker exit code 2", "phase": "full", "instance_number": 2},
+        {"error": "Invalid Python source", "phase": "source"},
+    ]
+    assert all(secret not in retry_content for secret in ("raw child secrets", "Traceback", "/private/path"))
+    sanitized_change = [diagnostics[0] | {"error": diagnostics[0]["error"] + " more text"}, *diagnostics[1:]]
+    assert retry["messages"] == request(attempt=2, feedback=sanitized_change)["messages"]
+    assert retry["request_id"] != request(attempt=2, feedback=sanitized_change)["request_id"]
+
+    reject(lambda: request(stage="candidate"), "accepted floor")
+    candidate = request(stage="candidate", floor=FLOOR)
+    assert json.loads(candidate["messages"][1]["content"])["previous_floor_source"] == FLOOR
+    assert candidate["request_id"] != request(stage="candidate", floor=FLOOR + "\n")["request_id"]
+    assert request(packages=["numpy", "scipy"]) == request(packages=["scipy", "numpy"])
+    for change in (
+        {"checker": CHECKER + "# changed\n"},
+        {"instances": [INSTANCES[0] | {"capacity": 9}, INSTANCES[1]]},
+        {"task": TASK | {"references": {"small.json": 0}}},
+        {"files": {"checker.py": "different hash"}},
+        {"framework": {"auto.py": "changed implementation"}},
+        {"packages": []},
+    ):
+        assert request(**change)["request_id"] != token, change
+
+    reply = {"request_id": token, "model": "fixture-model", "source": FLOOR}
+    assert parse_reply(floor, reply) == ("fixture-model", FLOOR)
+    # Even an unconditional exception in the source is never executed by validation.
+    assert parse_reply(floor, reply | {"source": "raise RuntimeError()\r\n" + FLOOR})[0] == "fixture-model"
+    allowed = "import numpy as np\n" + FLOOR
+    assert parse_reply(floor, reply | {"source": allowed})[1] == allowed
+    reject(lambda: parse_reply(floor, reply | {"source": "import scipy\n" + FLOOR}), "Undeclared")
+    reject(lambda: parse_reply(candidate, reply), "Stale response")
+    reject(lambda: parse_reply(floor | {"attempt": 2}, reply), "Modified request")
+    for invalid in ([reply], {"request_id": token}, reply | {"extra": 1}):
+        reject(lambda: parse_reply(floor, invalid), "Expected a reply object")
+    for bad_model in (None, " ", "fixture\nmodel"):
+        reject(lambda: parse_reply(floor, reply | {"model": bad_model}), "printable label")
+    for source, error in (
+        (3, "Python text"),
+        ("", "Python text"),
+        ("```python\n" + FLOOR + "```", "Invalid Python"),
+        ("return 0\n" + FLOOR, "Invalid Python"),
+        (FLOOR.replace("def floor(", "async def floor("), "top-level synchronous floor"),
+        (FLOOR + "\ndef floor(instance):\n    pass\n", "top-level synchronous floor"),
+        (FLOOR.replace("instance, start,", "instance, start=0,"), "Invalid Python"),
+        (FLOOR.replace("deadline, publish", "deadline, *publish"), "Expected improve("),
+        (FLOOR.replace("def floor(instance)", "def floor(foo)"), "Expected floor("),
+        (FLOOR.split("def improve")[0], "top-level synchronous improve"),
+    ):
+        reject(lambda: parse_reply(floor, reply | {"source": source}), error)
+
+
+if __name__ == "__main__":
+    run()
+    print("auto requests passed")

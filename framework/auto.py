@@ -1,0 +1,181 @@
+"""Classify problems, generate and compare solvers, then build a fresh replayable round."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+from automation import fixed, plain_tree, process
+import flow
+import portfolio
+import providers
+import round as workflow
+from round import require, save
+
+ERRORS = (ValueError, OSError, KeyError, TypeError, SyntaxError, OverflowError, IndexError)
+
+
+def settings_for(root, packages=None, attempts=None, readonly=False):
+    path = root / "automation" / "settings.json"
+    saved = flow.read(path) if path.exists() else {"packages": [], "attempts": 2}
+    declared = saved["packages"] if packages is None else packages
+    portfolio.package_declarations(declared)
+    count = saved["attempts"] if attempts is None else attempts
+    require(type(count) is int and 1 <= count <= 5, "Expected one to five attempts per stage")
+    settings = {"packages": sorted(declared), "attempts": count}
+    fixed(path, settings, readonly)
+    return settings
+
+
+def batch(root, settings, **options):
+    inputs = root / "inputs"
+    require(inputs.is_dir() and not inputs.is_symlink(), "Missing local inputs directory")
+    tasks = sorted(p.name for p in inputs.iterdir() if p.is_dir() or p.is_symlink())
+    require(tasks, "No problems")
+    report = {}
+    for slug in tasks:
+        try:
+            report[slug] = process(root, slug, settings, **options)
+        except ERRORS as exc:
+            report[slug] = {"status": "failed", "error": str(exc)[:800]}
+    return report
+
+
+def record(root, settings, slug, request_id, path, model):
+    """Record only the pending request. The next run checks the answer and can request repair."""
+    require(isinstance(model, str) and model.isprintable() and model.strip() and not model.startswith("local/"),
+            "Use a nonempty chat model label")
+    state = process(root, slug, settings, recording=True)
+    require(state["status"] == "awaiting_reply" and state["request_id"] == request_id,
+            "No matching pending request")
+    folder = (root / state["request"]).parent
+    require(not (folder / "hosted").exists(), "Review the existing hosted call first")
+    target = folder / "reply.json"
+    require(not target.exists(), "An answer is already recorded")
+    save(target, {"request_id": request_id, "model": model, "source": path.read_bytes().decode("utf8")})
+    fixed(folder / "received.json", {"reply_sha256": flow.sha(target)})
+    return {"status": "recorded", "request_id": request_id, "model": model}
+
+
+def archive_record(output):
+    frozen, work = output / "frozen", output / "replay"
+    for path in (frozen, work):
+        plain_tree(path)
+    lock = flow.read(frozen / "round-lock.json")
+    workflow.verify_record(frozen, lock)
+    require(workflow.verify_work(work) == lock, "Round lock mismatch")
+    preflight = flow.read(work / "preflight.json")
+    require(preflight["passed"] is True and preflight["lock_sha256"] == flow.sha(work / "round-lock.json"),
+            "Incomplete preflight")
+    return {"version": 1, "frozen": flow.inventory(frozen), "replay": flow.inventory(work)}
+
+
+def verify(output):
+    expected = flow.read(output / "automation-lock.json")
+    require(archive_record(output) == expected, "Build evidence or archive changed")
+    frozen = output / "frozen"
+    decisions = batch(frozen, settings_for(frozen, readonly=True), readonly=True)
+    for slug, record in decisions.items():
+        require(record["status"] == "selected", f"{slug}: invalid selection")
+        require(flow.sha(frozen / "generation" / (slug + ".py")) == record["source_sha256"],
+                f"{slug}: generation differs from the selected answer")
+    return {"status": "verified", "problems": len(decisions),
+            "archive_sha256": expected["replay"]["candidate.zip"]}
+
+
+def build(root, output):
+    """Stage beside the destination. Publish only a complete independent replay."""
+    require(not output.exists() and not output.is_symlink(), "Use a fresh output path")
+    for name in ("inputs", "automation"):
+        require(not output.resolve().is_relative_to(root / name), "Build outside input and trial trees")
+    output.parent.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as stage:
+        tmp = Path(stage) / "bundle"
+        frozen = tmp / "frozen"
+        for name in ("inputs", "automation"):
+            plain_tree(root / name)
+            shutil.copytree(root / name, frozen / name)
+        decisions = batch(frozen, settings_for(frozen, readonly=True), readonly=True)
+        for slug, state in decisions.items():
+            require(state["status"] == "selected", f"{slug}: missing selection, {state}")
+            folder = frozen / "automation" / slug
+            trial = folder / state["selected"]
+            result = flow.read(trial / "result.json")
+            source = frozen / "generation" / (slug + ".py")
+            request = frozen / "exchange" / slug / "request.json"
+            for target in (source, request):
+                target.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(trial / "source.py", source)
+            shutil.copyfile(trial / "request.json", request)
+            save(frozen / "runs" / slug / "selected.json", {
+                "model": result["model"], "tests": result["tests"],
+                "spend_usd": providers.spending(folder, state["generator"] != "model"),
+                "selected_source": (trial / "source.py").relative_to(frozen).as_posix(),
+                "algorithm_sha256": flow.sha(source),
+            })
+        workflow.freeze(frozen, "unspecified")
+        report = workflow.replay(frozen, tmp / "replay")
+        require(report["passed"], "Replay failed preflight, no archive published")
+        save(tmp / "automation-lock.json", archive_record(tmp))
+        receipt = verify(tmp)
+        require(not output.exists(), "Output already exists")
+        tmp.rename(output)
+    return receipt
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True, help="local inputs and automation records")
+    modes = parser.add_subparsers(dest="action", required=True)
+    plan = modes.add_parser("plan")
+    cmd = modes.add_parser("run")
+    for sub in (plan, cmd):
+        sub.add_argument("--package", action="append", help="allowed target package or exact pin")
+        sub.add_argument("--attempts", type=int, help="maximum attempts per stage (default 2)")
+    cmd.add_argument("--floor-only", action="store_true", help="select a checked floor without improvement")
+    cmd.add_argument("--hosted", type=Path, metavar="CONFIG",
+                     help="opt in to paid calls via round.model_call using this TOML configuration")
+    cmd = modes.add_parser("record")
+    cmd.add_argument("slug")
+    cmd.add_argument("request_id")
+    cmd.add_argument("source", type=Path)
+    cmd.add_argument("--model", required=True)
+    modes.add_parser("build").add_argument("output", type=Path)
+    modes.add_parser("verify")
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    if args.action == "verify":
+        print(json.dumps(verify(root), indent=2))
+        return 0
+    require((root / "inputs").is_dir(), "Use round.py intake or create inputs first")
+    # Serialize the whole offline transaction, including hosted budget reservations.
+    with os.fdopen(os.open(root / ".auto.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        folder = root / "automation"
+        if folder.exists() or folder.is_symlink():
+            plain_tree(folder)
+        if args.action == "build":
+            print(json.dumps(build(root, args.output.absolute()), indent=2))
+            return 0
+        settings = settings_for(root, getattr(args, "package", None), getattr(args, "attempts", None))
+        if args.action == "record":
+            print(json.dumps(record(root, settings, args.slug, args.request_id, args.source, args.model)))
+            return 0
+        provider = providers.hosted(root, args.hosted) if getattr(args, "hosted", None) else None
+        report = batch(root, settings, plan_only=args.action == "plan", provider=provider,
+                       floor_only=getattr(args, "floor_only", False))
+        print(json.dumps(report, indent=2, sort_keys=True))
+        statuses = {r["status"] for r in report.values()}
+        if "failed" in statuses:
+            return 1
+        return 2 if "awaiting_reply" in statuses else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except ERRORS as exc:
+        sys.exit(str(exc))

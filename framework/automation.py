@@ -1,0 +1,195 @@
+"""Offline decision and trial records. Every resumed stage rechecks its dependencies."""
+import math
+from pathlib import Path
+import time
+
+import choose
+import classify
+import emit
+import flow
+import portfolio
+import requests_auto
+import round as workflow
+from round import require, save
+
+
+def framework():
+    directory = Path(__file__).parent
+    modules = ("auto", "automation", "providers", "classify", "portfolio", "requests_auto",
+               "emit", "choose")
+    return workflow.framework_hashes() | {
+        name + ".py": flow.sha(directory / (name + ".py")) for name in modules
+    }
+
+
+def fixed(path, data, readonly=False):
+    """Save once. A stale record must never be silently rebound to a new input."""
+    if path.exists():
+        require(flow.digest(flow.read(path)) == flow.digest(data), f"Changed record: {path}")
+    else:
+        require(not readonly, f"Missing record: {path}")
+        save(path, data)
+
+
+def plain_tree(folder):
+    require(folder.is_dir() and not folder.is_symlink(), f"Expected local directory: {folder}")
+    for path in folder.rglob("*"):
+        require(not path.is_symlink() and (path.is_file() or path.is_dir()),
+                f"Unsupported file or link: {path}")
+
+
+def read_problem(root, slug):
+    require(slug.isidentifier() and not (root / "inputs").is_symlink(), "Invalid input path")
+    base = root / "inputs" / slug
+    plain_tree(base)
+    task = flow.read(base / "task.json")
+    require(isinstance(task, dict), "Expected task object")
+    checker = task.get("checker")
+    # A task without a checker can be profiled, but cannot be promoted.
+    flow.validate_task(slug, task if checker is not None else dict(task, checker="absent"))
+    require(task.get("objective") in ("minimize", "maximize"), "Invalid objective sense")
+    names = task["instances"]
+    require(len(set(names + ["task.json", checker])) == len(names) + 2, "Input name collision")
+    require(not set(names).intersection({"solution.json", "check.json", "floor", "peak-kib"}),
+            "Instance conflicts with a reserved runner filename")
+    for key in ("limits", "references"):
+        values = task.get(key, {})
+        require(isinstance(values, dict) and set(values) <= set(names), f"Invalid {key} keys")
+        require(all(type(x) in (int, float) and math.isfinite(x)
+                    and (key != "limits" or x > 0) for x in values.values()), f"Invalid {key}")
+    assets = task.get("checker_assets", [])
+    require(isinstance(assets, list) and all(
+        isinstance(name, str) and not Path(name).is_absolute() and ".." not in Path(name).parts
+        and (base / name).is_file() for name in assets), "Missing or invalid checker asset")
+    instances = [flow.read(base / name) for name in names]
+    require(all(isinstance(x, dict) for x in instances), "Expected an object per instance")
+    checker_text = (base / checker).read_text(encoding="utf8") if checker else ""
+    return task, instances, checker_text
+
+
+def describe(root, slug, packages):
+    task, instances, checker = read_problem(root, slug)
+    seconds = min(task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"])
+    profile = classify.classify(task, instances, checker)
+    strategies = portfolio.select(profile, packages, seconds)
+    sources = emit.generate(task, instances)
+    decision = {
+        "version": 1, "slug": slug, "files": workflow.input_files(root, slug),
+        "framework": framework(), "profile": profile, "portfolio": strategies,
+        "packages": packages, "minimum_seconds": seconds,
+        "generator": task.get("auto_contract") if sources else "model",
+    }
+    return decision, task, checker, instances, sources
+
+
+def feedback(rows):
+    # Keep the identifier stable across machines. No stderr or wall times in the next prompt.
+    return [{"instance": row.get("instance", ""), "phase": row.get("phase", ""),
+             "error": row["error"].split("\n", 1)[0][:300]}
+            for row in rows if "error" in row][:8]
+
+
+def trial(root, slug, folder, request, readonly):
+    """Consume one immutable answer. A partial evaluation can safely be repeated."""
+    reply_path = folder / "reply.json"
+    fixed(folder / "received.json", {"reply_sha256": flow.sha(reply_path)}, readonly)
+    source = folder / "source.py"
+    result = folder / "result.json"
+    reply = None
+    try:
+        reply = flow.read(reply_path)
+        model, program = requests_auto.parse_reply(request, reply)
+    except (ValueError, SyntaxError, TypeError) as exc:
+        record = {"model": reply.get("model") if isinstance(reply, dict) else None,
+                  "request_id": request["request_id"],
+                  "tests": [{"phase": "source", "error": str(exc)[:500]}]}
+        fixed(result, record, readonly)
+        return record
+    if source.exists():
+        require(source.read_bytes() == program.encode(), f"Changed source: {folder}")
+    else:
+        require(not readonly and not result.exists(), f"Missing source: {folder}")
+        source.write_bytes(program.encode())
+    pins = {"request_id": request["request_id"], "model": model,
+            "source_sha256": flow.sha(source), "reply_sha256": flow.sha(reply_path)}
+    if not result.exists():
+        require(not readonly, f"Missing evaluation: {folder}")
+        started = time.monotonic()
+        tests = choose.evaluate(root, slug, source)
+        require(flow.sha(source) == pins["source_sha256"], "Solver source changed during testing")
+        save(result, {**pins, "tests": tests, "elapsed_s": time.monotonic() - started})
+    record = flow.read(result)
+    require(all(record.get(k) == v for k, v in pins.items()), "Mismatched trial evidence")
+    fixed(folder / "checked.json", {"result_sha256": flow.sha(result)}, readonly)
+    return record
+
+
+def process(root, slug, settings, *, plan_only=False, readonly=False, provider=None, floor_only=False, recording=False):
+    """Advance one task as far as the recorded answers allow. Never request a second winner."""
+    folder = root / "automation" / slug
+    decision, task, checker, instances, sources = describe(root, slug, settings["packages"])
+    fixed(folder / "plan.json", decision, readonly)
+    summary = {"family": decision["profile"]["family"],
+               "confidence": decision["profile"]["confidence"],
+               "strategy": decision["portfolio"]["primary"]["id"],
+               "generator": decision["generator"]}
+    if plan_only:
+        return dict(summary, status="planned")
+    require(not recording or not sources, "Local generators do not accept external replies")
+    require(checker.strip(), "Automatic selection requires an independent checker")
+    require(not sources or not task.get("checker_assets"), "Local contracts need a standalone checker")
+    selection = folder / "selected.json"
+    if selection.exists():
+        # Completed selections cannot change on resume, even if more replies arrive.
+        readonly = True
+        floor_only = flow.read(selection)["floor_only"]
+    alternatives = {}
+    passed = {}
+    floor = None
+    for stage in ("floor", "candidate"):
+        if stage == "candidate" and floor_only:
+            break
+        failures = []
+        attempts = 1 if sources else settings["attempts"]
+        for attempt in range(1, attempts + 1):
+            here = folder / f"{stage}-{attempt}"
+            request = requests_auto.build(task, checker, instances, decision["profile"],
+                                          decision["portfolio"], settings["packages"],
+                                          decision["files"], decision["framework"],
+                                          stage, attempt, floor, failures)
+            fixed(here / "request.json", request, readonly)
+            key = request["request_id"]
+            fixed(here / "chat.json", {"request_id": key, "messages": request["messages"]}, readonly)
+            reply = here / "reply.json"
+            if sources:
+                fixed(reply, {"model": "local/" + decision["generator"],
+                              "request_id": key, "source": sources[stage]}, readonly)
+            elif not reply.exists():
+                require(not readonly, f"Missing recorded answer: {here}")
+                if provider is None:
+                    return dict(summary, status="awaiting_reply", request_id=key,
+                                request=(here / "chat.json").relative_to(root).as_posix())
+                provider(here, request)
+            if recording:
+                require((here / "result.json").is_file(), "Run the pending evaluation first")
+            record = trial(root, slug, here, request, readonly or recording)
+            rows = record["tests"]
+            alternatives[stage] = rows
+            if choose.choose(task, {stage: rows})["winner"] == stage:
+                passed[stage] = here.name
+                if stage == "floor":
+                    floor = (here / "source.py").read_bytes().decode("utf8")
+                break
+            failures = feedback(rows)
+        if stage == "floor" and not passed:
+            return dict(summary, status="failed", errors=failures)
+    require(workflow.input_files(root, slug) == decision["files"], "Inputs changed during evaluation")
+    choice = choose.choose(task, alternatives)
+    winner = choice["winner"]
+    require(winner in passed, "No complete checked alternative")
+    selected = passed[winner]
+    source = folder / selected / "source.py"
+    fixed(selection, {**choice, "floor_only": floor_only, "selected": selected,
+                      "source_sha256": flow.sha(source), "passing": passed}, readonly)
+    return dict(summary, status="selected", winner=winner, selected=selected,
+                source_sha256=flow.sha(source))
