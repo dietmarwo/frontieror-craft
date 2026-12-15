@@ -2,12 +2,21 @@
 
 import math
 import random
+import re
 from fractions import Fraction
 from statistics import mean
 
 
 BOOTSTRAP_DRAWS = 4096
 BOOTSTRAP_SEED = 0
+SIGN_FLIP_DRAWS = 4096
+SIGN_FLIP_SEED = 0
+STRATUM_LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+
+
+def valid_label(label) -> bool:
+    """Return whether a value is a valid stratum label."""
+    return isinstance(label, str) and STRATUM_LABEL.fullmatch(label) is not None
 
 
 def _finite_number(value):
@@ -45,6 +54,28 @@ def _interval(gains):
     return [resampled[math.ceil(p * BOOTSTRAP_DRAWS) - 1] for p in (0.025, 0.975)]
 
 
+def _sign_flip_p(gains):
+    ratios = [gain.as_integer_ratio() for gain in gains if gain]
+    if not ratios:
+        return 1.0
+
+    # Float denominators are powers of two. Compare sums exactly on a common
+    # scale, using the negative magnitudes to compare signed totals.
+    denominator = max(divisor for _, divisor in ratios)
+    weights = [numerator * (denominator // divisor) for numerator, divisor in ratios]
+    observed_negative = -sum(weight for weight in weights if weight < 0)
+    magnitudes = sorted(map(abs, weights))
+    bits_and_magnitudes = [(1 << index, weight) for index, weight in enumerate(magnitudes)]
+    rng = random.Random(SIGN_FLIP_SEED)
+    extreme = 0
+    for _ in range(SIGN_FLIP_DRAWS):
+        mask = rng.getrandbits(len(magnitudes))
+        negative = sum(weight for bit, weight in bits_and_magnitudes if mask & bit)
+        if negative <= observed_negative:
+            extreme += 1
+    return (extreme + 1) / (SIGN_FLIP_DRAWS + 1)
+
+
 def summarize(pairs: list[tuple[int | float, int | float]], sense: str) -> dict:
     """Report equal-weight percentage gains for ordered (baseline, challenger) pairs.
 
@@ -53,7 +84,8 @@ def summarize(pairs: list[tuple[int | float, int | float]], sense: str) -> dict:
     challenger and invalid or empty evidence raise ValueError for the full stage.
     `without_best_pct` is null for a single pair. The confidence interval uses
     the 2.5th and 97.5th empirical percentiles of fixed-seed bootstrap means,
-    resampling whole pairs with replacement.
+    resampling whole pairs with replacement. The one-sided sign-flip p-value
+    includes ties and adds one to the number of extreme draws and total draws.
     """
     if sense not in ("minimize", "maximize"):
         raise ValueError("Invalid objective sense")
@@ -79,7 +111,24 @@ def summarize(pairs: list[tuple[int | float, int | float]], sense: str) -> dict:
         "worst_pct": ordered[0],
         "without_best_pct": mean(ordered[:-1]) if count > 1 else None,
         "ci95_pct": _interval(ordered),
+        "sign_flip_p": _sign_flip_p(ordered),
     }
+
+
+def by_stratum(
+    pairs: list[tuple[int | float, int | float]], labels: list[str], sense: str
+) -> dict[str, dict]:
+    """Summarize pairs within each stratum in first-occurrence order."""
+    if not isinstance(pairs, list) or not pairs:
+        raise ValueError("A nonempty list of objective pairs is required")
+    if not isinstance(labels, list) or len(labels) != len(pairs):
+        raise ValueError("A list with one stratum label per objective pair is required")
+    groups = {}
+    for index, (pair, label) in enumerate(zip(pairs, labels), start=1):
+        if not valid_label(label):
+            raise ValueError(f"Invalid stratum label for pair {index}: {label!r}")
+        groups.setdefault(label, []).append(pair)
+    return {label: summarize(group, sense) for label, group in groups.items()}
 
 
 def _valid_summary(summary):

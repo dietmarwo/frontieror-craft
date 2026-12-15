@@ -28,7 +28,7 @@ A delivery configuration could be saved as `config.json` in a private workspace.
   "baseline": "bundle/replay/candidate.zip",
   "inputs": "bundle/replay/inputs",
   "slug": "nagy2015",
-  "generator": "race_vrpddp.py",
+  "generator": "race_vrpddp_families.py",
   "candidates": {
     "pricing": "briefs/pricing/response/solve.py",
     "repair": "briefs/repair/response/solve.py",
@@ -38,14 +38,24 @@ A delivery configuration could be saved as `config.json` in a private workspace.
   "threads": 8,
   "job_mib": 1024,
   "screen": 8,
-  "select": 12,
-  "blind": 24,
-  "repeat": 8,
-  "threshold": 0.3
+  "screen_seconds": 10,
+  "select": 24,
+  "blind": 96,
+  "repeat": 32,
+  "threshold": 0.3,
+  "stratum_floor": -0.2,
+  "min_stratum_cases": 4,
+  "require_positive": [],
+  "time_slack_s": 0.5,
+  "memory_slack": 0.10,
+  "memory_floor_mib": 256,
+  "soak": 0
 }
 ```
 
-Copy `examples/race_vrpddp.py` into the workspace for this schema. Use exactly the Python environment that should execute the solvers. Keep the complete inventory of public tasks with each task's original standalone checker, JSON instances, objective sense and time limits. Folder names must be Python identifiers. The base ZIP must have exactly one `SLUG/solve.py` per task. Checkers requiring sidecar assets are unsupported. A generator must emit JSON objects in the schema the checker accepts.
+This example uses a larger sample for the four delivery families. The default counts remain 8, 12, 24 and 8. Defining `stratum` or explicitly supplying any new option enables both the stratum and resource checks, even if the option equals its default. The new options are `screen_seconds`, `stratum_floor`, `min_stratum_cases`, `require_positive`, `time_slack_s`, `memory_slack`, `memory_floor_mib` and `soak`. With none of these and no `stratum` function, a fresh run records the extra evidence and uses the original decision rules. The lock records which options you supplied.
+
+Copy `examples/race_vrpddp_families.py` into the workspace for this schema. Use exactly the Python environment that should execute the solvers. Keep the complete inventory of public tasks with each task's original standalone checker, JSON instances, objective sense and time limits. Folder names must be Python identifiers. The base ZIP must have exactly one `SLUG/solve.py` per task. Checkers requiring sidecar assets are unsupported. A generator must emit JSON objects in the schema the checker accepts.
 
 - The reference, inputs, generator, sources, settings, evaluation code hashes, Python build and installed package versions are bound in `lock.json`. Inspect the snapshot in `frozen/`. Copying these files does not install packages.
 - Omitting `seed` generates a random seed when freezing. A positive integer explicitly reproduces a case design. This is helpful for debugging. Repeated use of the same seed with the same generator gives previously seen evidence. Never count it as a fresh holdout.
@@ -85,20 +95,54 @@ The command checks the request, dependencies, current task and framework. It pre
 ## How selection works
 
 1. Run every entrant on every target public instance. Honor per-instance limits. Exclude candidates with a missing, late, invalid or checker-rejected result. Public objective changes are reported separately and carry no synthetic weight.
-2. Run all survivors at the smaller of 10 seconds or the task limit on eight generated cases. Sort by mean gain, then median gain, then name. Keep the best two challengers. An optional `protect` name reserves the last place for an eligible method that needs a long startup. Protection applies only to screening.
-3. Run the surviving challengers and the reference at the full task limit on 12 new cases. Record the best challenger in `select.json` before generating blind cases. The blind stage always compares just that challenger to the reference. Never try a runner-up on the opened set.
-4. Run the 24 blind pairs at the full limit. Repeat eight predetermined cases with a separately shuffled order. Retries are a timing check. They add no independent samples. Any reference failure blocks a build from the affected campaign. If a challenger fails, its missing pairs are never silently dropped.
-5. For minimization compute 100 × (reference − challenger) / |reference| for each pair. Reverse the sign for maximization. A double zero gives a tie. A zero reference paired with a nonzero result makes the relative comparison ineligible. These percentages estimate improvement on this generator. They are not leaderboard scores.
-6. Promote only if the blind mean reaches the threshold in percentage points (default 0.3), the median is nonnegative, the mean after removing the best case is positive, the lower endpoint of the 95% interval is positive and the repeat mean is nonnegative. The interval uses 4,096 deterministic percentile bootstrap draws resampling paired gains. It describes this small generated sample. It gives no guarantee on private data or against adaptive reuse.
-7. Review the full stage JSON, including losses and per-case gains. For multiple problems run `python -B framework/candidates.py build NEW_DIRECTORY RUN_A RUN_B`. Each run must use a different slug, the same original ZIP and identical inputs. Worker settings come from the first run. Untouched solver bytes are preserved. The rebuilt archive appears only after every extracted member passes all public instances. A failed public run leaves separate evidence in `failed.json`. If no change passes, the checked portfolio contains only the reference solvers. There is no reason to upload an unchanged portfolio.
+2. Screen all survivors on eight generated cases by default. The budget defaults to the smaller of 10 seconds or the task limit. Set `screen_seconds` to a positive number up to the task limit for slower starters. Sort by pooled mean gain, then median gain, then name. Keep the best two challengers. An optional `protect` name reserves the last place for an eligible method that needs a long startup. Protection applies only to screening.
+3. Run the surviving challengers and the reference at the full task limit on 12 new cases by default. Use the same pooled ranking. Record the best challenger in `select.json` before generating blind cases. The blind stage always compares just that challenger to the reference. Never try a runner-up on the opened set.
+4. Run the blind pairs at the full limit. By default, run 24 pairs and repeat eight predetermined cases in a separately shuffled order. Retries are a timing check. They add no independent samples. Any reference failure blocks a build from the affected campaign. If a challenger fails, its missing pairs are never silently dropped.
+5. A positive integer `soak` adds that many full-limit runs of the finalist alone. The default is zero. The gain rules in steps 7 and 8 are applied after the repeat stage, and the soak runs only for a finalist that passed them. A finalist that already lost costs no soak time. Cycle through a seeded permutation of the blind cases. A failed, late or unchecked run retains the reference. Soak objectives never enter a gain statistic.
+6. For minimization compute 100 × (reference − challenger) / |reference| for each pair. Reverse the sign for maximization. A double zero gives a tie. A zero reference paired with a nonzero result makes the relative comparison ineligible. These percentages estimate improvement on this generator. They are not leaderboard scores.
+7. Promote only if the blind mean reaches the threshold in percentage points (default 0.3), the median is nonnegative, the mean after removing the best case is positive, the lower endpoint of the 95% interval is positive and the repeat mean is nonnegative. The interval uses 4,096 deterministic percentile bootstrap draws resampling paired gains. It describes this small generated sample. It gives no guarantee on private data or against adaptive reuse.
+8. For each blind stratum with at least `min_stratum_cases` pairs (default 4), require a mean gain at least `stratum_floor` (default −0.2%). The report marks smaller groups as too small. Names in `require_positive` must also have strictly positive means. Labels are not cases, so the design is checked when the campaign is frozen: an invalid label in any stage, or an unknown or undersized required group, refuses the run before a single trial.
+9. Compare the smallest time margins (limit minus elapsed seconds) across blind and repeat trials. Include soak trials on the finalist side. The finalist may lose at most `time_slack_s` (default 0.5 s) relative to the reference. Compare maximum process peaks across the same trials. At or above `memory_floor_mib` (default 256 MiB), the finalist may exceed the reference by at most `memory_slack` (default 0.10, or 10%). A finalist peak above `job_mib` always fails this resource check, even below the floor. The concurrency estimate would have been too low. The time rule compares single extremes, so one stalled run on a busy host can trip it. Choose `time_slack_s` before the campaign from the spread of full-limit run times you already see in development, and keep the host quiet. Raising it after a rejection is tuning on the result.
+10. Review the full stage JSON, including losses and per-case gains. For multiple problems run `python -B framework/candidates.py build NEW_DIRECTORY RUN_A RUN_B`. Each run must use a different slug, the same original ZIP and identical inputs. Worker settings come from the first run. Untouched solver bytes are preserved. The rebuilt archive appears only after every extracted member passes all public instances. A failed public run leaves separate evidence in `failed.json`. If no change passes, the checked portfolio contains only the reference solvers. There is no reason to upload an unchanged portfolio.
+
+The report shows a pooled table followed by paired results within each stratum and the resource measurements. Each summary includes a one-sided `sign_flip_p` for positive gains. It compares the observed sum to 4,096 fixed-seed random sign assignments, counts ties as extreme and reports (extreme draws + 1) / 4,097. This diagnostic has no effect on promotion.
 
 ## Design a new instance family
 
 Provide a standalone Python file with `generate(stage, index, seed) -> dict`. Use a local random number generator, stable JSON values and a known feasible construction. Stage is one of `screen`, `select`, `blind`. The index starts at zero. The seed is independently derived per stage and case. Do not use candidate results or previously hidden answers. Repeats read existing blind inputs. Canonical JSON hashes catch exact duplicates across stages but cannot detect near duplicates. Always vary the features that drive feasibility, solver cost and solution quality. Check generated witnesses with the independent checker first.
 
-The delivery generator crosses three sizes, two spatial patterns and two levels of capacity pressure. Its default stage sizes are also its supported maxima. It builds original rounded Euclidean data and admits one route per customer. For another domain, replace it with a schema-specific generator. Avoid reading holdout inputs before selection. The freeze is a procedural control and assumes a trusted operator. Use new random seeds after any tuning.
+Optionally define `stratum(stage, index) -> str` beside `generate`. Return a stable label matching `[a-z][a-z0-9_-]{0,31}`. Without this function all cases are labeled `all`. Labels belong only to the stage evidence, outside the checker input. Repeats and soak inherit labels via `blind_indices`. A single pair is valid and has a null `without_best_pct`.
+
+The original `examples/race_vrpddp.py` retains its fixed design and limits. For a larger experiment, use `examples/race_vrpddp_families.py` with 8 screen, 24 selection, 96 blind and 32 repeat cases. The first three families follow the constructions in [Nagy et al. (2015), section 6.2](https://doi.org/10.1287/trsc.2013.0501). All quantities and customer coordinates are synthetic. The capacity is 200. Each customer can be served on a route of its own.
+
+| Family | Delivery and pickup |
+|---|---|
+| `low` | Both average about 4% of capacity, with a maximum of 22%. |
+| `moderate` | Multiply the base quantities by four and add 20. The range is 10–98%, averaging about 26%. |
+| `opposed` | Alternate the larger quantity by customer ID before shuffling. One is 75–97% and the other 20–42%. |
+| `independent` | Draw each quantity independently from 3 through 115, as in the original moderate regime. |
+
+The generator cycles through 48 cells at any nonnegative integer index. Each group of four covers every family on one combination of size (100, 150 or 200 customers), layout (uniform or seven clusters) and coordinate extent (100 or 1,000). The smaller extent increases the effect of rounding Euclidean distances. A 96-case blind set covers each cell twice with fresh draws. Avoid reading holdout inputs before selection. The freeze assumes a trusted operator.
+
+## Guard against overfitting
+
+A campaign estimates the gain on the generator you wrote. It says nothing about instances drawn another way, and a clean result on the wrong distribution is still overfitting. These controls keep the estimate honest.
+
+- **One look.** A blind set supports one decision. After reading a blind result, any change to a solver or to the generator starts a new campaign with a new seed. Count the campaigns run for a problem and report that number with every promotion.
+- **Three roles.** Development cases are for ideas, selection cases for choosing, blind cases for one estimate. Public competition instances only show that a program is valid. A handful of them cannot support tuning.
+- **Several instance families.** Freeze at least three before any blind case exists: one that follows the source publication of the problem, one matched to measurable features of the public instances, and one original stress family. Useful features are size, ratios such as demand to capacity, correlations between fields, geometry and value scale. Match features, never solver results. Read the result for every family. A challenger that wins on the mix and loses in one family is not ready.
+- **Measure the noise first.** The repeat stage shows how far one pair moves on a rerun. With k candidates of equal quality and n development cases, the best one leads by up to about s·√(2 ln k / n) by chance, where s is the standard deviation of the paired gains. Differences near either figure carry no information.
+- **Size the blind set.** The standard error of the blind mean is s / √n. If the gain you hope to confirm is below about three standard errors, raise `blind` and use a generator that supports that many cases.
+- **Failures outweigh gains.** Where a failed instance scores zero, one added percentage point of failure probability cancels a 1% objective gain. The resource gate compares the finalist's time margin and per-process peak with the reference's. A process peak can miss memory used concurrently by other processes. For n clean full-limit finalist runs after selection (blind, repeat and soak), the report shows 3/n, an approximate 95% upper bound under independent trials with zero failures. Shared cases weaken that interpretation. Once a failure occurs the zero-failure bound no longer applies.
+- **Expect less.** The estimate for a selected challenger is biased upward on every case that took part in selecting it. Only the blind number is free of that bias, and it still describes your generator. Plan with a fraction of it until real results show how local gains transfer.
+- **Calibrate when you can.** Where a platform offers practice submissions without credit, submit pairs of archives that differ in one solver. Write down the expected change first and compare it with the observed one. Record every pair, including those without an effect.
+- **Know the mechanism.** Note which instance feature drives a gain. A gain that can be explained transfers better than a mean, and it tells you where a simple switch between two solvers would be safer than replacing one.
+
+Further reading: Dwork et al., [Generalization in adaptive data analysis and holdout reuse](https://arxiv.org/abs/1506.02629) (2015). Blum and Hardt, [The Ladder](https://arxiv.org/abs/1502.04585) (2015). Roelofs et al., [A meta-analysis of overfitting in machine learning](https://papers.nips.cc/paper/9117-a-meta-analysis-of-overfitting-in-machine-learning) (2019). Cawley and Talbot, [On over-fitting in model selection](https://jmlr.org/papers/v11/cawley10a.html) (2010). Smith and Winkler, [The optimizer's curse](https://doi.org/10.1287/mnsc.1050.0451) (2006). Eggensperger, Lindauer and Hutter, [Pitfalls and best practices in algorithm configuration](https://arxiv.org/abs/1705.06058) (2019). López-Ibáñez et al., [The irace package](https://doi.org/10.1016/j.orp.2016.09.002) (2016). Hooker, [Testing heuristics: we have it all wrong](https://doi.org/10.1007/BF02430364) (1995).
 
 ## Cost and recovery
+
+A new campaign uses lock format 3. `verify` regenerates both instances and strata. `audit` reads the sealed labels and recomputes results without executing campaign code. It also checks format 1 and 2 evidence using the original record shapes and promotion rules. Keep the original checkout and environment for any ongoing campaign. Only strict verification in the matching environment allows a resume or build. The portfolio format is unchanged.
 
 For six challengers the default synthetic workload is 56 short solves, 36 full selection solves, 48 blind solves and 16 repetitions. With four CPU pairs and a 60-second task, the nominal synthetic budget is about 27 minutes and 20 seconds. Public checks, checker time, memory pressure, process setup and early solver exits affect wall time. For five-minute tasks the same design takes about 127 minutes plus overhead. Reduce the number of challengers or use a smaller development pilot if necessary. Reserve untouched evidence for the final decision.
 
