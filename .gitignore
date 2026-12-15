@@ -243,3 +243,6 @@ round-lock.json
 automation-lock.json
 preflight.json
 ledger.json
+
+# Keep offline candidate evidence and generated code private.
+.campaigns/

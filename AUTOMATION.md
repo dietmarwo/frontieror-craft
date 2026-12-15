@@ -144,3 +144,7 @@ For other schemas, the model writes `floor(instance)` returning a complete solut
 Each alternative faces the same floor-only tests at the smaller of one second and 10 percent of the official limit, then full runs at 10 seconds and the official limit. Identical limits are deduplicated. Any missing or failed row disqualifies the alternative. Only full runs contribute to ranking. Complete references use the round's mean oriented ratio, capped at two. With partial or absent references, the solver winning more paired comparisons in the correct objective direction wins. A tie preserves the floor. These are local selection rules. They do not predict private leaderboard scores.
 
 Run `python -B tests/auto_batch.py` to generate a 15-task mixed-budget batch and independently check the replay against exhaustive optima. The full CI command list is in `.github/workflows/tests.yml`.
+
+## Compare additional strategies
+
+Use [offline candidate selection](CANDIDATES.md) to challenge a checked archive. The campaign keeps the original exchange intact and accepts assembled solver files from replay or separately recorded model responses.
