@@ -145,6 +145,38 @@ def run():
         reject(lambda: parse_reply(floor, reply | {"source": source}), error)
 
 
+def test_api_guides():
+    pins = ["lp-ip-craft==0.37.0", "vrp-craft==0.4.0", "scheduling-craft==0.1.0a4"]
+    selected = PORTFOLIO | {"alternatives": [
+        {"id": "divisible-delivery-pickup", "backend": "vrp-craft"},
+        {"id": "parallel-load", "backend": "scheduling-craft"},
+        {"id": "quadratic-selection", "backend": "lp-ip-craft"},
+        {"id": "binary-assignment", "backend": "vrp-craft"},
+    ]}
+    settings = dict(packages=pins, portfolio=selected, stage="candidate", floor=FLOOR)
+
+    def context(**changes):
+        return json.loads(request(**(settings | changes))["messages"][1]["content"])
+
+    guides = context()["api_guides"]
+    assert [(guide["id"], guide["backend"], guide["version"]) for guide in guides] == [
+        ("divisible-delivery-pickup", "vrp-craft", "0.4.0"),
+        ("parallel-load", "scheduling-craft", "0.1.0a4"),
+        ("quadratic-selection", "lp-ip-craft", "0.37.0"),
+    ]
+    for guide in guides:
+        assert "independently recompute" in guide["guidance"]
+        assert "monotonic" in guide["guidance"]
+    assert "vrp_craft.vrpddp.solve" in guides[0]["guidance"]
+    assert "parallel.LoadBalance" in guides[1]["guidance"]
+    assert "unordered pair once" in guides[2]["guidance"]
+    assert context(attempt=2, packages=list(reversed(pins)))["api_guides"] == guides
+    assert "api_guides" not in context(stage="floor", floor=None)
+    assert "api_guides" not in context(packages=["vrp-craft==0.4.1", "scheduling-craft"])
+    assert "api_guides" not in context(portfolio=PORTFOLIO)
+
+
 if __name__ == "__main__":
     run()
+    test_api_guides()
     print("auto requests passed")

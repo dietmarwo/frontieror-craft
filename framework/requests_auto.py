@@ -8,6 +8,7 @@ import sys
 
 from portfolio import package_declarations
 
+import craft_guides
 import flow
 
 
@@ -39,7 +40,7 @@ Use no network, extra files, embedded answers or checker calls. The supervisor
 handles I/O and the published checker independently verifies the result."""
 
 STAGES = {
-    "floor": ("Implement a fast feasible constructor for every valid input. "
+    "floor": ("Implement a fast feasible constructor using only the standard library for every valid input. "
               "Prioritize robust feasibility within the floor budget. improve may return immediately."),
     "candidate": ("Return a complete module preserving the accepted floor's behavior. "
                   "Implement a bounded improvement guided by the portfolio and submit "
@@ -144,6 +145,14 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         "permitted_packages": packages,
         "previous_failures": _diagnostics(feedback, names),
     }
+    if stage == "candidate":
+        guides = craft_guides.candidate_guides(strategies, packages)
+        if guides:
+            context["api_guides"] = guides
+            context["instruction"] += (
+                " Use an API guide only if its model covers the full task, objective and units."
+                " Omit incompatible calls. Keep all third-party imports inside improve."
+            )
     if task.get("checker_assets"):
         context["validation_instruction"] = (
             "The published checker has sidecars. Also define validate(instance, answer) "

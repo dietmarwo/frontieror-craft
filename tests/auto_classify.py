@@ -145,5 +145,81 @@ class ClassifierTests(unittest.TestCase):
         self.assertIn("pickup_delivery", paired["features"])
 
 
+    def test_specialized_structures(self):
+        cases = [
+            ("routing", "Design vehicle routes from one depot. Enforce robust vehicle capacity with an "
+             "uncertainty budget for customer demand and demand scenarios.", {},
+             {"robust_capacity", "budgeted_uncertainty", "demand_scenarios"}),
+            ("scheduling", "Assign jobs to identical parallel machines to minimize weighted completion times.", {},
+             {"parallel_machines", "weighted_completion"}),
+            ("scheduling", "Project scheduling with renewable resources and precedence between activities.",
+             {"activityModes": [], "resourceCalendar": []},
+             {"project_scheduling", "renewable_resources", "multimode", "resource_calendar"}),
+            ("scheduling", "Assign workers to shifts to meet shift coverage requirements.", {}, {"shift_roster"}),
+            ("scheduling", "Nurse rostering assigns nurses to shifts to meet shift demands.", {}, {"nurse_roster"}),
+            ("knapsack", "Select a subset of items in a knapsack with profits and capacity. Use binary variables "
+             "and add pairwise bonuses to the objective.", {"conflict_pairs": []},
+             {"binary_selection", "binary", "quadratic", "conflicts"}),
+            ("graph", "Find a maximum weight clique.", {}, {"clique"}),
+            ("graph", "Find a maximum weight independent set.", {}, {"independent_set"}),
+            ("packing", "Fit all items into the fewest bins with fixed bin capacity.", {}, {"bin_packing"}),
+            ("packing", "Solve set packing by selecting pairwise disjoint sets.", {}, {"set_packing"}),
+            ("assignment", "Solve a generalized assignment with per-worker capacities.", {}, {"generalized_assignment"}),
+            ("exact_cover", "Select supplied driver duties to cover each trip exactly once.", {},
+             {"duty_partition", "exact_partition"}),
+            ("facility_location", "Open facilities in a two-stage stochastic model with continuous recourse.", {},
+             {"two_stage", "continuous_recourse"}),
+            ("linear", "Solve a sequence of related linear programs with the same constraint matrix.", {},
+             {"repeated_lp"}),
+        ]
+        for family, statement, data, features in cases:
+            with self.subTest(statement=statement):
+                profile = classify({"statement": statement}, [data], "")
+                self.assertEqual(profile["family"], family)
+                self.assertTrue(features.issubset(profile["features"]), profile)
+
+    def test_shared_openings_with_explicit_continuous_scenario_output(self):
+        task = {
+            "statement": "Use a shared set of open facilities across all scenarios. "
+                         "Minimize fixed costs plus probability-weighted shipping costs.",
+            "output_schema": "Binary numbers for open facilities, continuous shipments by scenario.",
+        }
+        features = {"two_stage", "continuous_recourse"}
+        profile = classify(task, [], "")
+        self.assertEqual(profile["family"], "facility_location")
+        self.assertTrue(features.issubset(profile["features"]))
+        del task["output_schema"]
+        self.assertTrue(features.isdisjoint(classify(task, [], "")["features"]))
+
+    def test_specialized_near_misses(self):
+        cases = [
+            ("Vehicle routes face uncertain travel times. These scenarios have no demand deviations.", {},
+             {"travel_uncertainty"}, {"robust_capacity", "demand_scenarios", "budgeted_uncertainty"}),
+            ("Vehicle routing with ellipsoidal uncertainty.", {}, {"unrecognized_uncertainty"},
+             {"robust_capacity", "budgeted_uncertainty"}),
+            ("Schedule jobs on parallel machines. Minimize total tardiness with machine downtime. "
+             "Weighted completion times are not used.", {},
+             {"parallel_machines", "machine_downtime", "unsupported_scheduling_objective"},
+             {"weighted_completion", "makespan"}),
+            ("The graph is annotated with shifts and scenarios for reference.", {},
+             set(), {"shift_roster", "nurse_roster", "two_stage", "binary_selection", "clique"}),
+            ("Rectangle packing requires dimensions, rotations and placements, with no conflicts.", {},
+             {"geometric_packing"}, {"binary_selection", "conflicts"}),
+            ("Use a two-stage stochastic model with integer recourse and without continuous recourse.", {},
+             {"two_stage", "integer_recourse"}, {"continuous_recourse"}),
+            ("Choose subsets to cover every element at least once.", {}, {"set_covering"}, {"exact_partition"}),
+            ("Minimize the quadratic objective with continuous variables and nonlinear constraints.", {},
+             {"quadratic", "nonlinear"}, {"binary", "binary_selection"}),
+            ("The pickup and delivery must use the same vehicle. Customer demands may be split.", {},
+             {"paired_pickup_delivery", "split_demands"}, {"separate_pickup_delivery"}),
+        ]
+        for statement, data, required, forbidden in cases:
+            with self.subTest(statement=statement):
+                profile = classify({"statement": statement}, [data],
+                                   'budgeted_uncertainty = graph["nurse_roster"]')
+                self.assertTrue(required.issubset(profile["features"]), profile)
+                self.assertTrue(forbidden.isdisjoint(profile["features"]), profile)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -88,11 +88,12 @@ class Capability:
     requires: tuple[str, ...] = ()
     supports: tuple[str, ...] | None = None
     pins: tuple[str, ...] = ()
+    requires_any: tuple[str, ...] = ()
 
 
 CVRP = ('capacitated_vehicle_routing', 'fixed_fleet', 'homogeneous_fleet', 'single_depot', 'symmetric_costs')
 JOB_SHOP = ('job_shop', 'weighted_tardiness', 'integer', 'precedence', 'release_dates')
-POINT_ROUTING = CVRP + ('integer', 'time_windows', 'heterogeneous_fleet', 'pickup_delivery', 'ride_time', 'precedence',
+POINT_ROUTING = CVRP + ('integer', 'time_windows', 'heterogeneous_fleet', 'pickup_delivery', 'paired_pickup_delivery', 'ride_time', 'precedence',
                        'service_times', 'route_duration', 'multiple_depots', 'open_routes', 'prizes',
                        'asymmetric_costs')
 SCHEDULE = JOB_SHOP + ('time_windows', 'setup_times', 'machine_eligibility', 'nonidentical_machines',
@@ -100,8 +101,33 @@ SCHEDULE = JOB_SHOP + ('time_windows', 'setup_times', 'machine_eligibility', 'no
 MIP_FAMILIES = ('assignment', 'exact_cover', 'facility_location', 'integer', 'inventory', 'knapsack', 'linear',
                 'network_flow', 'packing')
 
-# Order is a preference for compatible backends, not an empirical performance ranking.
-# Limited native adapters list the exact development versions documented locally.
+ROUTING_RICH = CVRP + ('integer', 'time_windows', 'heterogeneous_fleet', 'required_edges', 'service_times',
+                       'route_duration', 'multiple_depots', 'asymmetric_costs')
+ROUTING_UNCERTAINTY = ('robust', 'robust_capacity', 'budgeted_uncertainty', 'demand_scenarios', 'scenarios')
+ROUTING_CONTRADICTIONS = (('fixed_fleet', 'unlimited_fleet'), ('homogeneous_fleet', 'heterogeneous_fleet'),
+                          ('single_depot', 'multiple_depots'), ('symmetric_costs', 'asymmetric_costs'))
+SCHEDULING_PINS = ('0.1.0a4', '0.1.0-alpha.4')
+LP_PINS = ('0.37.0',)
+SELECTION_FAMILIES = ('knapsack', 'integer', 'graph', 'packing', 'assignment')
+SELECTION = ('integer', 'binary', 'binary_selection', 'conflicts', 'independent_set', 'set_packing',
+             'multidimensional')
+PARTITION = ('integer', 'binary', 'duty_partition', 'exact_partition')
+ASSIGNMENT = ('integer', 'binary', 'bin_packing', 'generalized_assignment', 'multidimensional', 'conflicts')
+RECOURSE = ('integer', 'binary', 'two_stage', 'continuous_recourse', 'stochastic', 'scenarios', 'divisible')
+GENERIC_EXCLUSIONS = frozenset(ROUTING_UNCERTAINTY + (
+    'stochastic', 'unrecognized_uncertainty', 'travel_uncertainty', 'two_stage',
+    'continuous_recourse', 'integer_recourse', 'budgeted_rows', 'nonlinear', 'quadratic', 'geometric_packing', 'clique',
+))
+
+# The specialized APIs below have a fixed objective direction. A transform
+# would require an independent, problem-specific check before recommending it.
+MINIMIZATION = frozenset((
+    'divisible-delivery-pickup', 'fixed-fleet-cvrp', 'rich-routing', 'fixed-job-shop', 'duty-partition',
+    'parallel-completion', 'parallel-load', 'project-rcpsp', 'project-calendar', 'nurse-roster',
+    'shift-roster', 'partition-repair', 'scenario-recourse',
+))
+
+# Earlier compatible entries take precedence within each backend.
 CAPABILITIES = (
     Capability('divisible-delivery-pickup', 'vrp-craft', ('routing',),
                'Use vrp_craft.vrpddp with a separate feasible route constructor',
@@ -111,28 +137,85 @@ CAPABILITIES = (
                requires=('separate_pickup_delivery', 'unlimited_fleet'),
                supports=('pickup_delivery', 'separate_pickup_delivery', 'unlimited_fleet', 'divisible',
                          'symmetric_costs', 'integer', 'single_depot', 'homogeneous_fleet'),
-               pins=('0.3.0', '0.4.0a1', '0.4.0-alpha.1')),
+               pins=('0.4.0', '0.3.0', '0.4.0a1', '0.4.0-alpha.1')),
     Capability('fixed-fleet-cvrp', 'vrp-craft', ('routing',), 'Fixed-fleet capacitated route search',
                'The dispatch solver fits a single depot, symmetric costs, a uniform fixed fleet and mandatory '
                'single-visit customers. Check that the instance satisfies all four requirements.',
                requires=CVRP, supports=CVRP + ('integer',)),
     Capability('rich-routing', 'vrp-craft', ('routing',), 'Rich routing with mode-aware insertion and exchange',
-               'The declared development build can combine hard service-start windows, per-vehicle capacities '
-               'and mandatory road services. Use it only for closed, single-trip routes with the same cost model.',
-               requires=('time_windows',),
-               supports=CVRP + ('integer', 'time_windows', 'heterogeneous_fleet', 'required_edges', 'service_times',
-                                'route_duration', 'multiple_depots', 'asymmetric_costs'),
-               pins=('0.4.0a1', '0.4.0-alpha.1')),
+               'Use closed, single-trip routes to combine hard service-start windows, per-vehicle capacities '
+               'or required road services. For robust capacity, match the route-load uncertainty definition.',
+               supports=ROUTING_RICH + ROUTING_UNCERTAINTY, pins=('0.4.0',),
+               requires_any=('time_windows', 'required_edges', 'heterogeneous_fleet', 'robust_capacity')),
+    Capability('rich-routing', 'vrp-craft', ('routing',), 'Rich routing with mode-aware insertion and exchange',
+               'Use closed, single-trip routes with hard service-start windows, per-vehicle capacities '
+               'and mandatory road services where required.',
+               requires=('time_windows',), supports=ROUTING_RICH, pins=('0.4.0a1', '0.4.0-alpha.1')),
     Capability('fixed-job-shop', 'scheduling-craft', ('scheduling',), 'Fixed-machine weighted-tardiness job shop',
-               'The declared development build supports ordered operations on fixed resources with release '
+               'The declared build supports ordered operations on fixed resources with release '
                'dates and weighted tardiness. Match the objective and integer time representation.',
                requires=('job_shop', 'weighted_tardiness'), supports=JOB_SHOP,
-               pins=('0.1.0a4', '0.1.0-alpha.4')),
+               pins=SCHEDULING_PINS),
     Capability('duty-partition', 'scheduling-craft', ('exact_cover',), 'Search and repair over an enumerated duty pool',
-               'The declared development build can choose minimum-cost duties from a supplied pool. Each trip '
+               'The declared build can choose minimum-cost duties from a supplied pool. Each trip '
                'must be covered exactly once and duty costs must be finite and nonnegative.',
-               requires=('duty_partition',), supports=('duty_partition', 'integer'),
-               pins=('0.1.0a4', '0.1.0-alpha.4')),
+               requires=('duty_partition',), supports=PARTITION,
+               pins=SCHEDULING_PINS),
+    Capability('parallel-completion', 'scheduling-craft', ('scheduling',), 'Parallel weighted completion',
+               'Minimize the weighted sum of completion times using each job’s machine-specific duration.',
+               requires=('parallel_machines', 'weighted_completion'),
+               supports=('parallel_machines', 'weighted_completion', 'nonidentical_machines', 'integer'),
+               pins=SCHEDULING_PINS),
+    Capability('parallel-load', 'scheduling-craft', ('scheduling',), 'Normalized load deviation on identical parallel machines',
+               'Assign each job to one identical machine and minimize the Euclidean load deviation divided by mean load.',
+               requires=('parallel_machines', 'load_deviation'),
+               supports=('parallel_machines', 'load_balance', 'load_deviation', 'integer'),
+               pins=SCHEDULING_PINS),
+    Capability('project-rcpsp', 'scheduling-craft', ('scheduling',), 'Resource-constrained project scheduling',
+               'Map job modes, precedence and renewable and nonrenewable capacities. Verify the project '
+               'objective against the solver’s total project delay and makespan tie-break.',
+               requires=('project_scheduling', 'renewable_resources', 'project_delay'),
+               supports=('project_scheduling', 'renewable_resources', 'project_delay', 'makespan',
+                         'precedence', 'multimode', 'integer'),
+               pins=SCHEDULING_PINS),
+    Capability('project-calendar', 'scheduling-craft', ('scheduling',), 'Project makespan with resource periods',
+               'Map precedence lags and total resource use over specified periods. Check that the zero-duration '
+               'sink represents the objective and validate the deadline convention.',
+               requires=('project_scheduling', 'period_resource_budget', 'makespan'),
+               supports=('project_scheduling', 'period_resource_budget', 'resource_calendar', 'makespan',
+                         'precedence', 'renewable_resources', 'integer'), pins=SCHEDULING_PINS),
+    Capability('nurse-roster', 'scheduling-craft', ('scheduling',), 'Skill and shift nurse rostering',
+               'Map shift and skill coverage, nurse contracts and penalties to their corresponding fields.',
+               requires=('nurse_roster',), supports=('nurse_roster', 'shift_roster', 'integer'), pins=SCHEDULING_PINS),
+    Capability('shift-roster', 'scheduling-craft', ('scheduling',), 'Shift coverage and request penalties',
+               'Match staffing deviation penalties, individual bounds and forbidden shift successions.',
+               requires=('shift_roster',), supports=('shift_roster', 'integer'), pins=SCHEDULING_PINS),
+    Capability('partition-repair', 'lp-ip-craft', ('exact_cover',), 'Opt-in exact partition repair',
+               'Supply an explicit exact-cover pool. Keep a checked feasible partition and a fallback if repair stalls.',
+               supports=PARTITION, pins=LP_PINS, requires_any=('duty_partition', 'exact_partition')),
+    Capability('binary-clique', 'lp-ip-craft', ('graph', 'integer'), 'Maximum weighted clique',
+               'Supply allowed clique edges and nonnegative vertex weights for a maximization objective.',
+               requires=('clique',), supports=('clique', 'integer', 'binary', 'binary_selection'), pins=LP_PINS),
+    Capability('quadratic-selection', 'lp-ip-craft', SELECTION_FAMILIES, 'Binary pairwise objective selection',
+               'Use binary decisions with linear rows and enumerate each pairwise objective term once.',
+               requires=('quadratic',), supports=SELECTION + ('quadratic',), pins=LP_PINS,
+               requires_any=('binary', 'binary_selection')),
+    Capability('binary-assignment', 'lp-ip-craft', ('assignment', 'packing', 'integer'), 'Capacitated binary assignment',
+               'Assign items to eligible bins and enforce capacities, mandatory assignment and opening costs.',
+               supports=ASSIGNMENT, pins=LP_PINS, requires_any=('bin_packing', 'generalized_assignment')),
+    Capability('binary-selection', 'lp-ip-craft', SELECTION_FAMILIES, 'Binary selection with sparse rows and conflicts',
+               'Use a binary variable per item and enforce every capacity row and forbidden selection pair.',
+               supports=SELECTION, pins=LP_PINS, requires_any=('binary_selection', 'independent_set', 'set_packing')),
+    Capability('scenario-recourse', 'lp-ip-craft', MIP_FAMILIES, 'Finite-scenario continuous LP recourse',
+               'Model common first-stage decisions and scenario-specific continuous recourse with linked rows.',
+               requires=('two_stage', 'continuous_recourse', 'scenarios'), supports=RECOURSE, pins=LP_PINS),
+    Capability('budgeted-robust', 'lp-ip-craft', MIP_FAMILIES, 'Budgeted robust linear rows',
+               'Confirm the uncertain coefficients and row deviation budget before building the counterpart.',
+               requires=('budgeted_rows',),
+               supports=('integer', 'binary', 'divisible', 'budgeted_uncertainty', 'budgeted_rows', 'robust'), pins=LP_PINS),
+    Capability('repeated-lp', 'lp-ip-craft', MIP_FAMILIES, 'Related continuous LP solves with a persistent session',
+               'Reuse immutable matrix structure and a compatible basis across related objective or bound changes.',
+               requires=('repeated_lp',), supports=('repeated_lp', 'divisible'), pins=LP_PINS),
     Capability('routing-dimensions', 'ortools', ('routing',), 'Routing search with explicit resource dimensions',
                'Model point visits with dimensions for time and capacity. Represent pairing, eligibility, '
                'route endpoints and optional visits explicitly wherever the checker requires them. Use exact '
@@ -145,7 +228,7 @@ CAPABILITIES = (
     Capability('sparse-set-partitioning', 'lp-ip-craft', ('exact_cover',), 'Sparse binary set-partitioning model',
                'Use one binary variable per supplied set and one exact coverage row per item. The repository '
                'comparison exercises this formulation with the native backend.',
-               supports=('integer', 'duty_partition')),
+               supports=PARTITION),
     Capability('highs-linear-model', 'highspy', MIP_FAMILIES, 'Bounded sparse linear or mixed-integer optimization',
                'Use HiGHS when all objective terms and feasibility constraints have a sparse linear formulation. '
                'Retrieve an available incumbent and verify its original decision values and units.'),
@@ -167,31 +250,46 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
     family = profile.get('family', 'unknown')
     features = set(profile.get('features', ()))
     uncertain = family not in PYTHON or family == 'unknown' or profile.get('confidence') not in ('high', 'medium')
+    conflicting_routing = family == 'routing' and any(features.issuperset(pair) for pair in ROUTING_CONTRADICTIONS)
     short = seconds <= SHORT_LIMIT
 
     method, floor = PYTHON['unknown' if uncertain else family]
     python = dict(id='construct-and-improve', backend='python', method=method,
                   reason='A standalone construction can yield a complete witness before spending time on improvement.')
     optional = {}
+    missing_pins = {}
     risks = ['Confirm the full decision and objective contract against the independent checker.']
     if uncertain:
         risks.append('The task family is uncertain. Review the formulation before selecting a specialized backend.')
+    elif conflicting_routing:
+        risks.append('Resolve conflicting fleet, depot or travel-cost evidence against the checker.')
     else:
         for option in CAPABILITIES:
             if (option.backend not in declared or family not in option.families
                     or not features.issuperset(option.requires)
+                    or (option.requires_any and not features.intersection(option.requires_any))
                     or (option.supports is not None and not features.issubset(option.supports))):
                 continue
-            if option.supports is None and features.intersection(('robust', 'stochastic')):
-                # A generic LP/MIP adapter needs an explicit deterministic equivalent.
+            if ((option.id in MINIMIZATION and profile.get('objective') == 'maximize')
+                    or (option.id == 'binary-clique' and profile.get('objective') == 'minimize')):
                 continue
+            if option.supports is None and features.intersection(GENERIC_EXCLUSIONS):
+                continue
+            if option.id == 'rich-routing' and features.intersection(ROUTING_UNCERTAINTY):
+                uncertainty = features.intersection(('budgeted_uncertainty', 'demand_scenarios'))
+                if 'robust_capacity' not in features or len(uncertainty) != 1:
+                    continue
+                if 'scenarios' in features and 'demand_scenarios' not in uncertainty:
+                    continue
             pin = declared[option.backend]
             if option.pins and (pin is None or pin.lower().removeprefix('v') not in option.pins):
-                risks.append(f'The {option.method.lower()} adapter requires {option.backend}=={option.pins[0]}.')
+                missing_pins.setdefault(option.backend,
+                                        f'The {option.method.lower()} adapter requires {option.backend}=={option.pins[0]}.')
                 continue
             optional.setdefault(option.backend, dict(id=option.id, backend=option.backend, method=option.method,
                                                      reason=option.reason))
 
+    risks.extend(message for backend, message in missing_pins.items() if backend not in optional)
     if optional:
         risks.append('Verify the declared build and account for imports, model construction and conversion in the budget.')
     if features.intersection(('pickup_delivery', 'required_edges', 'robust', 'stochastic', 'divisible')):

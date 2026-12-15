@@ -90,6 +90,43 @@ The default capability is Python's standard library. Repeat `--package` to decla
 
 At ten seconds or below, or with medium confidence, a Python constructor comes first. Low confidence keeps a general strategy. A declared dependency is a planning assumption. The parser checks direct imports against declarations. Dynamic imports and installed versions still require a controlled test environment. Package names do not install packages, guarantee performance or certify that a model followed the strategy.
 
+### Using the published Craft packages
+
+Use a fresh work directory containing the imported tasks. The package declarations become part of the replay records. A new framework hash or a different package list requires a new work directory.
+
+```sh
+python -B framework/auto.py --root "$work" plan \
+  --package lp-ip-craft==0.37.0 \
+  --package vrp-craft==0.4.0 \
+  --package scheduling-craft==0.1.0a4
+python -B framework/auto.py --root "$work" run
+```
+
+The planner uses only the declared packages. It never inspects the local installation. Check the primary strategy and alternatives in `automation/SLUG/plan.json`. In the model workflow, the candidate's `chat.json` carries `api_guides` in the user message for matching strategies and exact versions, including alternatives. The guides explain how to translate inputs, check native results and bound search time. A repair receives the same API guidance. The floor uses the standard library and receives no API guide.
+
+| Package | Specialized advice | Examples of limits |
+|---|---|---|
+| vrp-craft | Separate pickup and delivery, time windows, mixed fleets, required roads, budgeted demand deviations or explicit demand scenarios | Separate services must be atomic. Rich routes are closed and single-trip. Passenger pairing, uncertain travel times and split demand require separate treatment. |
+| scheduling-craft | Weighted-tardiness job shop, weighted completion on parallel machines, normalized load deviation, multimode projects, calendar projects, shift or nurse rosters, duty partitioning | Project delay and sink start are different objectives. Calendar capacities sum consumption over specified periods. General machine downtime needs another model. |
+| lp-ip-craft | Binary selection, independent sets, cliques, bin assignment, quadratic profits and exact partition repair | Check conflict versus compatibility edges, distinguish per-item weights from machine-dependent loads and use exact partition repair only for exact coverage. |
+| lp-ip-craft | Continuous scenario recourse, robust rows with budgeted deviations and repeated LP solves | Verify first-stage coupling, second-stage continuity, coefficient signs and the row budget. Keep model IDs and revisions consistent across edits. |
+
+Recommendations are conditional. Compare units, objective direction and *every* constraint with the checker. Retain the checked floor if no backend matches or a call fails. Only the explicit contracts below produce built-in code. For other tasks, an offline model reply or the optional hosted provider still supplies the solver.
+
+To validate the packages in a separate Linux Python 3.12 environment, run the following from the repository root. Use that interpreter for local trials and replay too. The historical crew comparison has a different environment in `examples/requirements.txt`.
+
+```sh
+python3.12 -m venv /tmp/frontieror-wheels
+. /tmp/frontieror-wheels/bin/activate
+python -m pip install --only-binary=:all: -r tests/requirements-craft.txt
+python -m pip check
+python -B tests/auto_craft.py
+python -B tests/auto_wheels.py
+python -B tests/auto_native_replay.py
+```
+
+The first test follows synthetic task descriptions through classification and prompt creation without importing solvers. The second exercises the installed APIs on small known answers. The third records synthetic replies, checks a native improvement under the supervisor and verifies a rebuilt bundle. These tests do not submit a solution. If a submission uses the three packages, supply the exact pins separately in the portal's extra packages field. They are absent from the solver ZIP.
+
 ### Sources and tests
 
 The deterministic generators require one of the following explicit `auto_contract` values. Inputs are JSON objects with exactly the specified fields. All indices start at zero.
