@@ -3,9 +3,11 @@
 from portfolio import package_declarations
 
 
-ROUTING = ("vrp-craft", "0.4.0")
-SCHEDULING = ("scheduling-craft", "0.1.0a4")
-LINEAR = ("lp-ip-craft", "0.37.0")
+# Each backend lists the exact pins its guides were checked against, newest first.
+# Guidance for an older pin stays byte-identical, so recorded requests replay.
+ROUTING = ("vrp-craft", ("0.5.0", "0.4.0"))
+SCHEDULING = ("scheduling-craft", ("0.1.0", "0.1.0a4"))
+LINEAR = ("lp-ip-craft", ("0.37.0",))
 
 COMMON = (
     "Keep floor dependency-free. Import inside improve, reserve time for mapping and validation, "
@@ -19,6 +21,23 @@ SCHEDULE_SEARCH = (
     "Limits(seconds=remaining, max_moves=work, workers=1), or use scheduling_craft.improve. "
     "Require result.solution and audit it with scheduling_craft.check."
 )
+# Text added for one strategy or one backend at one exact pin. It describes
+# only calls that exist in that release.
+RELEASE_NOTES = {
+    ("divisible-delivery-pickup", "0.5.0"): (
+        " This release adds strategy='dual' with workers=2: one iterated local search keeps each "
+        "customer's delivery and pickup together, a second treats them as separate visits, on one "
+        "shared time limit. Use it when two CPUs are free. Keep the default strategy='classic' "
+        "with workers=1 when deliveries and pickups differ strongly per customer (mean absolute "
+        "difference above 0.4 of vehicle capacity). Pass a dict as stats and read "
+        "stats['ils_workers'] for each search's mode, cost and iterations. Any other workers "
+        "count for 'dual' raises ValueError. Keep the cheaper checked answer of floor and solver."),
+    ("scheduling-craft", "0.1.0"): (
+        " The default max_moves of one million can end a search long before the time limit. "
+        "Scale max_moves with the budget, for example two million per second of remaining "
+        "time, and test result.stop_reason: 'work_limit' with time left means the cap was too "
+        "low, so continue from result.solution with scheduling_craft.improve."),
+}
 SELECTION = (
     " Use lp_ip_craft.solve_selection with SelectionLimits(time_limit_seconds=remaining, "
     "max_work=work) and start as selected IDs. Decode result.selected_ids and check through "
@@ -127,16 +146,18 @@ def candidate_guides(strategies: dict, packages: list[str]) -> list[dict]:
         identifier = strategy.get("id")
         if identifier not in GUIDES:
             continue
-        (backend, version), guidance = GUIDES[identifier]
+        (backend, versions), guidance = GUIDES[identifier]
         pin = declared.get(backend)
-        if strategy.get("backend") != backend or pin is None or pin.lower().removeprefix("v") != version:
+        version = None if pin is None else pin.lower().removeprefix("v")
+        if strategy.get("backend") != backend or version not in versions:
             continue
+        guidance += RELEASE_NOTES.get((identifier, version), "")
         if identifier in ("partition-repair", "scenario-recourse", "budgeted-robust"):
             guidance += (" For a direct solve use lp_ip_craft.solve(model, backend='native', "
                          "backend_options=lp_ip_craft.NativeOptions(time_limit_seconds=remaining)). "
                          "The default backend is dummy. Require a checked result.candidate.")
         if backend == SCHEDULING[0]:
-            guidance += SCHEDULE_SEARCH
+            guidance += SCHEDULE_SEARCH + RELEASE_NOTES.get((backend, version), "")
         if identifier in ("binary-selection", "binary-clique", "quadratic-selection"):
             guidance += SELECTION
         guides.append(dict(id=identifier, backend=backend, version=version, guidance=guidance + " " + COMMON))

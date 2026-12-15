@@ -79,8 +79,8 @@ JSON
 python -B framework/race_requests.py --root "$root" draft nagy2015 \
   "$root/floor.py" "$root/ideas.json" "$root/briefs" \
   --package numpy --package scipy --package highspy \
-  --package lp-ip-craft==0.37.0 --package vrp-craft==0.4.0 \
-  --package scheduling-craft==0.1.0a4
+  --package lp-ip-craft==0.37.0 --package vrp-craft==0.5.0 \
+  --package scheduling-craft==0.1.0
 ```
 
 For each hypothesis give the model the corresponding `request.json` messages. Store its raw Python reply as a file. Use the printed request ID and actual model identifier. The following example records one response.
