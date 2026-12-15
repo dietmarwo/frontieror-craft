@@ -100,8 +100,9 @@ class Strata(unittest.TestCase):
         for name, message in [('absent', 'Unknown'), ('hard', 'too small')]:
             with self.assertRaisesRegex(ValueError, message):
                 self.run_campaign(require_positive=[name], min_stratum_cases=5)
-            self.assertTrue((self.out / 'select.json').exists())
-            self.assertFalse(list((self.out / 'trials').glob('blind-*')))
+            # The design is refused when frozen, before any trial is spent.
+            self.assertFalse((self.out / 'lock.json').exists())
+            self.assertFalse((self.out / 'trials').exists())
         with self.assertRaisesRegex(ValueError, 'exceeds task limit'):
             self.run_campaign(screen_seconds=10.1)
         for key, value in [('screen_seconds', 0), ('time_slack_s', -1), ('soak', 1.1),
@@ -110,9 +111,32 @@ class Strata(unittest.TestCase):
                            ('require_positive', 'hard'), ('require_positive', ['Bad'])]:
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 self.run_campaign(**{key: value})
-        self.labels("'bad label'")
-        with self.assertRaisesRegex(ValueError, 'Invalid stratum'):
+        # A label that is only wrong for a late blind case is found at the freeze too.
+        for expression in ("'bad label'", "'ok' if stage != 'blind' or index < 15 else 'Bad'"):
+            self.labels(expression)
+            with self.assertRaisesRegex(ValueError, 'Invalid stratum'):
+                self.run_campaign()
+            self.assertFalse((self.out / 'lock.json').exists())
+        (self.src / 'generate.py').write_text('def stratum(stage, index): return "all"\n')
+        with self.assertRaisesRegex(ValueError, 'must define generate'):
             self.run_campaign()
+
+    def test_soak_runs_only_for_a_finalist_that_passed_the_gain_rules(self):
+        # 'hard' loses, so the stratum floor keeps the reference after the repeat stage.
+        decision = self.run_campaign(soak=5)
+        self.assertEqual(decision['winner'], 'baseline')
+        self.assertTrue(any('stratum hard' in reason for reason in decision['reasons']))
+        self.assertEqual(list(decision['stages']), ['public', 'screen', 'select', 'blind', 'repeat'])
+        self.assertFalse((self.out / 'soak.json').exists())
+        self.assertFalse(list((self.out / 'trials').glob('soak-*')))
+        self.assertEqual(flow.read(self.out / 'repeat.json')['advance'], ['baseline'])
+        for mode in ('audit', 'verify'):
+            self.assertEqual(race.compete(self.out, **{mode: True}), decision)
+        # With the floor relaxed the same finalist passes and the soak runs.
+        decision = self.run_campaign(soak=5, stratum_floor=-2)
+        self.assertEqual(decision['winner'], 'strong')
+        self.assertEqual(len(list((self.out / 'trials').glob('soak-*'))), 5)
+        self.assertEqual(race.compete(self.out, verify=True), decision)
 
 
 if __name__ == '__main__':

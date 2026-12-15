@@ -112,6 +112,7 @@ def snapshot(config, root):
     expected = {p.parent.name for p in (src / c['inputs']).glob('*/task.json')}
     require(expected == set(portfolio), 'Incomplete baseline inventory')
     shutil.copyfile(src / c['generator'], files / 'generate.py')
+    check_design(c, runpy.run_path(str(files / 'generate.py')))
     solvers = files / 'solvers'
     solvers.mkdir()
     (solvers / 'baseline.py').write_bytes(portfolio[c['slug']])
@@ -126,6 +127,26 @@ def snapshot(config, root):
     requested = sorted(EXTRA.keys() & supplied.keys())
     save(root / 'lock.json', dict(version=FORMAT, files=flow.inventory(files),
                                   requested_options=requested, environment=environment()))
+
+
+def check_design(c, module):
+    """Refuse a design that could only fail later, before any trial is spent.
+
+    Labels are not cases. Reading them here creates no blind input.
+    """
+    require(callable(module.get('generate')), 'Generator must define generate(stage, index, seed)')
+    sizes = Counter({'all': c['blind']})
+    if 'stratum' in module:
+        label = module['stratum']
+        require(callable(label), 'Invalid stratum function')
+        for stage in ('screen', 'select', 'blind'):
+            labels = [label(stage, i) for i in range(c[stage])]
+            require(all(map(valid_label, labels)), f'Invalid stratum labels in {stage}')
+        sizes = Counter(labels)
+    minimum = c['min_stratum_cases']
+    for k in c['require_positive']:
+        require(k in sizes, f'Unknown require_positive stratum {k}')
+        require(sizes[k] >= minimum, f'require_positive stratum {k} too small ({sizes[k]} < {minimum})')
 
 
 def seal(path, record, verify):
@@ -386,18 +407,21 @@ def compete(root, verify=False, *, audit=False):
             elif stage == 'select':
                 finalist = ranked[0]
                 names = [BASE, finalist]
-        # A clean repeat can advance just the finalist to a soak. Defer the
-        # decision until every requested trial is included in the resource gate.
-        if stage == 'repeat' and version != 1:
-            names = [finalist]
-        if stage == schedule[-1]:
-            blind, repeat = stages['blind'], stages['repeat']
-            if finalist in repeat['summaries']:
-                reasons.extend(gate(blind['summaries'][finalist], repeat['summaries'][finalist],
+        # The gain rules need no soak data. Apply them after the repeat stage so
+        # that a finalist that already lost never costs a soak. The resource
+        # rules wait for the last stage and so include every requested trial.
+        compared = 'repeat' in stages and finalist in stages['repeat']['summaries']
+        extra = modern and compared and bool(lock['requested_options'] or stages['blind']['stratified'])
+        if stage == 'repeat':
+            if version != 1:
+                names = [finalist]
+            if compared:
+                reasons.extend(gate(stages['blind']['summaries'][finalist], summaries[finalist],
                                     c['threshold']))
-                if modern and (lock['requested_options'] or blind['stratified']):
-                    reasons.extend(stratum_reasons(c, blind, finalist))
-                    reasons.extend(resource_reasons(c, stages, finalist))
+                if extra:
+                    reasons.extend(stratum_reasons(c, stages['blind'], finalist))
+        if stage == schedule[-1] and extra:
+            reasons.extend(resource_reasons(c, stages, finalist))
         result['advance'] = [BASE] if reasons else names
         seal(root / (stage + '.json'), result, verify)
         if not verify:
