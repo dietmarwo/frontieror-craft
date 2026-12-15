@@ -1,4 +1,5 @@
 """Offline, paired candidate selection. See CANDIDATES.md for the experiment contract."""
+from collections import Counter
 import importlib.metadata
 import math
 from pathlib import Path
@@ -13,14 +14,17 @@ import flow
 import round as workflow
 from round import require, save
 from race_portfolio import read_zip
-from race_stats import gate, summarize
+from race_stats import by_stratum, gate, summarize, valid_label
 from race_workers import run_jobs
 
 DEFAULTS = dict(threads=8, job_mib=1024, screen=8, select=12, blind=24, repeat=8,
                 threshold=0.3, protect=None, seed=None)
 REQUIRED = {'inputs', 'baseline', 'candidates', 'generator', 'slug'}
 BASE = 'baseline'
-FORMAT = 2
+FORMAT = 3
+EXTRA = dict(stratum_floor=-0.2, min_stratum_cases=4, require_positive=[],
+             time_slack_s=0.5, memory_slack=0.10, memory_floor_mib=256,
+             soak=0, screen_seconds=None)
 
 
 def number(x):
@@ -28,10 +32,14 @@ def number(x):
 
 
 def options(path):
-    config = flow.read(path)
-    require(isinstance(config, dict) and REQUIRED <= config.keys() <= REQUIRED | DEFAULTS.keys(),
+    return validate_options(flow.read(path), FORMAT)
+
+
+def validate_options(config, version):
+    defaults = {**DEFAULTS, **EXTRA} if version == FORMAT else DEFAULTS
+    require(isinstance(config, dict) and REQUIRED <= config.keys() <= REQUIRED | defaults.keys(),
             'Invalid configuration keys')
-    c = {**DEFAULTS, **config}
+    c = {**defaults, **config}
     if c['seed'] is None:
         c['seed'] = secrets.randbits(128) + 1
     for k in ('seed', 'threads', 'job_mib', 'screen', 'select', 'blind', 'repeat'):
@@ -45,6 +53,18 @@ def options(path):
         require(name != BASE and re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_-]{0,63}', name),
                 'Invalid or reserved candidate name')
     require(c['protect'] is None or c['protect'] in c['candidates'], 'Unknown protected entry')
+    if version == FORMAT:
+        require(number(c['stratum_floor']), 'Invalid stratum_floor')
+        require(type(c['min_stratum_cases']) is int and c['min_stratum_cases'] > 0,
+                'Invalid min_stratum_cases')
+        labels = c['require_positive']
+        require(isinstance(labels, list) and all(map(valid_label, labels))
+                and len(set(labels)) == len(labels), 'Invalid require_positive')
+        for key in ('time_slack_s', 'memory_slack', 'memory_floor_mib'):
+            require(number(c[key]) and c[key] >= 0, f'Invalid {key}')
+        require(type(c['soak']) is int and c['soak'] >= 0, 'Invalid soak')
+        seconds = c['screen_seconds']
+        require(seconds is None or (number(seconds) and seconds > 0), 'Invalid screen_seconds')
     return c
 
 
@@ -58,7 +78,8 @@ def environment():
 
 def snapshot(config, root):
     """Stage the entire inventory, even for tasks whose approved solver stays unchanged."""
-    c = options(config)
+    supplied = flow.read(config)
+    c = validate_options(supplied, FORMAT)
     files = root / 'frozen'
     src = config.parent
     files.mkdir()
@@ -70,6 +91,8 @@ def snapshot(config, root):
         origin = src / c['inputs'] / slug
         task = flow.read(origin / 'task.json')
         flow.validate_task(slug, task)
+        if slug == c['slug'] and c['screen_seconds'] is not None:
+            require(c['screen_seconds'] <= task['seconds'], 'screen_seconds exceeds task limit')
         names, checker = workflow.task_paths(task)
         require(not task.get('checker_assets'), 'Only standalone checkers are supported')
         require(task.get('objective') in ('minimize', 'maximize'), 'Missing objective direction')
@@ -99,7 +122,10 @@ def snapshot(config, root):
         (solvers / (name + '.py')).write_bytes(code)
     hashes = list(flow.inventory(solvers).values())
     require(len(hashes) == len(set(hashes)), 'Duplicate candidate source')
-    save(root / 'lock.json', dict(version=FORMAT, files=flow.inventory(files), environment=environment()))
+    # Keep explicit use of a new option distinct from a synthesized default.
+    requested = sorted(EXTRA.keys() & supplied.keys())
+    save(root / 'lock.json', dict(version=FORMAT, files=flow.inventory(files),
+                                  requested_options=requested, environment=environment()))
 
 
 def seal(path, record, verify):
@@ -114,35 +140,68 @@ def derived(c, *keys):
     return int(flow.digest([c['seed'], *keys])[:16], 16)
 
 
-def cases(root, c, stage, known, verify, audit=False):
+def cases(root, c, stage, known, verify, audit, stages, modern):
+    """Return input/limit pairs and separate evidence that never enters checker input."""
     folder = root / 'frozen/inputs' / c['slug']
     task = flow.read(folder / 'task.json')
-    if stage == 'repeat':
-        indices = random.Random(derived(c, 'repeat')).sample(range(c['blind']), c['repeat'])
-        return [(root / 'cases/blind' / f'{i}.json', task['seconds']) for i in indices]
+    seconds = task['seconds']
+    evidence = {}
+    if stage in ('repeat', 'soak'):
+        rng = random.Random(derived(c, stage))
+        if stage == 'repeat':
+            indices = rng.sample(range(c['blind']), c['repeat'])
+        else:
+            order = list(range(c['blind']))
+            rng.shuffle(order)
+            indices = [order[i % len(order)] for i in range(c['soak'])]
+        if modern:
+            evidence.update(blind_indices=indices, strata=[stages['blind']['strata'][i] for i in indices])
+        return [(root / 'cases/blind' / f'{i}.json', seconds) for i in indices], evidence
     if stage == 'public':
-        batch = [(folder / n, task.get('limits', {}).get(n, task['seconds']))
-                 for n in task['instances']]
+        batch = [(folder / n, task.get('limits', {}).get(n, seconds)) for n in task['instances']]
+        if modern:
+            evidence['strata'] = ['all'] * len(batch)
     else:
-        if not audit:
-            generate = runpy.run_path(str(root / 'frozen/generate.py'))['generate']
-        seconds = task['seconds']
-        batch = []
-        for i in range(c[stage]):
-            path = root / 'cases' / stage / f'{i}.json'
-            if not audit:
-                value = generate(stage, i, derived(c, 'instance', stage, i))
+        if stage == 'screen':
+            seconds = c.get('screen_seconds') or min(10, seconds)
+            require(seconds <= task['seconds'], 'screen_seconds exceeds task limit')
+        batch = [(root / 'cases' / stage / f'{i}.json', seconds) for i in range(c[stage])]
+        if audit:
+            if modern:
+                saved = flow.read(root / (stage + '.json'))
+                labels, stratified = saved['strata'], saved['stratified']
+        else:
+            module = runpy.run_path(str(root / 'frozen/generate.py'))
+            stratified = 'stratum' in module
+            label = module.get('stratum')
+            require(not stratified or callable(label), 'Invalid stratum function')
+            labels = []
+            for i, (path, _) in enumerate(batch):
+                labels.append(label(stage, i) if stratified else 'all')
+                value = module['generate'](stage, i, derived(c, 'instance', stage, i))
                 require(isinstance(value, dict), 'Generator must return a JSON object')
                 seal(path, value, verify)
-            batch.append((path, min(10, seconds) if stage == 'screen' else seconds))
+        if modern:
+            require(type(stratified) is bool and isinstance(labels, list) and len(labels) == len(batch)
+                    and all(map(valid_label, labels)) and (stratified or set(labels) == {'all'}),
+                    f'Invalid stratum labels in {stage}')
+            evidence.update(strata=labels, stratified=stratified)
+            if stage == 'blind':
+                sizes = Counter(labels)
+                minimum = c['min_stratum_cases']
+                evidence['too_small'] = sorted(k for k, n in sizes.items() if n < minimum)
+                for k in c['require_positive']:
+                    require(k in sizes, f'Unknown require_positive stratum {k}')
+                    require(sizes[k] >= minimum,
+                            f'require_positive stratum {k} too small ({sizes[k]} < {minimum})')
     for path, _ in batch:
         key = flow.digest(flow.read(path))
         require(key not in known, f'Duplicate case {path.name} in {stage}')
         known.add(key)
-    return batch
+    return batch, evidence
 
 
-def collect(root, c, stage, names, batch, verify):
+def collect(root, c, stage, names, batch, verify, modern):
     folder = root / 'frozen'
     public = folder / 'inputs' / c['slug']
     checker = public / flow.read(public / 'task.json')['checker']
@@ -178,11 +237,17 @@ def collect(root, c, stage, names, batch, verify):
             print(key, result.get('objective') if result.get('ok') else str(result.get('error'))[:150],
                   flush=True)
     require(len(records) == len(batch) * len(names), 'Incomplete trials')
-    scores, errors = {}, {}
+    scores, errors, resources = {}, {}, {}
     for name in names:
-        values = []
+        values, margins, times, peaks = [], [], [], []
         for i, (_, limit) in enumerate(batch):
             result = records[f'{stage}-{i}-{name}']['result']
+            elapsed, peak = result.get('elapsed_s'), result.get('peak_process_kib')
+            if number(elapsed) and elapsed >= 0:
+                times.append(elapsed)
+                margins.append(limit - elapsed)
+            if number(peak) and peak >= 0:
+                peaks.append(peak)
             if (result.get('ok') is not True or result.get('independent_checker') is not True
                     or not number(result.get('objective')) or not number(result.get('elapsed_s'))
                     or not 0 <= result['elapsed_s'] < limit):
@@ -191,8 +256,74 @@ def collect(root, c, stage, names, batch, verify):
                 values.append(result['objective'])
         if name not in errors:
             scores[name] = values
-    return dict(objectives=scores, failures=errors,
-                trials={k: v['digest'] for k, v in records.items()})
+        resources[name] = dict(min_margin_s=min(margins, default=None),
+                               max_elapsed_s=max(times, default=None),
+                               max_peak_kib=max(peaks, default=None), clean_runs=len(values))
+    row = dict(objectives=scores, failures=errors, trials={k: v['digest'] for k, v in records.items()})
+    if modern:
+        row['resources'] = resources
+    return row
+
+
+def rank_challengers(row, challengers, sense, modern):
+    """Screen and select solely on pooled gains, even when groups disagree."""
+    scores, summaries = row['objectives'], row['summaries']
+    for name in challengers:
+        if name not in scores:
+            continue
+        try:
+            pairs = list(zip(scores[BASE], scores[name], strict=True))
+            summary = summarize(pairs, sense)
+            if modern:
+                labels = row['strata']
+                # A single group has exactly the pooled bootstrap and sign flips.
+                groups = ({labels[0]: summary} if len(set(labels)) == 1
+                          else by_stratum(pairs, labels, sense))
+                row['by_stratum'][name] = groups
+            else:
+                summary.pop('sign_flip_p')
+            summaries[name] = summary
+        except ValueError as e:
+            row['failures'][name] = [[None, str(e)]]
+    return sorted(summaries, key=lambda n: (-summaries[n]['mean_pct'], -summaries[n]['median_pct'], n))
+
+
+def stratum_reasons(c, blind, finalist):
+    reasons = []
+    floor = c['stratum_floor']
+    for label, summary in sorted(blind['by_stratum'][finalist].items()):
+        if label in blind['too_small']:
+            continue
+        mean = summary['mean_pct']
+        if mean < floor:
+            reasons.append(f'Blind stratum {label} mean {mean:g}% below floor {floor:g}%')
+        if label in c['require_positive'] and mean <= 0:
+            reasons.append(f'Blind stratum {label} mean {mean:g}% must exceed 0%')
+    return reasons
+
+
+def resource_reasons(c, stages, finalist):
+    # Only the fixed finalist's runs contribute. A missing measurement is
+    # distinct from zero, e.g. when setup failed before a process started.
+    rows = [stages[k]['resources'] for k in ('blind', 'repeat', 'soak') if k in stages]
+
+    def extreme(name, key, op):
+        return op((r[name][key] for r in rows if name in r and r[name][key] is not None), default=None)
+
+    reasons = []
+    margin, ref = (extreme(n, 'min_margin_s', min) for n in (finalist, BASE))
+    slack = c['time_slack_s']
+    if margin is not None and ref is not None and margin < ref - slack:
+        reasons.append(f'Finalist margin {margin:.6g}s below reference {ref:.6g}s minus {slack:g}s')
+    peak, ref = (extreme(n, 'max_peak_kib', max) for n in (finalist, BASE))
+    if peak is not None:
+        if peak > c['job_mib'] * 1024:
+            reasons.append(f"Finalist peak {peak:g} KiB above job_mib {c['job_mib']} MiB")
+        if (peak >= c['memory_floor_mib'] * 1024 and ref is not None
+                and peak - ref > ref * c['memory_slack']):
+            reasons.append(f"Finalist peak {peak:g} KiB above reference {ref:g} KiB "
+                           f"plus {c['memory_slack']:.3%}")
+    return reasons
 
 
 def compete(root, verify=False, *, audit=False):
@@ -204,13 +335,16 @@ def compete(root, verify=False, *, audit=False):
     lock = flow.read(root / 'lock.json')
     # The first local pilot used the same trial and gate schema but its last
     # advance list included the reference. It is readable only in audit mode.
-    legacy = audit and lock['version'] == 1
-    require((legacy or lock['version'] == FORMAT) and lock['files'] == flow.inventory(files),
-            'Frozen files changed')
+    version = lock['version']
+    modern = version == FORMAT
+    require(type(version) is int and (modern or (audit and version in (1, 2))),
+            'Unsupported campaign format for this operation')
+    require(lock['files'] == flow.inventory(files), 'Frozen files changed')
     if not audit:
         require(lock['environment'] == environment(), 'Framework or environment changed')
-    c = options(files / 'config.json')
-    require(c == flow.read(files / 'config.json'), 'Incomplete frozen configuration')
+    frozen = flow.read(files / 'config.json')
+    c = validate_options(frozen, version)
+    require(c == frozen, 'Incomplete frozen configuration')
     sense = flow.read(files / 'inputs' / c['slug'] / 'task.json')['objective']
     # Completed stages are immutable, including on resume. A missing trial in
     # a sealed stage is evidence loss, never a reason to sample the case again.
@@ -218,27 +352,30 @@ def compete(root, verify=False, *, audit=False):
     known, stages, reasons = set(), {}, []
     names = [BASE, *sorted(c['candidates'])]
     finalist = None
-    for stage in ['public', 'screen', 'select', 'blind', 'repeat']:
+    schedule = ['public', 'screen', 'select', 'blind', 'repeat']
+    if c.get('soak'):
+        schedule.append('soak')
+    for stage in schedule:
         sealed = verify or (root / (stage + '.json')).exists()
-        batch = cases(root, c, stage, known, sealed, audit)
-        result = collect(root, c, stage, names, batch, sealed)
+        batch, evidence = cases(root, c, stage, known, sealed, audit, stages, modern)
+        result = collect(root, c, stage, names, batch, sealed, modern)
+        result.update(evidence)
+        stages[stage] = result
         scores = result['objectives']
         summaries = result['summaries'] = {}
-        if BASE not in scores:
+        if modern:
+            result['by_stratum'] = {}
+        if stage == 'soak':
+            if finalist not in scores:
+                reasons.append(f"Finalist failed {len(result['failures'][finalist])} soak trial(s)")
+        elif BASE not in scores:
             reasons.append(f'Reference failed {stage}')
         elif stage == 'public':
             names = [n for n in names if n in scores]
             if len(names) == 1:
                 reasons.append('No eligible challenger after public checks')
         else:
-            for n in names[1:]:
-                if n in scores:
-                    try:
-                        summaries[n] = summarize(list(zip(scores[BASE], scores[n], strict=True)), sense)
-                    except ValueError as e:
-                        result['failures'][n] = [[None, str(e)]]
-            ranked = sorted(summaries, key=lambda n: (-summaries[n]['mean_pct'],
-                                                     -summaries[n]['median_pct'], n))
+            ranked = rank_challengers(result, names[1:], sense, modern)
             if not ranked:
                 reasons.append(f'No eligible challenger after {stage}')
             elif stage == 'screen':
@@ -249,14 +386,19 @@ def compete(root, verify=False, *, audit=False):
             elif stage == 'select':
                 finalist = ranked[0]
                 names = [BASE, finalist]
-            elif stage == 'repeat':
-                reasons.extend(gate(stages['blind']['summaries'][finalist], summaries[finalist],
+        # A clean repeat can advance just the finalist to a soak. Defer the
+        # decision until every requested trial is included in the resource gate.
+        if stage == 'repeat' and version != 1:
+            names = [finalist]
+        if stage == schedule[-1]:
+            blind, repeat = stages['blind'], stages['repeat']
+            if finalist in repeat['summaries']:
+                reasons.extend(gate(blind['summaries'][finalist], repeat['summaries'][finalist],
                                     c['threshold']))
-        if stage == 'repeat' and not reasons and not legacy:
-            result['advance'] = [finalist]
-        else:
-            result['advance'] = names if not reasons else [BASE]
-        stages[stage] = result
+                if modern and (lock['requested_options'] or blind['stratified']):
+                    reasons.extend(stratum_reasons(c, blind, finalist))
+                    reasons.extend(resource_reasons(c, stages, finalist))
+        result['advance'] = [BASE] if reasons else names
         seal(root / (stage + '.json'), result, verify)
         if not verify:
             print(stage, 'advance', result['advance'], 'reasons', reasons, flush=True)
@@ -271,7 +413,7 @@ def compete(root, verify=False, *, audit=False):
                     base=flow.sha(files / 'base.zip'), lock=flow.sha(root / 'lock.json'),
                     source=flow.sha(files / 'solvers' / (winner + '.py')),
                     stages={s: flow.digest(row) for s, row in stages.items()})
-    if legacy:
+    if version == 1:
         decision.pop('reference_valid')
     seal(root / 'decision.json', decision, verify)
     return decision

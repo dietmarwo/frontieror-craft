@@ -48,6 +48,50 @@ def exclusive(root):
         yield
 
 
+def report_strata(rows):
+    for stage, row in rows.items():
+        if not row['by_stratum'] and not row.get('too_small'):
+            continue
+        print(f'\n## {stage.capitalize()} by stratum\n')
+        print('| Candidate | Stratum | Cases | Wins | Ties | Losses | Mean % | Median % | Worst % | Sign-flip p |')
+        print('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|')
+        for name, groups in row['by_stratum'].items():
+            for label, s in groups.items():
+                print(f"| {name} | {label} | {len(s['gains_pct'])} | {s['wins']} | {s['ties']} | "
+                      f"{s['losses']} | {s['mean_pct']:+.4f} | {s['median_pct']:+.4f} | "
+                      f"{s['worst_pct']:+.4f} | {s['sign_flip_p']:.5f} |")
+        if row.get('too_small'):
+            print("\nBlind strata too small to gate: " + ', '.join(row['too_small']) + '.')
+
+
+def report_resources(rows, finalist, requested):
+    print('\n## Timing and memory\n')
+    print('Peak memory is per process. Combined process-tree usage can be higher.\n')
+    print('| Stage | Entrant | Clean runs | Minimum margin (s) | Maximum elapsed (s) | Peak (KiB) |')
+    print('|---|---|---:|---:|---:|---:|')
+    for stage, row in rows.items():
+        for name, r in row['resources'].items():
+            data = [r[k] for k in ('min_margin_s', 'max_elapsed_s', 'max_peak_kib')]
+            cells = ['—' if x is None else f'{x:.6g}' for x in data]
+            print(f"| {stage} | {name} | {r['clean_runs']} | " + ' | '.join(cells) + ' |')
+    if 'blind' not in rows:
+        return
+    if not requested and not rows['blind']['stratified']:
+        print('\nOriginal decision rules apply. Resource measurements are informational.')
+    trials = [rows[k] for k in ('blind', 'repeat', 'soak') if k in rows]
+    n = sum(row['resources'][finalist]['clean_runs'] for row in trials)
+    print(f'\nClean full-limit finalist runs after selection (blind, repeat and soak): n = {n}.')
+    if n:
+        print(f'Rule of three: 3/n = {3/n:.4g} ({3/n:.2%}).')
+    else:
+        print('No clean runs. The 3/n bound is undefined.')
+    if any(finalist in row['failures'] for row in trials):
+        print('A failure was observed. The zero-failure bound does not apply.')
+    elif n:
+        print('This approximate 95% upper bound assumes independent trials. '
+              'Reused cases make it a diagnostic only.')
+
+
 def report(root):
     """Render a verified campaign as Markdown. Do not launch any solvers."""
     decision = compete(root, verify=True)
@@ -57,11 +101,11 @@ def report(root):
           f"{config['threshold']:g}%. Positive changes favor the challenger.\n")
     for reason in decision['reasons']:
         print(f'- {reason}')
-    print('\n| Stage | Candidate | W / T / L | Mean % | Median % | Worst % | Without best % | 95% interval |')
-    print('|---|---|---:|---:|---:|---:|---:|---:|')
+    print('\n| Stage | Candidate | W / T / L | Mean % | Median % | Worst % | Without best % | 95% interval | Sign-flip p |')
+    print('|---|---|---:|---:|---:|---:|---:|---:|---:|')
     notes = []
-    for stage in decision['stages']:
-        row = flow.read(root / (stage + '.json'))
+    rows = {stage: flow.read(root / (stage + '.json')) for stage in decision['stages']}
+    for stage, row in rows.items():
         for name, errors in row['failures'].items():
             notes.append(f"- {stage} / {name} had {len(errors)} failure(s). See {stage}.json.")
         for name, s in row['summaries'].items():
@@ -69,10 +113,13 @@ def report(root):
             fields = ['mean_pct', 'median_pct', 'worst_pct', 'without_best_pct']
             values = ['—' if s[k] is None else f'{s[k]:+.4f}' for k in fields]
             interval = ', '.join(f'{value:+.4f}' for value in s['ci95_pct'])
-            print('| ' + ' | '.join([stage, name, counts, *values, interval]) + ' |')
-    print('\nRepeats reuse blind cases. Only the blind estimate is held out from selection.\n')
-    public = flow.read(root / 'public.json')
-    print('## Public objectives\n')
+            print('| ' + ' | '.join([stage, name, counts, *values, interval, f"{s['sign_flip_p']:.5f}"]) + ' |')
+    print('\nOnly blind gains estimate held-out improvement. Repeats and soak reuse blind cases. '
+          'Sign-flip p-values are informational.')
+    report_strata(rows)
+    report_resources(rows, decision['finalist'], flow.read(root / 'lock.json')['requested_options'])
+    public = rows['public']
+    print('\n## Public objectives\n')
     for name, objectives in public['objectives'].items():
         print(f"- {name} returned " + ', '.join(map(str, objectives)))
     if notes:

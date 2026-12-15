@@ -49,6 +49,11 @@ jobs:
           python -B tests/race_portfolio.py
           python -B tests/race_requests.py
           python -B tests/race.py
+          python -B tests/race_strata_stats.py
+          python -B tests/race_strata.py
+          python -B tests/race_legacy.py
+          python -B tests/race_failure_gate.py
+          python -B tests/race_vrpddp_families.py
       - name: Install the pinned solvers
         run: python -m pip install -r examples/requirements.txt
       - name: Crew comparison against the independent optimum
