@@ -70,6 +70,8 @@ def run():
     messages = floor["messages"]
     assert [message["role"] for message in messages] == ["system", "user"]
     assert "raw Python source" in messages[0]["content"] and "publish(answer)" in messages[0]["content"]
+    assert "remaining_time(extra=0.0)" in messages[0]["content"]
+    assert "finish reserve already deducted" in messages[0]["content"]
     content = messages[1]["content"]
     context = json.loads(content)
     assert context["published_checker"] == CHECKER
@@ -104,7 +106,11 @@ def run():
 
     reject(lambda: request(stage="candidate"), "accepted floor")
     candidate = request(stage="candidate", floor=FLOOR)
-    assert json.loads(candidate["messages"][1]["content"])["previous_floor_source"] == FLOOR
+    candidate_context = json.loads(candidate["messages"][1]["content"])
+    assert candidate_context["previous_floor_source"] == FLOOR
+    assert "immediately before expensive setup and every solver call" in candidate_context["instruction"]
+    assert "warm start, changed neighborhood, restart" in candidate_context["instruction"]
+    assert "Never idle to fill the budget" in candidate_context["instruction"]
     assert candidate["request_id"] != request(stage="candidate", floor=FLOOR + "\n")["request_id"]
     assert request(packages=["numpy", "scipy"]) == request(packages=["scipy", "numpy"])
     for change in (

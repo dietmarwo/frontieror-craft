@@ -105,6 +105,8 @@ def _review(rows, expected):
             raise ValueError(f"invalid objective for {label}")
         if "elapsed_s" in row and (not _number(row["elapsed_s"]) or not 0 <= row["elapsed_s"] < limit):
             raise ValueError(f"invalid elapsed time or timeout for {label}")
+        if "runtime" in row and (not isinstance(row["runtime"], dict) or row["runtime"].get("safe") is not True):
+            raise ValueError(f"unsafe runtime for {label}")
         checked[key] = value
     if checked.keys() != expected:
         raise ValueError("incomplete trial coverage")
@@ -149,7 +151,10 @@ def choose(task: dict, alternatives: dict[str, list[dict]]) -> dict:
         return decision
 
     sense = task["objective"]
-    full = [("full", name, limit) for name, limit in cases["full"]]
+    # The extra 10 s trial checks robustness. Only the official limit measures
+    # quality, otherwise a slow starter gets penalized twice on a long task.
+    full = [("full", name, task.get("limits", {}).get(name, task["seconds"]))
+            for name in task["instances"]]
     references = task.get("references", {})
     if isinstance(references, dict) and all(_number(references.get(name)) for _, name, _ in full):
         method = "reference-ratio"
@@ -165,7 +170,16 @@ def choose(task: dict, alternatives: dict[str, list[dict]]) -> dict:
     winner = max(ALTERNATIVES, key=scores.__getitem__)
     decision.update(winner=winner, method=method)
     if scores["floor"] == scores["candidate"]:
-        reasons.append(f"The {method} comparison tied, so the floor was selected")
+        if method == "reference-ratio":
+            official = {name: [r for r in alternatives[name]
+                               if (r["phase"], r["instance"], r["limit"]) in full]
+                        for name in checked}
+            if all("elapsed_s" in row for rows in official.values() for row in rows):
+                shares = {name: math.fsum(r["elapsed_s"] / r["limit"] for r in rows) / len(rows)
+                          for name, rows in official.items()}
+                decision["winner"] = min(ALTERNATIVES, key=shares.__getitem__)
+                decision["normalized_time"] = shares
+        reasons.append(f"The {method} comparison tied, so {decision['winner']} was selected")
     else:
         reasons.append(f"{winner} had the higher {method} score")
     return decision

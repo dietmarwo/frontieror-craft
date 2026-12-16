@@ -115,18 +115,20 @@ The supervisor does the following.
 
 - **Two processes.** The parent never runs solver code. The solver runs in a child with its own process group.
 - **Checked answers only.** Each published answer goes through the checker, run as a script, or through `validate`. The objective is the recomputed one. An accepted improvement is written at once by atomic rename.
-- **Deadlines.** The solver is told a soft deadline. At the hard deadline the parent stops the whole group and exits with the best checked answer.
+- **Deadlines.** Use all productive time to improve the checked solution. The supervisor gives the solver an absolute search cutoff, leaving time for validation, atomic publication and cleanup before the worker's soft target. The parent stops the process group at the hard deadline. Recovery preserves the answer, but preflight rejects a forced stop.
 
-| Limit | Soft deadline | Hard deadline |
-|---:|---:|---:|
-| 10 s | 6.75 s | 8.25 s |
-| 60 s | 51.75 s | 55.75 s |
-| 300 s | 284.75 s | 292.75 s |
+| Limit | Latest search cutoff | Worker soft target | Parent hard deadline |
+|---:|---:|---:|---:|
+| 10 s | 6.60 s | 6.75 s | 8.25 s |
+| 60 s | 51.35 s | 51.75 s | 55.75 s |
+| 300 s | 284.00 s | 284.75 s | 292.75 s |
+
+All times start at supervisor startup. Budget for imports, the floor and setup on that same clock. The measured cost of checking the first answer can move the search cutoff earlier. See [using the time budget](AUTOMATION.md#using-the-time-budget).
 
 - **Floor retry.** If the child ends without a checked answer, the parent runs the floor alone in the time that is left.
 - **Memory.** The parent stops the child when its processes reach 3.4 GB. Where the kernel reports proportional sizes, memory shared between a solver and a worker it forked counts once.
 - **Exit status.** 0 with a checked answer, 1 without one. A supervisor error or a slow cleanup after a published answer still ends with status 0.
-- **Log.** Standard error carries one JSON line per event. A run ends with `proof`, `deadline` or `early_stop`.
+- **Log.** The worker reports first and last publications, search cutoff, return time, unused seconds and stop reason in the `runtime` event. The parent records worker status. Local trial reports also measure the enclosing process through exit.
 
 The supervisor needs Linux and `/proc`. It is not a sandbox. Local timings and memory figures depend on the host.
 

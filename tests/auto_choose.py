@@ -47,10 +47,10 @@ def evidence(a, b_short, b_long, elapsed=.01):
 
 
 def ranking():
-    floor, candidate = evidence(0, -3, -2), evidence(1, -4, 0)
+    floor, candidate = evidence(0, -3, -2), evidence(1, -2, -5)
     rows = {"floor": floor, "candidate": candidate}
     result = choose(TASK, rows)
-    assert result["winner"] == "candidate" and result["scores"] == {"floor": 1, "candidate": 2}, result
+    assert result["winner"] == "candidate" and result["scores"] == {"floor": 0, "candidate": 2}, result
     minimizing = {**TASK, "objective": "minimize", "references": {"a.json": 0}}
     result = choose(minimizing, rows)
     assert result["winner"] == "floor" and result["method"] == "paired-objectives", result

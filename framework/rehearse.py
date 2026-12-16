@@ -86,7 +86,7 @@ def execute(work, item):
     try:
         result = workflow.case(work, slug, name, limit, checker, cause="rehearsal")
         data.update(result)
-        data["accepted"] = result["independent_checker"] is True
+        data["accepted"] = "error" not in result and result["independent_checker"] is True
         if data["accepted"]:
             data["score"] = score(result["objective"], reference, sense)
     except Exception as error:

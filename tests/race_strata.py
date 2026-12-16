@@ -63,7 +63,7 @@ class Strata(unittest.TestCase):
         self.labels("'rare' if index < 2 else 'common'")
         decision = self.run_campaign(screen_seconds=1.5, require_positive=['common'], soak=3)
         self.assertEqual(decision['winner'], 'strong')
-        self.assertEqual(flow.read(self.out / 'lock.json')['version'], 3)
+        self.assertEqual(flow.read(self.out / 'lock.json')['version'], race.FORMAT)
         blind = flow.read(self.out / 'blind.json')
         self.assertEqual(blind['too_small'], ['rare'])
         self.assertEqual(set(flow.read(self.out / 'cases/blind/0.json')), {'orders'})

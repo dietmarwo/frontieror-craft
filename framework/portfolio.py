@@ -362,7 +362,8 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
         risks.append('Recompute service or scenario constraints for every proposed move and complete witness.')
     if short:
         risks.append('Publish the floor first. Keep neighborhoods small and launch optional search only with time to return.')
-    budget = ('Use the supplied monotonic deadline. Bound setup, search and decoding within the remaining time. '
+    budget = ('Use the supplied monotonic search deadline with its finish allowance already deducted. '
+              'Recompute remaining_time() for each bounded step and reuse unused time for productive search. '
               'Publish feasible improvements as they are found and retain the checked floor on failure.')
     # At short limits and medium confidence, prioritize the construction. With
     # time and strong evidence, try the most specific compatible search first.

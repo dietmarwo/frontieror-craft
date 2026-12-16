@@ -1,4 +1,5 @@
 """Fixed runtime copied into each standalone submission by assemble.py."""
+# FrontierOR runtime policy v1
 from time import monotonic
 
 _START = monotonic()
@@ -34,6 +35,19 @@ def _margins(limit):
         return 3 + 5 * fraction, 1.5 + 2.5 * fraction
     fraction = min(1, (limit - 60) / 240)
     return 8 + 7 * fraction, 4 + 3 * fraction
+
+
+def elapsed_targets(limit):
+    """Worker finish and emergency stop measured from the parent start."""
+    soft_margin, hard_margin = _margins(limit)
+    cushion = min(0.25, limit * 0.025)
+    return limit - soft_margin - cushion, limit - hard_margin - cushion
+
+
+def finish_allowance(limit, check_seconds):
+    """Allow a checked publication, possible objective correction and jitter."""
+    baseline = min(0.75, 0.10 + limit * 0.005)
+    return max(baseline, 2 * check_seconds + 0.05)
 
 
 def _members(group):
@@ -86,7 +100,8 @@ def _run_child(args, work, soft_end, hard_end, floor_only):
                "--problem", args.problem, "--instance", str(args.instance),
                "--output", str(work / "legacy.json"), "--time-limit",
                format(max(0.001, soft_end - monotonic()), ".6f"),
-               "--supervised-work", str(work), "--soft-end", str(soft_end)]
+               "--supervised-work", str(work), "--soft-end", str(soft_end),
+               "--parent-start", str(_START), "--portal-limit", str(args.time_limit)]
     if floor_only:
         command.append("--floor-only")
     child = subprocess.Popen(command, start_new_session=True)
@@ -121,6 +136,8 @@ def _run_child(args, work, soft_end, hard_end, floor_only):
                 break
             sleep(min(0.015, remaining))
     finally:
+        if stop is None and child.poll() is not None and _members(child.pid):
+            stop = "orphan"
         _kill(child.pid)
         try:
             child.wait(timeout=0.25)
@@ -140,10 +157,8 @@ def _run_child(args, work, soft_end, hard_end, floor_only):
 
 
 def _parent(args):
-    soft_margin, hard_margin = _margins(args.time_limit)
-    cushion = min(0.25, args.time_limit * 0.025)
-    soft_end = _START + args.time_limit - soft_margin - cushion
-    hard_end = _START + args.time_limit - hard_margin - cushion
+    soft, hard = elapsed_targets(args.time_limit)
+    soft_end, hard_end = _START + soft, _START + hard
     _log("budget", limit=args.time_limit, soft=soft_end - _START, hard=hard_end - _START)
     # Nothing after a published answer may turn it into a failure: not a
     # supervisor error, not a child that is slow to die, not a cleanup error.
@@ -180,6 +195,22 @@ def _child(args):
     best = None
     proof = False
     published = 0
+    first = last = None
+    stop_reason = "returned"
+    origin = args.parent_start if args.parent_start is not None else _START
+    limit = args.portal_limit if args.portal_limit is not None else args.time_limit
+    search_end = args.soft_end - finish_allowance(limit, 0.0)
+
+    def remaining_time(extra=0.0):
+        # Accept any real number (e.g. numpy scalars), but not booleans or text.
+        try:
+            extra = math.nan if isinstance(extra, (bool, str, bytes)) else float(extra)
+        except (TypeError, ValueError):
+            extra = math.nan
+        if not math.isfinite(extra) or extra < 0:
+            raise ValueError("extra overhead must be finite and nonnegative")
+        return max(0.0, search_end - monotonic() - extra)
+
     solver_globals = dict(__name__="__main__" if not _FUNCTION_API else "_generated_solver",
                           __file__=__file__)
     checker_source = _CHECKER_SOURCE
@@ -209,7 +240,7 @@ def _child(args):
         return json.loads(report.read_bytes())
 
     def publish(answer):
-        nonlocal best, published, logged_at
+        nonlocal best, published, logged_at, first, last
         try:
             candidate = dict(answer)
             candidate.setdefault("objective_value", 0)
@@ -241,6 +272,9 @@ def _child(args):
             os.replace(temporary, incumbent)
             best = objective
             published += 1
+            last = monotonic() - origin
+            if first is None:
+                first = last
             # Log the first improvements in full, then at most four a second.
             if published <= 20 or monotonic() - logged_at >= 0.25:
                 logged_at = monotonic()
@@ -261,21 +295,37 @@ def _child(args):
         instance = json.loads(args.instance.read_bytes())
     sys.argv = [__file__, "--problem", args.problem, "--instance", str(args.instance),
                 "--output", str(args.output), "--time-limit",
-                format(max(0.001, args.soft_end - monotonic()), ".6f")]
+                format(max(0.001, remaining_time()), ".6f")]
     solver_globals.update(publish=publish, prove=prove, FLOOR_ONLY=args.floor_only,
-                          SOFT_END=args.soft_end)
+                          SOFT_END=search_end, remaining_time=remaining_time)
     try:
         exec(compile(_SOLVER_SOURCE, "<generated solver>", "exec"), solver_globals)
         if _FUNCTION_API:
-            if not publish(solver_globals["floor"](instance)):
+            answer = solver_globals["floor"](instance)
+            checking = monotonic()
+            if not publish(answer):
                 return 1
-            if not args.floor_only and "improve" in solver_globals:
-                solver_globals["improve"](instance, _START, args.soft_end, publish)
+            search_end = args.soft_end - finish_allowance(limit, monotonic() - checking)
+            solver_globals["SOFT_END"] = search_end
+            if not args.floor_only and remaining_time() > 0:
+                outcome = solver_globals["improve"](instance, origin, search_end, publish)
+                if isinstance(outcome, str) and outcome in ("exhausted", "no_safe_step"):
+                    stop_reason = outcome
+            elif not args.floor_only:
+                stop_reason = "no_safe_step"
         return 0
     finally:
-        if best is not None and not proof:
-            _log("deadline" if monotonic() >= args.soft_end else "early_stop", objective=best,
-                 count=published)
+        if best is not None:
+            now = monotonic()
+            reason = ("proof" if proof else "floor_only" if args.floor_only else
+                      "budget" if now >= search_end - 0.01 else stop_reason)
+            _log("runtime", reason=reason, first_s=first, last_s=last,
+                 search_s=search_end - origin, search_stop_s=now - origin,
+                 count=published, objective=best, unused_s=max(0.0, search_end - now))
+            if now >= args.soft_end:
+                _log("deadline", objective=best, count=published)
+            elif reason not in ("proof", "budget"):
+                _log("early_stop", objective=best, count=published)
 
 
 def _main():
@@ -286,6 +336,8 @@ def _main():
     parser.add_argument("--time-limit", type=float, required=True)
     parser.add_argument("--supervised-work", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--soft-end", type=float, help=argparse.SUPPRESS)
+    parser.add_argument("--parent-start", type=float, help=argparse.SUPPRESS)
+    parser.add_argument("--portal-limit", type=float, help=argparse.SUPPRESS)
     parser.add_argument("--floor-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not math.isfinite(args.time_limit) or args.time_limit <= 0:

@@ -59,11 +59,11 @@ class FailureGate(unittest.TestCase):
         self.assertEqual(decision['winner'], 'baseline')
         self.assertTrue(any(reason in line.lower() for line in decision['reasons']), decision['reasons'])
 
-    def test_sleep_reduces_the_real_wall_time_margin(self):
+    def test_later_clean_finish_can_win(self):
         self.prepend_solver('import time\ntime.sleep(0.45)')
-        out = self.campaign(time_slack_s=0.15)
+        out = self.campaign()
         decision = race.compete(out)
-        self.assert_rejection(decision, 'margin')
+        self.assertEqual(decision['winner'], 'strong')
         for stage in decision['stages']:
             self.assert_stage_resources(out, stage)
 
@@ -130,15 +130,24 @@ class FailureGate(unittest.TestCase):
                             elapsed_s=elapsed, peak_process_kib=mib * 1024)
 
     def test_soak_rejects_late_or_unchecked_trials(self):
-        for condition in ('late', 'unchecked'):
+        for condition in ('late', 'unchecked', 'forced', 'soft-overrun', 'missing-stop'):
             with self.subTest(condition=condition):
                 def fault(jobs, **kwargs):
                     for job, result in self.sample_jobs(jobs, **kwargs):
                         if job['identity']['stage'] == 'soak':
                             if condition == 'late':
-                                result['elapsed_s'] = job['limit']
-                            else:
+                                result['elapsed_s'] = 9.0
+                            elif condition == 'unchecked':
                                 result['independent_checker'] = False
+                            else:
+                                result['elapsed_s'] = 7.5
+                                result['runtime'] = dict(
+                                    safe=condition != 'forced', reason=condition,
+                                    first_s=0.1, last_s=0.5, search_stop_s=0.6, exit_s=7.4)
+                                if condition == 'soft-overrun':
+                                    result['runtime']['search_stop_s'] = 7.0
+                                if condition == 'missing-stop':
+                                    del result['runtime']['search_stop_s']
                         yield job, result
 
                 out = self.campaign(condition, soak=1)
@@ -146,18 +155,38 @@ class FailureGate(unittest.TestCase):
                     self.assert_rejection(race.compete(out), 'soak')
                 self.assertEqual(flow.read(out / 'soak.json')['resources']['strong']['clean_runs'], 0)
 
+    def test_upload_readiness_is_separate_from_comparison(self):
+        cases = ((296, False, False), (297, True, False), (297, True, True))
+        for soak, count_passed, memory_passed in cases:
+            with self.subTest(soak=soak, memory_passed=memory_passed):
+                def trials(jobs, **kwargs):
+                    for job, result in self.sample_jobs(jobs, **kwargs):
+                        if memory_passed and job['identity']['name'] == 'strong':
+                            result['peak_process_kib'] = 32 * 1024
+                        yield job, result
+
+                out = self.campaign(f'{soak}-{memory_passed}', soak=soak)
+                with patch.object(race, 'run_jobs', trials):
+                    decision = race.compete(out)
+                self.assertEqual(decision['winner'], 'strong')
+                status = race.upload_readiness(out)
+                self.assertEqual(status['clean_full_limit_runs'], 3 + soak)
+                self.assertEqual(status['run_count_gate_passed'], count_passed)
+                self.assertEqual(status['memory_gate_passed'], memory_passed)
+                self.assertEqual(status['evidence_gates_passed'], count_passed and memory_passed)
+
     def test_resource_extremes_aggregate_across_full_limit_stages(self):
         cases = (
             ('pooled', None, {}, None),
             ('screen-is-excluded', 'screen', {'elapsed_s': 2.0, 'peak_process_kib': 512 * 1024}, None),
-            ('blind-margin', 'blind', {'elapsed_s': 1.6}, 'margin'),
-            ('repeat-margin', 'repeat', {'elapsed_s': 1.6}, 'margin'),
-            ('soak-margin', 'soak', {'elapsed_s': 1.6}, 'margin'),
+            ('blind-later', 'blind', {'elapsed_s': 1.6}, None),
+            ('repeat-later', 'repeat', {'elapsed_s': 1.6}, None),
+            ('soak-later', 'soak', {'elapsed_s': 1.6}, None),
             ('repeat-peak', 'repeat', {'peak_process_kib': 112 * 1024}, 'peak'),
             ('soak-peak', 'soak', {'peak_process_kib': 112 * 1024}, 'peak'),
             ('repeat-job', 'repeat', {'peak_process_kib': 129 * 1024}, 'job_mib'),
             ('soak-job', 'soak', {'peak_process_kib': 129 * 1024}, 'job_mib'),
-            ('legacy-config', 'repeat', {'elapsed_s': 2.0, 'peak_process_kib': 512 * 1024}, None),
+            ('default-peak', 'repeat', {'elapsed_s': 2.0, 'peak_process_kib': 512 * 1024}, 'peak'),
         )
         for name, stage, change, reason in cases:
             with self.subTest(name=name):
@@ -168,9 +197,9 @@ class FailureGate(unittest.TestCase):
                         yield job, result
 
                 options = {}
-                if name != 'legacy-config':
+                if name != 'default-peak':
                     floor = 256 if reason == 'job_mib' else 16
-                    options = dict(soak=1, time_slack_s=0.1, memory_floor_mib=floor)
+                    options = dict(soak=1, memory_floor_mib=floor)
                 out = self.campaign(name, **options)
                 with patch.object(race, 'run_jobs', trial_records):
                     decision = race.compete(out)

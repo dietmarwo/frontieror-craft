@@ -20,6 +20,8 @@ from pathlib import Path
 from assemble import assemble
 import capabilities
 import flow
+from supervisor import elapsed_targets
+import requests_auto
 
 ROOT = Path(__file__).resolve().parents[1]
 FORMAT = 1
@@ -186,6 +188,41 @@ def verify_work(work):
     return lock
 
 
+def runtime_report(log, limit, elapsed, *, legacy=False):
+    """Join the final worker milestones with parent status and process time."""
+    soft, hard = elapsed_targets(limit)
+    events = {}
+    for line in log.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and isinstance(item.get("event"), str):
+            events[item["event"]] = item
+    worker = events.get("runtime", {})
+    child = events.get("child_exit", {})
+    issue = None
+    if child.get("code") != 0 or child.get("floor_only") is not False or child.get("remaining_pids"):
+        issue = "abnormal worker exit or recovery"
+    elif legacy:
+        # Prior supervisors lack ordered milestones. Still enforce a clean exit.
+        # Their worker logs "deadline" when it returns at its own soft deadline,
+        # as that contract required. A forced stop has no clean child_exit.
+        if elapsed < hard:
+            return None
+        issue = "legacy supervisor exceeded the safety budget"
+    elif worker.get("reason") not in ("proof", "returned", "budget", "exhausted", "no_safe_step"):
+        issue = "missing worker report"
+    else:
+        times = [worker.get(k) for k in ("first_s", "last_s", "search_stop_s")]
+        if (not all(type(x) in (float, int) and math.isfinite(x) for x in times)
+                or not 0 <= times[0] <= times[1] <= times[2] <= soft
+                or not times[2] <= elapsed < hard):
+            issue = "worker or process exceeded its safety budget"
+    return {**worker, "safe": issue is None, "reason": issue or worker["reason"],
+            "soft_s": soft, "hard_s": hard, "exit_s": elapsed, "margin_s": limit - elapsed}
+
+
 def case(work, slug, name, seconds, checker, cause="full"):
     base = work / "inputs" / slug
     algorithm = work / "algorithms" / slug / "solve.py"
@@ -217,9 +254,20 @@ def case(work, slug, name, seconds, checker, cause="full"):
             result = flow.read(report)
             require(result.get("feasible") is True and result.get("computed_objective_value") == objective,
                     f"{label}: independent checker rejected output")
-        return {"instance": name, "limit": seconds, "elapsed_s": elapsed,
-                "peak_process_kib": int(usage.read_text()) if usage.is_file() else None,
-                "objective": objective, "independent_checker": bool(checker), "log": log}
+        row = {"instance": name, "limit": seconds, "elapsed_s": elapsed,
+               "peak_process_kib": int(usage.read_text()) if usage.is_file() else None,
+               "objective": objective, "independent_checker": bool(checker), "log": log}
+        if cause != "floor":
+            with algorithm.open("rb") as source:
+                supervised = source.readline(160).startswith(b'"""Fixed runtime copied into each standalone')
+                legacy = source.readline(160).strip() != b"# FrontierOR runtime policy v1"
+            if supervised:
+                runtime = runtime_report(log, seconds, elapsed, legacy=legacy)
+                if runtime:
+                    row["runtime"] = runtime
+                    if not runtime["safe"]:
+                        row["error"] = f"{label}: {runtime['reason']}"
+        return row
 
 
 def preflight(work):
@@ -349,16 +397,13 @@ def training_request(root, slug, stage, previous=()):
                  "The floor must produce a feasible solution in one second or ten percent of the solver limit, whichever is smaller. "
                  "The improve function may be empty at this stage.",
         "candidate": "Return a complete Python module preserving the feasible floor and validator. Implement a different "
-                     "improvement algorithm as improve(instance,start,deadline,publish), publishing each improvement. "
-                     "Finish by the monotonic deadline. Call prove(reason) only with a global certificate.",
+                     "improvement algorithm as improve(instance,start,deadline,publish). " + requests_auto.SEARCH_POLICY,
     }
     if stage != "analyst":
-        contract[stage] += capabilities.POLICY
+        contract[stage] += " " + requests_auto.RUNTIME_API + capabilities.POLICY
     if task.get("checker_assets") and stage != "analyst":
         contract[stage] += " The published checker relies on assets, so define validate(instance, answer) returning a dict with feasible and computed_objective_value."
-    prompt = {"instructions": contract[stage] + " Derive all solutions from the input. Use no network or embedded answers. "
-              "The supervisor provides prove(reason) for a global certificate and a monotonic deadline. "
-              "If unproven, use the remaining useful search time and stop by the deadline.",
+    prompt = {"instructions": contract[stage] + " Derive all solutions from the input. Use no network or embedded answers.",
               "task": task, "checker": (base / checker).read_text() if checker else None, "prior": list(previous)}
     return {"task": task, "stage": stage, "max_tokens": 12000, "messages": [{"role": "user", "content": json.dumps(prompt)}]}
 
@@ -377,12 +422,20 @@ def reference_ratio(value, reference, sense):
 
 
 def score(task, results):
-    references = task.get("references", {})
-    ratios = [reference_ratio(row["objective"], references[row["instance"]], task["objective"])
-              for row in results if "error" not in row and row["instance"] in references]
-    return (sum(ratios) / len(ratios) if ratios else 0.,
-            -sum("error" in row for row in results),
-            -sum(row.get("elapsed_s", 0.) for row in results))
+    """Rank eligible solvers on official-limit trials, excluding floor and smoke runs."""
+    official = [row for row in results if "error" not in row and
+                row.get("limit") == task.get("limits", {}).get(row["instance"], task.get("seconds"))]
+    references = task.get("references") or {}
+    if all(row["instance"] in references for row in official):
+        gains = [reference_ratio(row["objective"], references[row["instance"]], task["objective"])
+                 for row in official]
+    else:
+        # No common reference scale. Never let runtime alone outrank better answers.
+        direction = 1 if task["objective"] == "maximize" else -1
+        gains = [direction * row["objective"] for row in official]
+    count = max(1, len(official))
+    return (math.fsum(gains) / count, -sum("error" in row for row in results),
+            -math.fsum(row.get("elapsed_s", 0.) / row.get("limit", 1) for row in official) / count)
 
 
 def check_source(root, slug, path, floor=False):

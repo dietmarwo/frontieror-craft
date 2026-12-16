@@ -88,6 +88,7 @@ def floor(instance):
 
 _KNAPSACK_IMPROVE = """
 
+from bisect import bisect_right
 from heapq import merge
 from time import monotonic
 
@@ -96,12 +97,14 @@ def improve(instance, start, deadline, publish):
     if monotonic() >= deadline:
         return
     items = _items(instance)
-    # Bound the stored witnesses and overall work independently of capacity.
-    if len(items) > 512 or monotonic() >= deadline:
+    if monotonic() >= deadline:
         return
     best = _greedy(instance, items)["objective_value"]
     weights, values = instance["weights"], instance["values"]
     capacity = instance["capacity"]
+    if len(items) > 512:
+        _branch(instance, items, best, deadline, publish)
+        return
     states = [(0, 0, 0)]
     work = 0
     for step, index in enumerate(items):
@@ -115,11 +118,12 @@ def improve(instance, start, deadline, publish):
         frontier = []
         for weight, value, mask in merge(states, taking, key=lambda state: (state[0], -state[1])):
             work += 1
-            if work > 1_000_000 or (work % 256 == 0 and monotonic() >= deadline):
+            if work % 256 == 0 and monotonic() >= deadline:
                 return
             if not frontier or value > frontier[-1][1]:
                 frontier.append((weight, value, mask))
                 if len(frontier) > 16_384:
+                    _branch(instance, items, best, deadline, publish)
                     return
         states = frontier
         _, value, mask = states[-1]
@@ -130,16 +134,70 @@ def improve(instance, start, deadline, publish):
             if not publish({"selected": selected, "objective_value": value}):
                 return
             best = value
-    prove("Completed the knapsack Pareto frontier")
+    if monotonic() < deadline:
+        prove("Completed the knapsack Pareto frontier")
+
+def _branch(instance, items, best, deadline, publish):
+    # A depth-first fractional relaxation keeps memory linear when a
+    # Pareto frontier would be too large.
+    weights, values = instance["weights"], instance["values"]
+    capacity = instance["capacity"]
+    prefix_weight, prefix_value = [0], [0]
+    for index in items:
+        if monotonic() >= deadline:
+            return
+        prefix_weight.append(prefix_weight[-1] + weights[index])
+        prefix_value.append(prefix_value[-1] + values[index])
+
+    selected = []
+    pending = [(0, capacity, 0, 0, False)]
+    while pending:
+        if monotonic() >= deadline:
+            return
+        step, remaining, value, selected_count, included = pending.pop()
+        del selected[selected_count:]
+        # Include frames are visited first and inherit the current prefix.
+        if included:
+            selected.append(items[step - 1])
+        end = bisect_right(prefix_weight, prefix_weight[step] + remaining) - 1
+        feasible = value + prefix_value[end] - prefix_value[step]
+        bound = feasible
+        if end < len(items):
+            index = items[end]
+            spare = remaining - (prefix_weight[end] - prefix_weight[step])
+            bound += spare * values[index] // weights[index]
+        if bound <= best:
+            continue
+        if feasible > best:
+            answer = sorted(selected + items[step:end])
+            if monotonic() >= deadline or not publish(
+                    {"selected": answer, "objective_value": feasible}):
+                return
+            best = feasible
+        if bound <= best:
+            continue
+        index = items[step]
+        pending.append((step + 1, remaining, value, len(selected), False))
+        if weights[index] <= remaining:
+            pending.append((step + 1, remaining - weights[index],
+                            value + values[index], len(selected), True))
+    if monotonic() < deadline:
+        prove("Completed the knapsack branch-and-bound search")
+
 """
 
 _ASSIGNMENT_FLOOR = """\
 def floor(instance):
-    costs = instance["costs"]
+    return _greedy_assignment(instance["costs"])
+
+
+def _greedy_assignment(costs, expired=None):
     available = set(range(len(costs)))
     assignment = []
     objective = 0
     for row in costs:
+        if expired is not None and expired():
+            return None
         column = min(available, key=lambda column: (row[column], column))
         available.remove(column)
         assignment.append(column)
@@ -157,6 +215,14 @@ def improve(instance, start, deadline, publish):
         return
     costs = instance["costs"]
     size = len(costs)
+    initial = _greedy_assignment(costs, lambda: monotonic() >= deadline)
+    if initial is None:
+        return
+    assignment = initial["assignment"]
+    objective = best = initial["objective_value"]
+    owner = [0] * size
+    for row, column in enumerate(assignment):
+        owner[column] = row
     # Hungarian algorithm. Column zero holds the current unmatched row.
     row_price = [0] * (size + 1)
     column_price = [0] * (size + 1)
@@ -197,17 +263,31 @@ def improve(instance, start, deadline, publish):
             if matched_row[column] == 0:
                 break
         while column:
+            if monotonic() >= deadline:
+                return
             previous = predecessor[column]
-            matched_row[column] = matched_row[previous]
+            active_row = matched_row[previous] - 1
+            matched_row[column] = active_row + 1
+
+            # Complete the partial matching with the current assignments of
+            # unprocessed rows. A swap keeps this witness feasible.
+            target = column - 1
+            old_column = assignment[active_row]
+            if target != old_column:
+                displaced = owner[target]
+                objective += (costs[active_row][target] - costs[active_row][old_column]
+                              + costs[displaced][old_column] - costs[displaced][target])
+                assignment[active_row], assignment[displaced] = target, old_column
+                owner[target], owner[old_column] = active_row, displaced
             column = previous
-    if monotonic() >= deadline:
-        return
-    assignment = [0] * size
-    for column in range(1, size + 1):
-        assignment[matched_row[column] - 1] = column - 1
-    objective = sum(costs[row][column] for row, column in enumerate(assignment))
-    if publish({"assignment": assignment, "objective_value": objective}):
+        if objective < best:
+            if monotonic() >= deadline or not publish(
+                    {"assignment": assignment.copy(), "objective_value": objective}):
+                return
+            best = objective
+    if monotonic() < deadline:
         prove("Completed Hungarian augmentation for every row")
+
 """
 
 _MACHINES_FLOOR = """\
@@ -246,8 +326,6 @@ def improve(instance, start, deadline, publish):
     if not durations:
         prove("No jobs to schedule")
         return
-    if len(durations) > 64:
-        return
     count = min(instance["machines"], len(durations))
     lower = max(max(durations), (sum(durations) + count - 1) // count)
     best = floor(instance)["objective_value"]
@@ -257,40 +335,47 @@ def improve(instance, start, deadline, publish):
     order = _order(durations)
     loads = [0] * count
     allocation = [0] * len(order)
-    nodes = 0
-
-    def search(depth, maximum):
-        nonlocal best, nodes
-        nodes += 1
-        if nodes > 150_000 or monotonic() >= deadline:
-            return False
-        if maximum >= best or best == lower:
-            return True
-        if depth == len(order):
+    # Each frame stores the next machine to try and the move to undo.
+    # Scan earlier machines for symmetry so frames need only constant space.
+    frames = [(0, -1, 0, 0)]
+    while frames and best > lower:
+        if monotonic() >= deadline:
+            return
+        depth = len(frames) - 1
+        machine, parent_machine, parent_load, maximum = frames[-1]
+        if maximum >= best:
+            machine = count
+        if machine < count and depth == len(order):
             if not publish({"machine_of": allocation.copy(), "objective_value": maximum}):
-                return False
+                return
             best = maximum
-            return True
+            machine = count
+        if machine == count:
+            frames.pop()
+            if parent_machine >= 0:
+                loads[parent_machine] = parent_load
+            continue
+        frames[-1] = (machine + 1, parent_machine, parent_load, maximum)
         job = order[depth]
-        visited_loads = set()
-        for machine, load in enumerate(loads):
-            # Machines with identical loads offer identical residual capacity.
-            following = load + durations[job]
-            if load in visited_loads or following >= best:
-                continue
-            visited_loads.add(load)
+        load = loads[machine]
+        following = load + durations[job]
+        if following >= best:
+            continue
+        for earlier in range(machine):
+            if earlier % 256 == 0 and monotonic() >= deadline:
+                return
+            if loads[earlier] == load:
+                break
+        else:
             loads[machine] = following
             allocation[job] = machine
-            complete = search(depth + 1, max(maximum, following))
-            loads[machine] = load
-            if not complete:
-                return False
-        return True
+            frames.append((0, machine, load, max(maximum, following)))
 
-    complete = search(0, 0)
+    if monotonic() >= deadline:
+        return
     if best == lower:
         prove("The makespan meets the largest-job and average-load bound")
-    elif complete:
+    else:
         prove("Completed the search for a better machine allocation")
 """
 

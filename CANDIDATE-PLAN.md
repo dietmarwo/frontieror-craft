@@ -50,3 +50,6 @@ Build a deterministic local portfolio containing only one solve.py per original 
 ## M7 · First application and later rounds
 
 Compare the reference, the unsubmitted revision and independently recorded strategy variants. Keep the published dependency pins. Freeze changes before validation. Record every rejection and the cost of the experiment. Do not upload a test archive. If the result is negative, use only development results to propose a different approach and reserve a fresh holdout. In qualification, prioritize feasibility across all problems, then run campaigns on the highest-value weaknesses and consolidate accepted changes in one local portfolio per day. Increase sample sizes after access to the larger machines arrives.
+
+
+Compare process exit to the calibrated per-instance hard deadline and the supervised search stop to its soft target. A later safe finish can win on higher checked quality. An upload that changes timing or memory requires at least 300 failure-free full-limit finalist runs with difficult cases and cold starts. Use the `upload-readiness` command to verify the count in blind, repeat and soak. The offline comparison and archive build can proceed with fewer runs.

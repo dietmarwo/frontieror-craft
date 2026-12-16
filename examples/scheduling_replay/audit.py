@@ -54,7 +54,7 @@ def check_row(row, backend, enabled, floor):
     if paired:
         require(workers["native"][0] != workers[backend][0] and
                 workers["native"][1] == workers[backend][1], "Expected sibling processes")
-    require(all(e["event"] in {"budget", "published", "early_stop", "child_exit"} for e in events),
+    require(all(e["event"] in {"budget", "published", "runtime", "early_stop", "child_exit"} for e in events),
             "Unexpected supervisor event")
     if limit > 1:
         exit_event = events[-1]
