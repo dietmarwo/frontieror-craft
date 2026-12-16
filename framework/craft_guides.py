@@ -5,7 +5,7 @@ from portfolio import package_declarations
 
 # Each backend lists the exact pins its guides were checked against, newest first.
 # Guidance for an older pin stays byte-identical, so recorded requests replay.
-ROUTING = ("vrp-craft", ("0.5.0", "0.4.0"))
+ROUTING = ("vrp-craft", ("0.6.0", "0.5.0", "0.4.0"))
 SCHEDULING = ("scheduling-craft", ("0.1.0", "0.1.0a4"))
 LINEAR = ("lp-ip-craft", ("0.37.0",))
 
@@ -23,15 +23,19 @@ SCHEDULE_SEARCH = (
 )
 # Text added for one strategy or one backend at one exact pin. It describes
 # only calls that exist in that release.
-RELEASE_NOTES = {
-    ("divisible-delivery-pickup", "0.5.0"): (
+DUAL_SEARCH = (
         " This release adds strategy='dual' with workers=2: one iterated local search keeps each "
         "customer's delivery and pickup together, a second treats them as separate visits, on one "
         "shared time limit. Use it when two CPUs are free. Keep the default strategy='classic' "
         "with workers=1 when deliveries and pickups differ strongly per customer (mean absolute "
         "difference above 0.4 of vehicle capacity). Pass a dict as stats and read "
         "stats['ils_workers'] for each search's mode, cost and iterations. Any other workers "
-        "count for 'dual' raises ValueError. Keep the cheaper checked answer of floor and solver."),
+        "count for 'dual' raises ValueError. Keep the cheaper checked answer of floor and solver.")
+# Release 0.6.0 adds only opt-in experiments that did not beat strategy='dual', and every
+# 0.5.0 call behaves identically, so its guide carries the 0.5.0 text unchanged.
+RELEASE_NOTES = {
+    ("divisible-delivery-pickup", "0.5.0"): DUAL_SEARCH,
+    ("divisible-delivery-pickup", "0.6.0"): DUAL_SEARCH,
     ("scheduling-craft", "0.1.0"): (
         " The default max_moves of one million can end a search long before the time limit. "
         "Scale max_moves with the budget, for example two million per second of remaining "
