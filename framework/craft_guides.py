@@ -102,12 +102,14 @@ GUIDES = {
         "on the mapped output, and check depot, separate delivery/pickup coverage, per-leg load "
         "and total route cost when mapping back."),
     "pyvrp-routing": (("pyvrp", PYVRP_PINS),
-        "Use pyvrp.Model with add_location and add_depot for depot locations. Use add_client with delivery, "
+        "Use pyvrp.Model. Create one location per depot and per client with add_location(x, y) and pass it "
+        "as the first argument of add_depot or add_client; in 0.14.1 neither takes coordinates. "
+        "Use add_client with delivery, "
         "service_duration, tw_early and tw_late for each service visit. For a penalty on omission set "
         "required=False and prize to that penalty in objective units. Keep mandatory clients required. "
         "Set each add_vehicle_type's num_available, capacity, start_depot, end_depot and shift_duration. "
         "For an unlimited fleet of independent routes, one vehicle per eligible client is a safe cap. "
-        "Use directed add_edge calls with integer distance and duration, scaling and rounding to preserve "
+        "Use directed add_edge calls between locations with integer distance and duration, scaling and rounding to preserve "
         "the checker contract. Confirm the cost coefficients, service-start windows and route duration convention. "
         "For a single vehicle type, map a checked floor to zero-based client lists in insertion order, "
         "build warm = pyvrp.Solution(model.data(), lists) and pass initial_solution=warm only if "

@@ -18,6 +18,8 @@ def line_cost(coordinates):
 
 
 class OpenSourceWheel(unittest.TestCase):
+    # Each known answer needs about 3 ms of search. The wide deadline covers a slow first
+    # OR-Tools solve in a fresh environment.
     def test_ortools_version(self):
         self.assertEqual(version("ortools"), "9.15.6755")
 
@@ -33,7 +35,7 @@ class OpenSourceWheel(unittest.TestCase):
                     [0, 1, 1, -1, -1], [1], [0], [0], duration=10,
                     pairs=[(1, 3, None, 2), (2, 4, None, 2)], policy=policy,
                 )
-                answer = search(routing, monotonic() + 0.05, warm_routes=[[1, 3, 2, 4]])
+                answer = search(routing, monotonic() + 0.5, warm_routes=[[1, 3, 2, 4]])
                 self.assertIsNotNone(answer)
                 self.assertEqual(routing.GetPickupAndDeliveryPolicyOfVehicle(0), policy)
                 [(route, times)] = decode(manager, routing, clock, answer, 1)
@@ -47,7 +49,7 @@ class OpenSourceWheel(unittest.TestCase):
             cost, cost, [(0, 25), (1, 3), (10, 11), (2, 4), (8, 9)],
             [0, 1, 1, -1, -1], [1], [0], [0], pairs=[(1, 3, None, 5), (2, 4, 7, None)],
         )
-        answer = search(routing, monotonic() + 0.05)
+        answer = search(routing, monotonic() + 0.5)
         self.assertIsNotNone(answer)
         self.assertEqual(decode(manager, routing, clock, answer, 1)[0][0], [0, 1, 3, 0])
         self.assertEqual(answer.ObjectiveValue(), 11)
@@ -58,7 +60,7 @@ class OpenSourceWheel(unittest.TestCase):
             cost, cost, [(0, 20), (1, 2), (9, 10)], [0, 1, 1], [2], [0], [0],
             visit_penalties={1: 3, 2: 5},
         )
-        answer = search(routing, monotonic() + 0.05)
+        answer = search(routing, monotonic() + 0.5)
         self.assertIsNotNone(answer)
         self.assertEqual(decode(manager, routing, clock, answer, 1)[0][0], [0, 1, 0])
         self.assertEqual(answer.ObjectiveValue(), 7)
