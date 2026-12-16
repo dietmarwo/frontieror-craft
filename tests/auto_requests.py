@@ -187,7 +187,15 @@ def test_api_guides():
     assert "strategy='dual'" in current[0]["guidance"] and "strategy=" not in guides[0]["guidance"]
     assert "stop_reason" in current[1]["guidance"] and "stop_reason" not in guides[1]["guidance"]
     assert current[2] == guides[2]
+    # Release 0.6.0 of vrp-craft adds only opt-in calls: its guide equals the 0.5.0 guide.
+    latest = context(packages=["lp-ip-craft==0.37.0", "vrp-craft==0.6.0", "scheduling-craft==0.1.0"])["api_guides"]
+    assert [(guide["id"], guide["version"]) for guide in latest] == [
+        ("divisible-delivery-pickup", "0.6.0"), ("parallel-load", "0.1.0"),
+        ("quadratic-selection", "0.37.0"),
+    ]
+    assert [guide["guidance"] for guide in latest] == [guide["guidance"] for guide in current]
     assert "api_guides" not in context(packages=["vrp-craft==0.5.1", "scheduling-craft==0.1.1"])
+    assert "api_guides" not in context(packages=["vrp-craft==0.6.1", "scheduling-craft==0.1.1"])
     assert "api_guides" not in context(portfolio=PORTFOLIO)
 
 
