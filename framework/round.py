@@ -206,7 +206,9 @@ def runtime_report(log, limit, elapsed, *, legacy=False):
         issue = "abnormal worker exit or recovery"
     elif legacy:
         # Prior supervisors lack ordered milestones. Still enforce a clean exit.
-        if elapsed < hard and "deadline" not in events:
+        # Their worker logs "deadline" when it returns at its own soft deadline,
+        # as that contract required. A forced stop has no clean child_exit.
+        if elapsed < hard:
             return None
         issue = "legacy supervisor exceeded the safety budget"
     elif worker.get("reason") not in ("proof", "returned", "budget", "exhausted", "no_safe_step"):

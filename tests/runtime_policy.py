@@ -42,7 +42,10 @@ class Timing(unittest.TestCase):
     assert 0 < available <= deadline - start
     assert remaining_time(0.1) <= available - 0.1
     assert remaining_time(1000) == 0
-    for extra in (-1, float('nan'), float('inf')):
+    import decimal, fractions
+    assert remaining_time(decimal.Decimal('0.1')) <= available - 0.1
+    assert remaining_time(fractions.Fraction(1, 10)) <= available - 0.1
+    for extra in (-1, float('nan'), float('inf'), True, '0.1', None):
         try:
             remaining_time(extra)
         except ValueError:
@@ -85,6 +88,11 @@ class Timing(unittest.TestCase):
             return runtime_report("noise\n" + json.dumps(w) + "\n" + json.dumps(c), 10, wall, legacy=legacy)
         self.assertTrue(report()["safe"])
         self.assertIsNone(report({}, legacy=True))
+        # A legacy worker returning at its own soft deadline exits cleanly.
+        self.assertIsNone(report(dict(event="deadline", objective=9, count=3), legacy=True))
+        self.assertFalse(report({}, legacy=True, wall=8.25)["safe"])
+        forced = dict(event="deadline", code=-9, floor_only=False, published=True, remaining_pids=[])
+        self.assertFalse(report({}, forced, wall=8.2, legacy=True)["safe"])
         self.assertFalse(report({}, dict(child, code=2), legacy=True)["safe"])
         self.assertFalse(report({})["safe"])
         self.assertFalse(report(dict(worker, search_stop_s=6.8))["safe"])

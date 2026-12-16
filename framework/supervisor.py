@@ -202,7 +202,12 @@ def _child(args):
     search_end = args.soft_end - finish_allowance(limit, 0.0)
 
     def remaining_time(extra=0.0):
-        if not _objective(extra) or extra < 0:
+        # Accept any real number (e.g. numpy scalars), but not booleans or text.
+        try:
+            extra = math.nan if isinstance(extra, (bool, str, bytes)) else float(extra)
+        except (TypeError, ValueError):
+            extra = math.nan
+        if not math.isfinite(extra) or extra < 0:
             raise ValueError("extra overhead must be finite and nonnegative")
         return max(0.0, search_end - monotonic() - extra)
 
