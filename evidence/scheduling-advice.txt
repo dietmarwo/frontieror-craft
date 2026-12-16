@@ -1,0 +1,46 @@
+How the second scheduling process reached the generated solver
+16 December 2026
+
+The twelve tickets use the 60-second controls in scheduling-craft at
+be78dfc97aabd60bd54eb1ed7e6a408740422539. The control report is under
+benchmarks/s3_controls/increment7-results.md in that repository.
+
+Normal offline requests with scheduling-craft 0.1.0 and the matching
+external pin included the second-process paragraph for 11 of 12 classes.
+Shift rostering retained its original guide for replay. In 72 synthetic
+checks, short and mixed limits, missing or mismatched external pins and
+floor-stage requests all suppressed the paragraph. See
+examples/scheduling_advice.py for the request-level audit.
+
+With two available workers, the optional examples/scheduling_hypotheses.py
+experiment supplied a compatible second-process idea through race_requests
+for all twelve. Existing guidance and ordinary request assembly were left
+intact. This checks message delivery. Inspect the generated source and
+observe child processes to determine which arms actually ran.
+
+Shift-roster execution check
+
+One unedited offline reply used scheduling-craft 0.1.0 with one native
+worker and OR-Tools 9.15.6755 CP-SAT with one search worker in a separate
+process. The two arms shared a monotonic deadline and reserved time for
+checking. The task was a seven-day roster with two shifts, availability,
+shift and minute caps, forbidden successions, work-run and weekend limits,
+soft staffing targets and individual requests. Empty duty rows were
+feasible. Each case had a different generated staff list.
+
+Staff   Native loop    Native plus CP-SAT    Independent optimum
+    6           182                  167                    167
+    9            67                   18                     18
+   12           190                  148                    148
+
+Lower penalties are better. The matched native loop disabled only the
+external launch. At the nominal 60-second limit both versions exited in
+about 51.5 seconds. Process observations confirmed distinct native and
+OR-Tools processes on each paired run and the supervisor found no remaining
+children. The issued candidate also launched CP-SAT in the separate
+10-second stress replays. The request budget filter does not constrain
+runtime behavior. The independent checker accepted each floor, short replay
+and full result. An independent weekly row formulation enumerated 515,
+1,125 and 1,428 feasible employee rows, respectively. HiGHS closed the MIP
+gap in all three cases. This small implementation check leaves the full
+control reruns and the other eleven generated strategies open.

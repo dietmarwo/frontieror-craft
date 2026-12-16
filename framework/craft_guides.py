@@ -1,6 +1,6 @@
 """API guidance for exact declared versions, without importing the packages."""
 
-from portfolio import SHORT_LIMIT, package_declarations
+from portfolio import PYVRP_PINS, SHORT_LIMIT, package_declarations
 from scheduling_strategies import SECOND_PROCESS
 from scheduling_strategies import MIP_PACKAGES, SCHEDULING_GUIDE_PINS, STRATEGIES as SCHEDULING_STRATEGIES
 
@@ -101,6 +101,21 @@ GUIDES = {
         "warm_start=mapped_floor). Leave master and pricing disabled. Use validate_solution "
         "on the mapped output, and check depot, separate delivery/pickup coverage, per-leg load "
         "and total route cost when mapping back."),
+    "pyvrp-routing": (("pyvrp", PYVRP_PINS),
+        "Use pyvrp.Model with add_location and add_depot for depot locations. Use add_client with delivery, "
+        "service_duration, tw_early and tw_late for each service visit. For a penalty on omission set "
+        "required=False and prize to that penalty in objective units. Keep mandatory clients required. "
+        "Set each add_vehicle_type's num_available, capacity, start_depot, end_depot and shift_duration. "
+        "For an unlimited fleet of independent routes, one vehicle per eligible client is a safe cap. "
+        "Use directed add_edge calls with integer distance and duration, scaling and rounding to preserve "
+        "the checker contract. Confirm the cost coefficients, service-start windows and route duration convention. "
+        "For a single vehicle type, map a checked floor to zero-based client lists in insertion order, "
+        "build warm = pyvrp.Solution(model.data(), lists) and pass initial_solution=warm only if "
+        "warm.is_feasible(). Call model.solve(stop=pyvrp.stop.MaxRuntime(budget), display=False) "
+        "with time reserved for startup, "
+        "conversion and validation. Require result.is_feasible(). Decode result.best.routes() using "
+        "route.vehicle_type(), route.start_depot(), route.end_depot() and activity.idx for activities where "
+        "activity.is_client() is true. Keep separate depot and client index maps in model insertion order."),
     "rich-routing": (ROUTING,
         "Use vrp_craft.rich.Problem, Task, Mode, Vehicle and Visit. Map separate travel cost "
         "and time, each vehicle’s depot and capacity, and edge orientations with Network "

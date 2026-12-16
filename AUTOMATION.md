@@ -86,7 +86,7 @@ Rules look for related terms in statements, schemas, instance keys and checker i
 | Knapsack, packing and graph | Use problem-specific selection, placement or graph invariants. |
 | Linear and integer models | Consider a sparse HiGHS, SciPy or LP-IP-craft model after deriving all required rows and checking units. |
 
-The default capability is Python's standard library. Repeat `--package` to declare target availability. Supported declarations are `highspy`, `lp-ip-craft`, `numpy`, `ortools`, `scipy`, `scheduling-craft` and `vrp-craft`, optionally pinned using `==`. Pin development builds explicitly. The rich routing and scheduling recommendations use the exact versions listed in `framework/portfolio.py`. The VRPDDP recommendation requires separate pickups and deliveries and an unlimited fleet. A paired passenger trip is a different model. Specialized advice is conditional on faithful schema conversion.
+The default capability is Python's standard library. Repeat `--package` to declare target availability. Supported declarations are `highspy`, `lp-ip-craft`, `numpy`, `ortools`, `pyvrp`, `scipy`, `scheduling-craft` and `vrp-craft`, optionally pinned using `==`. Pin development builds explicitly. The rich routing and scheduling recommendations use the exact versions listed in `framework/portfolio.py`. The VRPDDP recommendation requires separate pickups and deliveries and an unlimited fleet. A paired passenger trip is a different model. Specialized advice is conditional on faithful schema conversion.
 
 At ten seconds or below, or with medium confidence, a Python constructor comes first. Low confidence keeps a general strategy. A declared dependency is a planning assumption. The parser checks direct imports against declarations. Dynamic imports and installed versions still require a controlled test environment. Package names do not install packages, guarantee performance or certify that a model followed the strategy.
 
@@ -102,13 +102,14 @@ python -B framework/auto.py --root "$work" plan \
 python -B framework/auto.py --root "$work" run
 ```
 
-The guides accept `vrp-craft` 0.6.0, 0.5.0 and 0.4.0, `scheduling-craft` 0.1.1, 0.1.0 and 0.1.0a4, and `lp-ip-craft` 0.38.0 and 0.37.0. The direct native MIP smoke test runs on both released LP-IP-craft wheels. The scheduling-craft 0.1.1 guide describes a withheld candidate and needs a matching release before use. Any other version gets no specialized strategy and no guide. Guides also cover image packages at exact pins: `routing-dimensions` for `ortools` 9.15.6755, and `period-routing` and `cardinality-qp` for `highspy` 1.15.1. The 38 scheduling models without an earlier guide have one from `scheduling-craft` 0.1.0 on; the four that need `numpy`, `scipy` and `highspy` get theirs only when all three are declared. With the newer pins, the delivery-and-pickup guide also describes the paired search `strategy='dual'`, and every scheduling guide says how to keep the default work cap from ending a search early. With `vrp-craft` 0.6.0 the guides of the earlier strategies are the same as with 0.5.0, and 0.6.0 also enables the dial-a-ride guide (`darp-routing`). Guidance of every earlier guide is unchanged for the older pins.
+The guides accept `vrp-craft` 0.6.0, 0.5.0 and 0.4.0, `scheduling-craft` 0.1.1, 0.1.0 and 0.1.0a4, and `lp-ip-craft` 0.38.0 and 0.37.0. The direct native MIP smoke test runs on both released LP-IP-craft wheels. The scheduling-craft 0.1.1 guide describes a withheld candidate and needs a matching release before use. Any other version gets no specialized strategy and no guide. Guides also cover image packages at exact pins: `routing-dimensions` for `ortools` 9.15.6755, and `period-routing` and `cardinality-qp` for `highspy` 1.15.1. The 38 scheduling models without an earlier guide have one from `scheduling-craft` 0.1.0 on; the four that need `numpy`, `scipy` and `highspy` get theirs only when all three are declared. With the newer pins, the delivery-and-pickup guide also describes the paired search `strategy='dual'`, and every scheduling guide says how to keep the default work cap from ending a search early. With `vrp-craft` 0.6.0 the guides of the earlier strategies are the same as with 0.5.0, and 0.6.0 also enables the dial-a-ride guide (`darp-routing`). Guidance of every earlier guide is unchanged for the older pins. The `pyvrp-routing` guide requires `pyvrp==0.14.1` and covers minimization for compatible point visits with vehicle capacities, time windows, service times, route duration, vehicle types, multiple depots, optional visit penalties and asymmetric costs.
 
 The planner uses only the declared packages. It never inspects the local installation. Check the primary strategy and alternatives in `automation/SLUG/plan.json`. In the model workflow, the candidate's `chat.json` carries `api_guides` in the user message for matching strategies and exact versions, including alternatives. The guides explain how to translate inputs, check native results and bound search time. A repair receives the same API guidance. The floor uses the standard library and receives no API guide.
 
 | Package | Specialized advice | Examples of limits |
 |---|---|---|
 | vrp-craft | Separate pickup and delivery, time windows, mixed fleets, required roads, budgeted demand deviations or explicit demand scenarios | Separate services must be atomic. Rich routes are closed and single-trip. Passenger pairing, uncertain travel times and split demand require separate treatment. |
+| PyVRP | Point routing with integer costs and times, depot-specific fleets and optional visit penalties | Recheck the integer conversion, route duration, visit coverage and omitted penalties in the original checker units. |
 | scheduling-craft | Weighted-tardiness job shop, weighted completion on parallel machines, normalized load deviation, multimode projects, calendar projects, shift or nurse rosters, duty partitioning | Project delay and sink start are different objectives. Calendar capacities sum consumption over specified periods. General machine downtime needs another model. |
 | lp-ip-craft | Binary selection, independent sets, cliques, bin assignment, quadratic profits and exact partition repair | Check conflict versus compatibility edges, distinguish per-item weights from machine-dependent loads and use exact partition repair only for exact coverage. |
 | lp-ip-craft | Continuous scenario recourse, robust rows with budgeted deviations and repeated LP solves | Verify first-stage coupling, second-stage continuity, coefficient signs and the row budget. Keep model IDs and revisions consistent across edits. |
@@ -135,7 +136,7 @@ Keep exact pins for installation, guide selection and replay. Generated solvers 
 
 The reply and assembly checks reject common version comparisons, membership and prefix tests in solver source. They allow version logging and a test whether version metadata exists (`is None`), track rebinding of names in functions, loops, comprehensions and unpacking, and leave published checkers untouched. This syntactic check cannot establish which branch ran. Test every adapter with an eligible instance and a missing backend. Use a fresh workspace with the new framework hashes. Keep the previous checkout for historical replay.
 
-CI runs the three wheel tests above for each LP pin. For a local second environment set `CRAFT_REQUIREMENTS` to the path of a copy of `tests/requirements-craft.txt` with just the LP pin changed to 0.38.0. Install that same file with `python -m pip install --only-binary=:all: -r "$CRAFT_REQUIREMENTS"`, run `python -m pip check` and repeat the three tests with the variable exported.
+CI runs the three wheel tests above for each LP pin. The `open-source-wheels` job installs `ortools==9.15.6755` and `pyvrp==0.14.1` and runs `python -B tests/auto_open_source_wheels.py` for known-answer routing calls. For a local second environment set `CRAFT_REQUIREMENTS` to the path of a copy of `tests/requirements-craft.txt` with just the LP pin changed to 0.38.0. Install that same file with `python -m pip install --only-binary=:all: -r "$CRAFT_REQUIREMENTS"`, run `python -m pip check` and repeat the three tests with the variable exported.
 
 ### Sources and tests
 
@@ -176,3 +177,18 @@ verified replay to test 30 reserved IDs, or `--slate chat15` for the disjoint
 keeps its three budgets. The report gives acceptance and mean reference
 scores by class and limit. Missing runs count as zero. For the chat exercise,
 record human effort and retries separately from solver time.
+
+## Offline routing and scheduling checks
+
+The [time-window comparison](evidence/vrptw-report.txt) uses generated point
+routes. With both compatible pins declared, the planner tries PyVRP before
+Rich for time windows. Rich keeps priority for supported required-edge and
+robust-capacity models. Keep a feasible constructor and validate every mapped result. For
+[dial-a-ride cold starts](evidence/darp-cold-report.txt), the tested default
+insertion search found a plan on each tight instance. Pass a checked warm
+start when available and keep it if the native solver fails.
+
+The [scheduling audit](evidence/scheduling-advice.txt) traces the external
+solver recommendation into an executed shift-roster example. The optional
+[second-process experiment](CANDIDATES.md#try-a-second-scheduling-process-offline)
+leaves older scheduled model guidance intact.

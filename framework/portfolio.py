@@ -5,7 +5,7 @@ import re
 
 from scheduling_strategies import MIP_PACKAGES, SCHEDULING_GUIDE_PINS, STRATEGIES as SCHEDULING_STRATEGIES
 
-PACKAGES = ('highspy', 'lp-ip-craft', 'numpy', 'ortools', 'scheduling-craft', 'scipy', 'vrp-craft')
+PACKAGES = ('highspy', 'lp-ip-craft', 'numpy', 'ortools', 'pyvrp', 'scheduling-craft', 'scipy', 'vrp-craft')
 SHORT_LIMIT = 10
 VERSION = re.compile(
     r'v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*'
@@ -109,6 +109,11 @@ MIP_FAMILIES = ('assignment', 'exact_cover', 'facility_location', 'integer', 'in
 
 ROUTING_RICH = CVRP + EUCLIDEAN + ('integer', 'time_windows', 'heterogeneous_fleet', 'required_edges', 'service_times',
                        'route_duration', 'multiple_depots', 'asymmetric_costs')
+PYVRP_PINS = ('0.14.1',)
+PYVRP_ROUTING = CVRP + EUCLIDEAN + (
+    'integer', 'time_windows', 'service_times', 'route_duration', 'heterogeneous_fleet',
+    'multiple_depots', 'prizes', 'asymmetric_costs', 'unlimited_fleet',
+)
 ROUTING_UNCERTAINTY = ('robust', 'robust_capacity', 'budgeted_uncertainty', 'demand_scenarios', 'scenarios')
 ROUTING_CONTRADICTIONS = (('fixed_fleet', 'unlimited_fleet'), ('homogeneous_fleet', 'heterogeneous_fleet'),
                           ('single_depot', 'multiple_depots'), ('symmetric_costs', 'asymmetric_costs'))
@@ -128,7 +133,7 @@ GENERIC_EXCLUSIONS = frozenset(ROUTING_UNCERTAINTY + (
 # The specialized APIs below have a fixed objective direction. A transform
 # would require an independent, problem-specific check before recommending it.
 MINIMIZATION = frozenset((
-    'divisible-delivery-pickup', 'fixed-fleet-cvrp', 'rich-routing', 'fixed-job-shop', 'duty-partition',
+    'divisible-delivery-pickup', 'fixed-fleet-cvrp', 'rich-routing', 'pyvrp-routing', 'fixed-job-shop', 'duty-partition',
     'parallel-completion', 'parallel-load', 'project-rcpsp', 'project-calendar', 'nurse-roster',
     'cardinality-qp', 'shift-roster', 'partition-repair', 'scenario-recourse', 'period-routing', 'darp-routing',
 )) | {strategy.id for strategy in SCHEDULING_STRATEGIES if strategy.id != 'tree-profit'}
@@ -247,6 +252,12 @@ CAPABILITIES = (
     Capability('repeated-lp', 'lp-ip-craft', MIP_FAMILIES, 'Related continuous LP solves with a persistent session',
                'Reuse immutable matrix structure and a compatible basis across related objective or bound changes.',
                requires=('repeated_lp',), supports=('repeated_lp', 'divisible'), pins=LP_PINS),
+    Capability('pyvrp-routing', 'pyvrp', ('routing',), 'Capacitated point routing with time windows and prizes',
+               'Use integer travel costs and times, bounded vehicle types and one visit per served customer. '
+               'Match the penalty for an omitted optional visit and validate the full original route set.',
+               supports=PYVRP_ROUTING, pins=PYVRP_PINS,
+               requires_any=('capacitated_vehicle_routing', 'time_windows', 'service_times', 'route_duration',
+                             'heterogeneous_fleet', 'multiple_depots', 'prizes', 'asymmetric_costs')),
     Capability('routing-dimensions', 'ortools', ('routing',), 'Routing search with explicit resource dimensions',
                'Model point visits with dimensions for time and capacity. Represent pairing, eligibility, '
                'route endpoints and optional visits explicitly wherever the checker requires them. Use exact '
@@ -331,6 +342,18 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
                 continue
             optional.setdefault(option.backend, dict(id=option.id, backend=option.backend, method=option.method,
                                                      reason=option.reason))
+
+    # The paired point-routing comparison only covers time windows. Change
+    # the relative order of these two compatible guides in that class.
+    if ('time_windows' in features and 'pyvrp' in optional
+            and optional.get('vrp-craft', {}).get('id') == 'rich-routing'):
+        preferred = optional.pop('pyvrp')
+        ordered = {}
+        for backend, strategy in optional.items():
+            if backend == 'vrp-craft':
+                ordered['pyvrp'] = preferred
+            ordered[backend] = strategy
+        optional = ordered
 
     risks.extend(message for backend, message in missing_pins.items() if backend not in optional)
     if optional:

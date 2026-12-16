@@ -1,0 +1,64 @@
+N9. Tight dial-a-ride cold starts with vrp-craft 0.6.0
+
+Protocol
+
+Independent synthetic instances from the published benchmarks.darp.generator
+tight family. Eight independent seeds each for 45, 90 and 120 requests;
+single-worker insertion (default) and fragments (opt-in, with insertion
+fallback) run in deterministic shuffled order on every case. Both receive
+only the instance and seed. Both have master disabled. The generated
+feasible witness is independently checked outside the timed window and
+retained for context. It is never passed to the solver or used as a fallback.
+
+The measured interval starts just before calling darp.solve and ends after
+benchmarks.darp.validator.validate recomputes travel and checks the service
+schedule. The solver receives 0.25 s less than the nominal budget for
+validation. A missing, invalid or late answer counts as a failure. This is
+a measured checked-answer deadline with a cooperative solver limit. The
+process does not enforce an external hard kill. Imports, instance generation,
+lower-bound computation and output serialization are outside the timer.
+
+Python 3.12.16, SciPy 1.17.0 and vrp-craft 0.6.0. One pinned logical CPU
+(CPU 8, AMD EPYC 9V74). OPENBLAS_NUM_THREADS=1. The bound is the admissible-leg
+assignment relaxation in evidence/darp_assignment_bound.py. Cost gaps are
+100 * (checked distance / assignment lower bound - 1) among on-time valid
+answers. The relaxation permits disconnected assignments and does not enforce
+full DARP constraints. These are gaps to a lower bound. The 95% Wilson
+intervals estimate failure proportions in the tested synthetic family and
+are wide where few replicates were used.
+
+Budget  Requests  Construction  Failures    95% Wilson      Med. gap  Max wall
+  10 s        45  fragments      0/8      0.0– 32.4%       4.49%    9.708s
+  10 s        45  insertion      0/8      0.0– 32.4%       4.49%    9.706s
+  10 s        90  fragments      0/8      0.0– 32.4%      11.95%    9.705s
+  10 s        90  insertion      0/8      0.0– 32.4%      11.77%    9.705s
+  10 s       120  fragments      0/8      0.0– 32.4%      15.87%    9.706s
+  10 s       120  insertion      0/8      0.0– 32.4%      15.91%    9.707s
+
+Every returned plan was valid and checked by the deadline.
+
+Paired results for fragments vs insertion at each size and budget
+10s, 45 requests. Only method with a valid plan 0/0 (fragments/insertion). Lower checked cost 1/0, ties 7 among jointly valid cases.
+10s, 90 requests. Only method with a valid plan 0/0 (fragments/insertion). Lower checked cost 4/2, ties 2 among jointly valid cases.
+10s, 120 requests. Only method with a valid plan 0/0 (fragments/insertion). Lower checked cost 5/3, ties 0 among jointly valid cases.
+
+Decision
+
+Keep insertion as the default for this profile. Paired costs had wins in
+both directions across the sample. The generator's tight setting uses
+narrow windows and single-request cohorts.
+If a compatible production instance has a checked incumbent, preserve it.
+For a cold call that returns no answer, treat the result as an unsuccessful
+search and preserve the option to try another construction or budget.
+The sample leaves meaningful failure rates compatible with the observations.
+The evidence covers 45–120 requests at 10 seconds.
+
+Reproduce from the FrontierOR source directory
+
+OPENBLAS_NUM_THREADS=1 taskset -c 8 ../env/bin/python examples/stress_darp_cold.py --vrp-source ../vrp-craft-0.6.0 > darp-cold-replay.jsonl
+../env/bin/python examples/stress_darp_cold.py --summarize evidence/darp-cold-10s.jsonl
+
+The replay writes timing-dependent observations to a fresh file. The
+recorded JSONL retains the instance seeds, costs, bound, status, wall
+times and native counters for each arm. The solution schedules themselves
+were checked during the run and are not included in the JSONL.

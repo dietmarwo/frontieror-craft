@@ -142,7 +142,7 @@ STRUCTURAL_FEATURES = {
          r"uncertainty budgets?|budgeted uncertainty|gamma"),
     ),
     "demand_scenarios": ((r"(?:customer )?demand scenarios?|scenario demands?",),),
-    "travel_uncertainty": ((r"uncertain travel (?:times?|costs?)|travel (?:time |cost )?uncertainty|travel (?:time |cost )?scenarios?",),),
+    "travel_uncertainty": ((r"uncertain travel (?:times?|costs?)|travel (?:time |cost )?uncertainty|travel (?:time |cost )?scenarios?|travel (?:times?|costs?) (?:is|are) uncertain",),),
     "unrecognized_uncertainty": (
         (r"distributionally robust|ellipsoidal uncertainty|chance constraints?|correlated uncertainty|interval uncertainty",),
     ),
@@ -221,7 +221,7 @@ STRUCTURAL_FEATURES = {
         (r"(?:customer )?demands? (?:may|can) be split",),
     ),
     "paired_pickup_delivery": (
-        (r"paired pickup(?: and)? deliver(?:y|ies)|dial a ride",),
+        (r"paired pickup(?: and)? deliver(?:y|ies)|dial a ride|pick up and deliver pairs?",),
     ),
     "repeated_lp": (
         (r"repeated (?:linear programs?|lp solves?|lps)|sequence of (?:related )?(?:linear programs?|lp solves?|lps)|lp basis reuse",),
@@ -336,15 +336,24 @@ FEATURE_RULES["separate_pickup_delivery"] = (
 )
 SAME_VEHICLE = patterns((rf"(?:{PAIR}) (?:[a-z]+ ){{0,8}}(?:must|required to) (?:[a-z]+ ){{0,6}}(?:same|single) (?:vehicle|truck|route)",))[0]
 PAIRED_REQUESTS = patterns((r"paired (?:pickups?|deliveries|requests?)",))[0]
+ROUTING_UNCERTAIN = patterns((
+    r"uncertain(?:ty)?|random (?:customer )?demands?|random travel (?:times?|costs?)",
+))[0]
+EXPLICIT_RELEASE = patterns((r"release (?:dates?|times?)",))[0]
+DUE_TIME = patterns((r"due (?:dates?|times?)|window (?:close|end)|latest (?:starts?|arrivals?)",))[0]
 VISIT_GROUPS = patterns((
     r"(?:exactly |select |visit |choose )one (?:of |from )(?:the |a )?(?:set|group) of (?:locations?|customers?|stops?|sites?|nodes?)",
     r"(?:exactly |select |visit |choose )one (?:location|customer|stop|site|node) (?:in|from|per) (?:each|every|a) (?:set|group|cluster)",
+    r"exactly one (?:of |from )(?:the |a )?(?:alternative|candidate) (?:locations?|customers?|stops?|sites?|nodes?)",
     r"generalized (?:travel(?:l)?ing salesman|tsp|vehicle routing)",
 ))
 PERIOD_ROUTING = patterns((
-    r"periods|(?:each|every|per|across|multiple) periods?|inventor(?:y|ies)|replenish\w*",
+    r"periodic (?:visits?|(?:vehicle )?routing)|periods|(?:each|every|per|across|multiple) periods?|inventor(?:y|ies)|replenish\w*",
 ))
 ROUTING_CONSTRAINTS = {
+    "paired_visits": patterns((
+        r"paired (?:customers?|stops?|visits?)|(?:customer|visit|stop) pairs? (?:must|on|with)",
+    )),
     "production_setups": patterns((r"production set ?ups?|set ?up costs? (?:for|of) production",)),
     "multi_plant": patterns((r"(?:multiple|several|different) (?:production )?plants?|multi plant",)),
     "maritime_travel_times": patterns((r"maritime|sailing (?:times?|speeds?)|vessel travel times?",)),
@@ -458,6 +467,16 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
         features.extend(name for name, rules in {
             "visit_groups": VISIT_GROUPS, "period_routing": PERIOD_ROUTING, **ROUTING_CONSTRAINTS,
         }.items() if any(present(term, feature_text) for term in rules))
+        # Ready times denote the opening of service windows in point routing.
+        # A separate release constraint needs an explicit model.
+        if ("release_dates" in features and "time_windows" in features
+                and present(DUE_TIME, feature_text) and not present(EXPLICIT_RELEASE, feature_text)):
+            features.remove("release_dates")
+        # A bare mention of uncertainty cannot establish the robust load model.
+        if (present(ROUTING_UNCERTAIN, feature_text)
+                and not {"budgeted_uncertainty", "demand_scenarios", "travel_uncertainty",
+                         "unrecognized_uncertainty"}.intersection(features)):
+            features.append("unrecognized_uncertainty")
         features.sort()
     confidence = "low"
     if contenders:

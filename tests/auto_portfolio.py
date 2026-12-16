@@ -4,6 +4,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'framework'))
+from classify import classify
+from craft_guides import candidate_guides
 from portfolio import PACKAGES, select
 
 
@@ -20,6 +22,50 @@ def backends(plan):
 
 
 class PortfolioTests(unittest.TestCase):
+    def test_pyvrp_exact_pin_guides_and_budget(self):
+        packages = ['pyvrp==0.14.1', 'vrp-craft==0.6.0']
+        problem = profile('routing', 'capacitated_vehicle_routing', 'time_windows', 'prizes')
+        plan = select(problem, packages, 60)
+        self.assertEqual(backends(plan), ['pyvrp', 'python'])
+        [guide] = candidate_guides(plan, packages)
+        self.assertEqual(guide['id'], 'pyvrp-routing')
+        for phrase in ('MaxRuntime', 'result.is_feasible()', 'activity.idx', 'Retain the floor'):
+            self.assertIn(phrase, guide['guidance'])
+        for bad_pin in ('pyvrp', 'pyvrp==0.14.0', 'pyvrp==0.14.1.post1', 'pyvrp==0.14.1+test'):
+            with self.subTest(pin=bad_pin):
+                self.assertEqual(backends(select(problem, [bad_pin], 60)), ['python'])
+                self.assertEqual(candidate_guides(plan, [bad_pin]), [])
+        self.assertEqual(backends(select(problem, packages, 10)), ['python', 'pyvrp'])
+        self.assertEqual(backends(select({**problem, 'objective': 'maximize'}, packages, 60)), ['python'])
+        for pin in ('0.6.0', '0.5.0', '0.4.0'):
+            both = [f'vrp-craft=={pin}', 'pyvrp==0.14.1']
+            common = profile('routing', 'time_windows', 'route_duration', 'service_times')
+            self.assertEqual(backends(select(common, both, 60)), ['pyvrp', 'vrp-craft', 'python'])
+            self.assertEqual(backends(select(common, both, 10)), ['python', 'pyvrp', 'vrp-craft'])
+            plain = profile('routing', 'heterogeneous_fleet')
+            self.assertEqual(backends(select(plain, both, 60)), ['vrp-craft', 'pyvrp', 'python'])
+            for issue in [('required_edges',), ('robust_capacity', 'budgeted_uncertainty')]:
+                blocked = profile('routing', 'time_windows', *issue)
+                self.assertEqual(backends(select(blocked, both, 60)), ['vrp-craft', 'python'])
+
+    def test_pyvrp_near_misses(self):
+        for feature in ('pickup_delivery', 'paired_pickup_delivery', 'ride_time', 'split_demands',
+                        'divisible', 'required_edges', 'robust_capacity', 'demand_scenarios',
+                        'stochastic', 'travel_uncertainty', 'period_routing', 'visit_groups', 'open_routes'):
+            with self.subTest(feature=feature):
+                problem = profile('routing', 'time_windows', 'prizes', feature)
+                self.assertEqual(backends(select(problem, ['pyvrp==0.14.1'], 60)), ['python'])
+
+    def test_visit_group_language_blocks_pyvrp(self):
+        problem = classify({
+            'statement': ('Solve capacitated vehicle routing with time windows. '
+                          'Visit exactly one of the candidate locations for each group.'),
+            'output_schema': 'Vehicle routes listing the visited customers.',
+        }, [], '')
+        self.assertEqual(problem['family'], 'routing')
+        self.assertIn('visit_groups', problem['features'])
+        self.assertEqual(backends(select(problem, ['pyvrp==0.14.1'], 60)), ['python'])
+
     def test_period_routing_primary_with_tour_oracle_alternative(self):
         packages = ['vrp-craft==0.5.0', 'highspy==1.15.1', 'ortools==9.15.6755']
         problem = profile('routing', 'period_routing', 'fixed_fleet')
