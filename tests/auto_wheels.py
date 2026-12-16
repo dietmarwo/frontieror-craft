@@ -56,7 +56,8 @@ class WheelSmoke(unittest.TestCase):
 
     def test_versions(self):
         path = Path(os.getenv("CRAFT_REQUIREMENTS", Path(__file__).with_name("requirements-craft.txt")))
-        pins = dict(line.split("==") for line in path.read_text().splitlines())
+        pins = dict(line.strip().split("==") for line in path.read_text().splitlines()
+                    if line.strip() and not line.lstrip().startswith("#"))
         self.assertEqual(set(pins), {"vrp-craft", "scheduling-craft", "lp-ip-craft"})
         for name, expected in pins.items():
             with self.subTest(name=name):

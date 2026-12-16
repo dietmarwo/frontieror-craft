@@ -11,7 +11,8 @@ import classify
 import portfolio
 import requests_auto
 
-PINS = Path(os.getenv("CRAFT_REQUIREMENTS", HERE / "requirements-craft.txt")).read_text().splitlines()
+PINS = [line.strip() for line in Path(os.getenv("CRAFT_REQUIREMENTS", HERE / "requirements-craft.txt")).read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")]
 FLOOR = 'def floor(instance):\n    return {"objective_value": 0}\n'
 CASES = (
     ("divisible-delivery-pickup", "Vehicle routing with an unlimited fleet. "
