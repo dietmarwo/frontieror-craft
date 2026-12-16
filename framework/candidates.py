@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import flow
-from race import BASE, compete, options, snapshot
+from race import BASE, FORMAT, compete, options, snapshot, upload_readiness, validate_options
 from race_portfolio import build, PortfolioError
 from round import require, save
 
@@ -50,7 +50,7 @@ def exclusive(root):
 
 def report_strata(rows):
     for stage, row in rows.items():
-        if not row['by_stratum'] and not row.get('too_small'):
+        if not row.get('by_stratum') and not row.get('too_small'):
             continue
         print(f'\n## {stage.capitalize()} by stratum\n')
         print('| Candidate | Stratum | Cases | Wins | Ties | Losses | Mean % | Median % | Worst % | Sign-flip p |')
@@ -64,7 +64,7 @@ def report_strata(rows):
             print("\nBlind strata too small to gate: " + ', '.join(row['too_small']) + '.')
 
 
-def report_resources(rows, finalist, requested):
+def report_resources(rows, finalist, requested, version):
     print('\n## Timing and memory\n')
     print('Peak memory is per process. Combined process-tree usage can be higher.\n')
     print('| Stage | Entrant | Clean runs | Minimum margin (s) | Maximum elapsed (s) | Peak (KiB) |')
@@ -76,7 +76,7 @@ def report_resources(rows, finalist, requested):
             print(f"| {stage} | {name} | {r['clean_runs']} | " + ' | '.join(cells) + ' |')
     if 'blind' not in rows:
         return
-    if not requested and not rows['blind']['stratified']:
+    if version < FORMAT and not requested and not rows['blind']['stratified']:
         print('\nOriginal decision rules apply. Resource measurements are informational.')
     trials = [rows[k] for k in ('blind', 'repeat', 'soak') if k in rows]
     n = sum(row['resources'][finalist]['clean_runs'] for row in trials)
@@ -94,8 +94,10 @@ def report_resources(rows, finalist, requested):
 
 def report(root):
     """Render a verified campaign as Markdown. Do not launch any solvers."""
-    decision = compete(root, verify=True)
-    config = options(root / 'frozen/config.json')
+    lock = flow.read(root / 'lock.json')
+    version = lock['version']
+    decision = compete(root, verify=True, audit=version < FORMAT)
+    config = validate_options(flow.read(root / 'frozen/config.json'), version)
     print(f"# {decision['slug']} candidate evaluation\n")
     print(f"Selected **{decision['winner']}**. The mean improvement threshold was "
           f"{config['threshold']:g}%. Positive changes favor the challenger.\n")
@@ -113,11 +115,21 @@ def report(root):
             fields = ['mean_pct', 'median_pct', 'worst_pct', 'without_best_pct']
             values = ['—' if s[k] is None else f'{s[k]:+.4f}' for k in fields]
             interval = ', '.join(f'{value:+.4f}' for value in s['ci95_pct'])
-            print('| ' + ' | '.join([stage, name, counts, *values, interval, f"{s['sign_flip_p']:.5f}"]) + ' |')
+            sign_flip = f"{s['sign_flip_p']:.5f}" if 'sign_flip_p' in s else '—'
+            print('| ' + ' | '.join([stage, name, counts, *values, interval, sign_flip]) + ' |')
     print('\nOnly blind gains estimate held-out improvement. Repeats and soak reuse blind cases. '
           'Sign-flip p-values are informational.')
     report_strata(rows)
-    report_resources(rows, decision['finalist'], flow.read(root / 'lock.json')['requested_options'])
+    if 'resources' in rows['public']:
+        report_resources(rows, decision['finalist'], lock.get('requested_options', []), version)
+    if version == FORMAT:
+        readiness = upload_readiness(root)
+        count = readiness['clean_full_limit_runs']
+        required = readiness['required_clean_full_limit_runs']
+        status = 'passed' if readiness['run_count_gate_passed'] else 'pending'
+        print(f'\nTiming or memory change upload run-count gate {status} ({count}/{required}).')
+        memory_status = 'passed' if readiness['memory_gate_passed'] else 'pending'
+        print(f'Upload reference peak memory gate {memory_status}.')
     public = rows['public']
     print('\n## Public objectives\n')
     for name, objectives in public['objectives'].items():
@@ -131,7 +143,7 @@ def report(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
-    for action in ('run', 'resume', 'verify', 'audit', 'report', 'build'):
+    for action in ('run', 'resume', 'verify', 'audit', 'report', 'build', 'upload-readiness'):
         p = commands.add_parser(action)
         if action == 'run':
             p.add_argument('config', type=Path)
@@ -148,6 +160,12 @@ def main():
                 result = compete(root)
         elif args.action == 'audit':
             result = dict(mode='evidence only', decision=compete(root, audit=True))
+        elif args.action == 'upload-readiness':
+            result = upload_readiness(root)
+            print(json.dumps(result, sort_keys=True, indent=2))
+            if not result['evidence_gates_passed']:
+                raise SystemExit(1)
+            return
         elif args.action == 'report':
             report(root)
             return

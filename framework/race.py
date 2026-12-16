@@ -15,15 +15,17 @@ import round as workflow
 from round import require, save
 from race_portfolio import read_zip
 from race_stats import by_stratum, gate, summarize, valid_label
-from race_workers import run_jobs
+from race_workers import run_jobs, runtime_error
 
 DEFAULTS = dict(threads=8, job_mib=1024, screen=8, select=12, blind=24, repeat=8,
                 threshold=0.3, protect=None, seed=None)
 REQUIRED = {'inputs', 'baseline', 'candidates', 'generator', 'slug'}
 BASE = 'baseline'
-FORMAT = 3
+FORMAT = 4
+RESOURCE_FORMAT = 3
+UPLOAD_RUNS = 300
 EXTRA = dict(stratum_floor=-0.2, min_stratum_cases=4, require_positive=[],
-             time_slack_s=0.5, memory_slack=0.10, memory_floor_mib=256,
+             memory_slack=0.10, memory_floor_mib=256,
              soak=0, screen_seconds=None)
 
 
@@ -36,7 +38,11 @@ def options(path):
 
 
 def validate_options(config, version):
-    defaults = {**DEFAULTS, **EXTRA} if version == FORMAT else DEFAULTS
+    require(version < FORMAT or not isinstance(config, dict) or 'time_slack_s' not in config,
+            'time_slack_s was removed; campaigns use the absolute exit deadline')
+    defaults = {**DEFAULTS, **EXTRA} if version >= RESOURCE_FORMAT else DEFAULTS
+    if version == RESOURCE_FORMAT:
+        defaults['time_slack_s'] = 0.5
     require(isinstance(config, dict) and REQUIRED <= config.keys() <= REQUIRED | defaults.keys(),
             'Invalid configuration keys')
     c = {**defaults, **config}
@@ -53,7 +59,7 @@ def validate_options(config, version):
         require(name != BASE and re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_-]{0,63}', name),
                 'Invalid or reserved candidate name')
     require(c['protect'] is None or c['protect'] in c['candidates'], 'Unknown protected entry')
-    if version == FORMAT:
+    if version >= RESOURCE_FORMAT:
         require(number(c['stratum_floor']), 'Invalid stratum_floor')
         require(type(c['min_stratum_cases']) is int and c['min_stratum_cases'] > 0,
                 'Invalid min_stratum_cases')
@@ -61,6 +67,8 @@ def validate_options(config, version):
         require(isinstance(labels, list) and all(map(valid_label, labels))
                 and len(set(labels)) == len(labels), 'Invalid require_positive')
         for key in ('time_slack_s', 'memory_slack', 'memory_floor_mib'):
+            if key not in defaults:
+                continue
             require(number(c[key]) and c[key] >= 0, f'Invalid {key}')
         require(type(c['soak']) is int and c['soak'] >= 0, 'Invalid soak')
         seconds = c['screen_seconds']
@@ -70,7 +78,7 @@ def validate_options(config, version):
 
 def environment():
     root = Path(__file__).parent
-    modules = ['candidates', 'flow', 'round', 'assemble', 'race', 'race_workers', 'race_portfolio', 'race_stats']
+    modules = ['candidates', 'flow', 'round', 'assemble', 'race', 'race_workers', 'race_portfolio', 'race_stats', 'supervisor']
     return dict(python=sys.version, packages=sorted((d.metadata['Name'] + '==' + d.version)
                 for d in importlib.metadata.distributions() if d.metadata['Name']),
                 code={m: flow.sha(root / (m + '.py')) for m in modules})
@@ -222,7 +230,7 @@ def cases(root, c, stage, known, verify, audit, stages, modern):
     return batch, evidence
 
 
-def collect(root, c, stage, names, batch, verify, modern):
+def collect(root, c, stage, names, batch, verify, version):
     folder = root / 'frozen'
     public = folder / 'inputs' / c['slug']
     checker = public / flow.read(public / 'task.json')['checker']
@@ -269,10 +277,12 @@ def collect(root, c, stage, names, batch, verify, modern):
                 margins.append(limit - elapsed)
             if number(peak) and peak >= 0:
                 peaks.append(peak)
+            timing_error = runtime_error(result, limit) if version >= FORMAT else None
             if (result.get('ok') is not True or result.get('independent_checker') is not True
                     or not number(result.get('objective')) or not number(result.get('elapsed_s'))
-                    or not 0 <= result['elapsed_s'] < limit):
-                errors.setdefault(name, []).append([i, result.get('error', 'Invalid evidence')])
+                    or not 0 <= result['elapsed_s'] < limit or timing_error):
+                error = result.get('error', timing_error or 'Invalid evidence')
+                errors.setdefault(name, []).append([i, error])
             else:
                 values.append(result['objective'])
         if name not in errors:
@@ -280,8 +290,10 @@ def collect(root, c, stage, names, batch, verify, modern):
         resources[name] = dict(min_margin_s=min(margins, default=None),
                                max_elapsed_s=max(times, default=None),
                                max_peak_kib=max(peaks, default=None), clean_runs=len(values))
+        if version == FORMAT:
+            resources[name]['measured_peak_runs'] = len(peaks)
     row = dict(objectives=scores, failures=errors, trials={k: v['digest'] for k, v in records.items()})
-    if modern:
+    if version >= RESOURCE_FORMAT:
         row['resources'] = resources
     return row
 
@@ -332,10 +344,11 @@ def resource_reasons(c, stages, finalist):
         return op((r[name][key] for r in rows if name in r and r[name][key] is not None), default=None)
 
     reasons = []
-    margin, ref = (extreme(n, 'min_margin_s', min) for n in (finalist, BASE))
-    slack = c['time_slack_s']
-    if margin is not None and ref is not None and margin < ref - slack:
-        reasons.append(f'Finalist margin {margin:.6g}s below reference {ref:.6g}s minus {slack:g}s')
+    if 'time_slack_s' in c:
+        margin, ref = (extreme(n, 'min_margin_s', min) for n in (finalist, BASE))
+        slack = c['time_slack_s']
+        if margin is not None and ref is not None and margin < ref - slack:
+            reasons.append(f'Finalist margin {margin:.6g}s below reference {ref:.6g}s minus {slack:g}s')
     peak, ref = (extreme(n, 'max_peak_kib', max) for n in (finalist, BASE))
     if peak is not None:
         if peak > c['job_mib'] * 1024:
@@ -357,9 +370,9 @@ def compete(root, verify=False, *, audit=False):
     # The first local pilot used the same trial and gate schema but its last
     # advance list included the reference. It is readable only in audit mode.
     version = lock['version']
-    modern = version == FORMAT
-    require(type(version) is int and (modern or (audit and version in (1, 2))),
+    require(type(version) is int and (version == FORMAT or (audit and version in (1, 2, 3))),
             'Unsupported campaign format for this operation')
+    modern = version >= RESOURCE_FORMAT
     require(lock['files'] == flow.inventory(files), 'Frozen files changed')
     if not audit:
         require(lock['environment'] == environment(), 'Framework or environment changed')
@@ -379,7 +392,7 @@ def compete(root, verify=False, *, audit=False):
     for stage in schedule:
         sealed = verify or (root / (stage + '.json')).exists()
         batch, evidence = cases(root, c, stage, known, sealed, audit, stages, modern)
-        result = collect(root, c, stage, names, batch, sealed, modern)
+        result = collect(root, c, stage, names, batch, sealed, version)
         result.update(evidence)
         stages[stage] = result
         scores = result['objectives']
@@ -411,7 +424,8 @@ def compete(root, verify=False, *, audit=False):
         # that a finalist that already lost never costs a soak. The resource
         # rules wait for the last stage and so include every requested trial.
         compared = 'repeat' in stages and finalist in stages['repeat']['summaries']
-        extra = modern and compared and bool(lock['requested_options'] or stages['blind']['stratified'])
+        extra = modern and compared and (version == FORMAT or bool(
+            lock['requested_options'] or stages['blind']['stratified']))
         if stage == 'repeat':
             if version != 1:
                 names = [finalist]
@@ -441,3 +455,28 @@ def compete(root, verify=False, *, audit=False):
         decision.pop('reference_valid')
     seal(root / 'decision.json', decision, verify)
     return decision
+
+
+def upload_readiness(root):
+    """Check the run-count requirement for a timing- or memory-changing upload."""
+    decision = compete(root, audit=True)
+    require(flow.read(root / 'lock.json')['version'] == FORMAT,
+            'Upload readiness requires a campaign with absolute deadline checks')
+    finalist = decision['finalist']
+    rows = [flow.read(root / f'{stage}.json')['resources']
+            for stage in ('blind', 'repeat', 'soak')
+            if stage in decision['stages']]
+    clean_runs = sum(row[finalist]['clean_runs'] for row in rows if finalist in row)
+    peaks = {name: max((row[name]['max_peak_kib'] for row in rows if name in row
+                        and row[name]['max_peak_kib'] is not None), default=None)
+             for name in (BASE, finalist)}
+    reference, challenger = peaks[BASE], peaks[finalist]
+    complete_peaks = all(row[name]['measured_peak_runs'] == row[name]['clean_runs']
+                         for row in rows for name in (BASE, finalist) if name in row)
+    memory_passed = (complete_peaks and reference is not None and challenger is not None
+                     and challenger <= reference)
+    count_passed = decision['winner'] != BASE and clean_runs >= UPLOAD_RUNS
+    return dict(winner=decision['winner'], clean_full_limit_runs=clean_runs,
+                required_clean_full_limit_runs=UPLOAD_RUNS, run_count_gate_passed=count_passed,
+                reference_peak_kib=reference, finalist_peak_kib=challenger,
+                memory_gate_passed=memory_passed, evidence_gates_passed=count_passed and memory_passed)

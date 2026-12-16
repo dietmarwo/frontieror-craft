@@ -147,7 +147,7 @@ def _finite_number(value):
 def build(base: Path, replacements: dict[str, bytes], inputs: Path, dest: Path,
           threads=8, job_mib=1024) -> dict:
     """Publish the verified deterministic ZIP and return separate public-check evidence."""
-    from race_workers import run_jobs
+    from race_workers import run_jobs, runtime_error
 
     dest = Path(dest)
     if os.path.lexists(dest):
@@ -191,10 +191,13 @@ def build(base: Path, replacements: dict[str, bytes], inputs: Path, dest: Path,
                 'slug', 'name', 'limit', 'solver_sha256', 'instance_sha256', 'checker_sha256', 'task_sha256')},
                 'result': result})
             elapsed = result.get('elapsed_s')
+            timing_error = runtime_error(result, job['limit']) if result.get('ok') is True else None
             if (result.get('ok') is not True or result.get('independent_checker') is not True
                     or not _finite_number(result.get('objective')) or not _finite_number(elapsed)
                     or not 0 <= elapsed < job['limit']):
                 problems.append(f"{label}: {result.get('error') or 'invalid public check evidence'}")
+            elif timing_error:
+                problems.append(f"{label}: {timing_error}")
         if flow.sha(archive) != archive_hash:
             problems.append('candidate ZIP changed during public checks')
         checked_files = {job[kind]: job[f'{kind}_sha256']

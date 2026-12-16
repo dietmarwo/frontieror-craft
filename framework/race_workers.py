@@ -17,6 +17,7 @@ import time
 
 import flow
 import round as round_workflow
+from supervisor import elapsed_targets
 
 
 MIB = 1024 * 1024
@@ -24,6 +25,30 @@ MEMORY_RESERVE = 256 * MIB
 WORKER_SCRIPT = Path(__file__).resolve()
 THREAD_POOLS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
                 "BLIS_NUM_THREADS", "GOTO_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "RAYON_NUM_THREADS")
+
+
+def runtime_error(result, limit):
+    """Evaluate the process-exit reserve and any reported supervisor milestones."""
+    soft, hard = elapsed_targets(limit)
+    elapsed = result.get('elapsed_s')
+    if type(elapsed) not in (float, int) or not math.isfinite(elapsed) or not 0 <= elapsed < hard:
+        return f'Process exit missed the absolute {hard:g}s deadline or was unmeasured'
+    runtime = result.get('runtime')
+    if 'runtime' not in result:
+        # A frozen standalone solver may have no supervisor timing output.
+        # Its clean subprocess exit is still timed by the harness.
+        return None
+    if not isinstance(runtime, dict) or runtime.get('safe') is not True:
+        reason = runtime.get('reason') if isinstance(runtime, dict) else None
+        return f'Unsafe supervisor runtime ({reason or "invalid timing evidence"})'
+    keys = ('first_s', 'last_s', 'search_stop_s', 'exit_s')
+    times = [runtime.get(key) for key in keys]
+    if any(type(t) not in (int, float) or not math.isfinite(t) for t in times):
+        return 'Incomplete supervisor milestones'
+    first, last, stop, exit_time = times
+    if not 0 <= first <= last <= stop <= exit_time or stop > soft or exit_time >= hard:
+        return 'Supervisor milestones breached the calibrated deadlines'
+    return None
 
 
 def _available_memory():

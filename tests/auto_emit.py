@@ -182,6 +182,24 @@ class EmitTests(unittest.TestCase):
 
         self.verify(SHIFT, SHIFT_TRAP, cases, check, optimum)
 
+    def test_search_beyond_old_size_caps(self):
+        # A greedy trap plus interchangeable full loads. The witness needs
+        # more decisions than Python's default recursion depth.
+        machine = {"durations": [6] * 1050 + [3, 3, 2, 2, 2], "machines": 1052}
+        bag = {"weights": [4, 3, 3] + [6] * 600, "values": [7, 5, 5] + [1] * 600, "capacity": 6}
+        for task, instance, optimum in ((SHIFT, machine, 6), (BAG, bag, 10)):
+            proofs, updates = [], []
+            solver = module(generate(task, [instance])["candidate"], proofs)
+            self.assertEqual(solver["floor"](instance)["objective_value"], 7)
+            start = monotonic()
+            solver["improve"](instance, start, start + 5, lambda x: updates.append(x) or True)
+            self.assertTrue(proofs)
+            self.assertEqual(updates[-1]["objective_value"], optimum)
+            if task == SHIFT:
+                self.assertEqual(makespan(instance["durations"], updates[-1]["machine_of"]), 6)
+            else:
+                self.assertEqual(updates[-1]["selected"], [1, 2])
+
     def test_deadline_and_rejected_update_prevent_proof(self):
         for task, instance in [(BAG, BAG_TRAP), (MATCH, MATCH_TRAP), (SHIFT, SHIFT_TRAP)]:
             with self.subTest(contract=task["auto_contract"]):

@@ -1,4 +1,5 @@
 """Check that offline strategy proposals stay distinct and replies stay bound."""
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -9,6 +10,7 @@ sys.path[:0] = [str(ROOT / 'framework'), str(ROOT / 'examples')]
 import flow
 import race_demo
 import race_requests
+from round import training_request
 
 ALGORITHM = """def floor(instance):
     return {'objective_value': 0, 'accepted': []}
@@ -53,6 +55,19 @@ class Proposals(unittest.TestCase):
         (self.root / 'inputs/widget/checker.py').write_text('pass')
         with self.assertRaisesRegex(ValueError, 'Inputs or framework changed'):
             self.record('alpha', self.ids['alpha'], self.previous)
+
+    def test_generation_paths_share_runtime_policy(self):
+        for name in ('alpha', 'beta'):
+            request = flow.read(self.dest / name / 'request.json')
+            system, user = request['messages']
+            self.assertIn('remaining_time(extra=0.0)', system['content'])
+            self.assertIn('finish reserve already deducted', system['content'])
+            self.assertIn('warm start, changed neighborhood, restart',
+                          json.loads(user['content'])['instruction'])
+        request = training_request(self.root, 'widget', 'candidate')
+        prompt = json.loads(request['messages'][0]['content'])['instructions']
+        self.assertIn('remaining_time(extra=0.0)', prompt)
+        self.assertIn('warm start, changed neighborhood, restart', prompt)
 
 
 if __name__ == '__main__':
