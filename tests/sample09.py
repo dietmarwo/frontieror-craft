@@ -12,6 +12,24 @@ from supervisor09 import CHECKER
 
 
 class SampleTests(unittest.TestCase):
+    def test_holdout(self):
+        from hashlib import sha256
+        key = "reservedexample"
+        reserved = sha256(key.encode()).hexdigest()
+        self.assertEqual(len(sample.RESERVED), 30)
+        with patch.object(sample, 'RESERVED', {reserved}), patch.object(sample, 'fetch') as get:
+            with self.assertRaisesRegex(ValueError, 'holdout'):
+                sample.prepare_task({"paper_id": key}, Path("."))
+            with self.assertRaisesRegex(ValueError, 'holdout'):
+                sample.explicit_tasks([key], [], set())
+            get.assert_not_called()
+            meta = [{"paper_id": key}]
+            files = {f"tasks/{key}/{name}" for name in sample.FILES}
+            self.assertEqual(sample.explicit_tasks([key], meta, files, True), meta)
+            for ids in ([key, key], ["../invalid"]):
+                with self.assertRaises(ValueError):
+                    sample.explicit_tasks(ids, meta, files, True)
+
     def test_selection_and_normalization_without_downloads(self):
         metadata = []
         indexed = set()

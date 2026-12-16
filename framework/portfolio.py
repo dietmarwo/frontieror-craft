@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import math
 import re
 
+from scheduling_strategies import MIP_PACKAGES, SCHEDULING_GUIDE_PINS, STRATEGIES as SCHEDULING_STRATEGIES
 
 PACKAGES = ('highspy', 'lp-ip-craft', 'numpy', 'ortools', 'scheduling-craft', 'scipy', 'vrp-craft')
 SHORT_LIMIT = 10
@@ -89,25 +90,30 @@ class Capability:
     supports: tuple[str, ...] | None = None
     pins: tuple[str, ...] = ()
     requires_any: tuple[str, ...] = ()
+    requires_packages: tuple[str, ...] = ()
 
 
 CVRP = ('capacitated_vehicle_routing', 'fixed_fleet', 'homogeneous_fleet', 'single_depot', 'symmetric_costs')
+EUCLIDEAN = ('euclidean_travel',)
 JOB_SHOP = ('job_shop', 'weighted_tardiness', 'integer', 'precedence', 'release_dates')
-POINT_ROUTING = CVRP + ('integer', 'time_windows', 'heterogeneous_fleet', 'pickup_delivery', 'paired_pickup_delivery', 'ride_time', 'precedence',
+POINT_ROUTING = CVRP + EUCLIDEAN + ('integer', 'time_windows', 'heterogeneous_fleet', 'pickup_delivery', 'paired_pickup_delivery', 'ride_time', 'precedence',
                        'service_times', 'route_duration', 'multiple_depots', 'open_routes', 'prizes',
-                       'asymmetric_costs')
+                       'asymmetric_costs', 'route_queue_policy', 'individual_ride_limits')
+TOUR_ROUTING = CVRP + EUCLIDEAN + ('integer', 'period_routing', 'visit_groups', 'unlimited_fleet')
+DARP = CVRP + EUCLIDEAN + ('integer', 'time_windows', 'paired_pickup_delivery', 'pickup_delivery',
+                           'ride_time', 'route_duration', 'service_times', 'precedence')
 SCHEDULE = JOB_SHOP + ('time_windows', 'setup_times', 'machine_eligibility', 'nonidentical_machines',
                        'optional_jobs', 'makespan', 'load_balance')
 MIP_FAMILIES = ('assignment', 'exact_cover', 'facility_location', 'integer', 'inventory', 'knapsack', 'linear',
                 'network_flow', 'packing')
 
-ROUTING_RICH = CVRP + ('integer', 'time_windows', 'heterogeneous_fleet', 'required_edges', 'service_times',
+ROUTING_RICH = CVRP + EUCLIDEAN + ('integer', 'time_windows', 'heterogeneous_fleet', 'required_edges', 'service_times',
                        'route_duration', 'multiple_depots', 'asymmetric_costs')
 ROUTING_UNCERTAINTY = ('robust', 'robust_capacity', 'budgeted_uncertainty', 'demand_scenarios', 'scenarios')
 ROUTING_CONTRADICTIONS = (('fixed_fleet', 'unlimited_fleet'), ('homogeneous_fleet', 'heterogeneous_fleet'),
                           ('single_depot', 'multiple_depots'), ('symmetric_costs', 'asymmetric_costs'))
-SCHEDULING_PINS = ('0.1.0', '0.1.0a4', '0.1.0-alpha.4')
-LP_PINS = ('0.37.0',)
+SCHEDULING_PINS = ('0.1.0', '0.1.1', '0.1.0a4', '0.1.0-alpha.4')
+LP_PINS = ('0.37.0', '0.38.0')
 SELECTION_FAMILIES = ('knapsack', 'integer', 'graph', 'packing', 'assignment')
 SELECTION = ('integer', 'binary', 'binary_selection', 'conflicts', 'independent_set', 'set_packing',
              'multidimensional')
@@ -124,8 +130,19 @@ GENERIC_EXCLUSIONS = frozenset(ROUTING_UNCERTAINTY + (
 MINIMIZATION = frozenset((
     'divisible-delivery-pickup', 'fixed-fleet-cvrp', 'rich-routing', 'fixed-job-shop', 'duty-partition',
     'parallel-completion', 'parallel-load', 'project-rcpsp', 'project-calendar', 'nurse-roster',
-    'shift-roster', 'partition-repair', 'scenario-recourse',
-))
+    'cardinality-qp', 'shift-roster', 'partition-repair', 'scenario-recourse', 'period-routing', 'darp-routing',
+)) | {strategy.id for strategy in SCHEDULING_STRATEGIES if strategy.id != 'tree-profit'}
+
+
+NEW_SCHEDULING_CAPABILITIES = tuple(
+    Capability(strategy.id, 'scheduling-craft', (strategy.family,), strategy.method,
+               'Check that the scheduling model represents every original decision and constraint.',
+               requires=strategy.requires,
+               supports=(*strategy.requires, *strategy.supports, 'integer'),
+               pins=SCHEDULING_GUIDE_PINS,
+               requires_packages=MIP_PACKAGES if strategy.optional_mip else ())
+    for strategy in SCHEDULING_STRATEGIES
+)
 
 # Earlier compatible entries take precedence within each backend.
 CAPABILITIES = (
@@ -135,13 +152,18 @@ CAPABILITIES = (
                'can travel separately and uses the required distance rounding. Translate expanded IDs '
                'and recompute the load after every operation.',
                requires=('separate_pickup_delivery', 'unlimited_fleet'),
-               supports=('pickup_delivery', 'separate_pickup_delivery', 'unlimited_fleet', 'divisible',
+               supports=EUCLIDEAN + ('pickup_delivery', 'separate_pickup_delivery', 'unlimited_fleet', 'divisible',
                          'symmetric_costs', 'integer', 'single_depot', 'homogeneous_fleet'),
                pins=('0.6.0', '0.5.0', '0.4.0', '0.3.0', '0.4.0a1', '0.4.0-alpha.1')),
+    Capability('darp-routing', 'vrp-craft', ('routing',), 'Continuous-time dial-a-ride with homogeneous vehicles',
+               'Improve a checked paired solution when travel is Euclidean and vehicle, route and ride limits '
+               'fit the common depot and fleet model.',
+               requires=('paired_pickup_delivery', 'time_windows', 'homogeneous_fleet', 'euclidean_travel'),
+               supports=DARP, pins=('0.6.0',), requires_any=('ride_time', 'route_duration')),
     Capability('fixed-fleet-cvrp', 'vrp-craft', ('routing',), 'Fixed-fleet capacitated route search',
                'The dispatch solver fits a single depot, symmetric costs, a uniform fixed fleet and mandatory '
                'single-visit customers. Check that the instance satisfies all four requirements.',
-               requires=CVRP, supports=CVRP + ('integer',)),
+               requires=CVRP, supports=CVRP + EUCLIDEAN + ('integer',)),
     Capability('rich-routing', 'vrp-craft', ('routing',), 'Rich routing with mode-aware insertion and exchange',
                'Use closed, single-trip routes to combine hard service-start windows, per-vehicle capacities '
                'or required road services. For robust capacity, match the route-load uncertainty definition.',
@@ -151,6 +173,10 @@ CAPABILITIES = (
                'Use closed, single-trip routes with hard service-start windows, per-vehicle capacities '
                'and mandatory road services where required.',
                requires=('time_windows',), supports=ROUTING_RICH, pins=('0.4.0a1', '0.4.0-alpha.1')),
+    Capability('tour-oracle', 'vrp-craft', ('routing',), 'Cached single-tour cost for a fixed subset',
+               'Price an already selected subset using symmetric travel costs and a single depot. '
+               'Check coverage and cache by subset only within a fixed cost and depot profile.',
+               supports=TOUR_ROUTING, pins=('0.6.0', '0.5.0'), requires_any=('period_routing', 'visit_groups')),
     Capability('fixed-job-shop', 'scheduling-craft', ('scheduling',), 'Fixed-machine weighted-tardiness job shop',
                'The declared build supports ordered operations on fixed resources with release '
                'dates and weighted tardiness. Match the objective and integer time representation.',
@@ -190,12 +216,17 @@ CAPABILITIES = (
     Capability('shift-roster', 'scheduling-craft', ('scheduling',), 'Shift coverage and request penalties',
                'Match staffing deviation penalties, individual bounds and forbidden shift successions.',
                requires=('shift_roster',), supports=('shift_roster', 'integer'), pins=SCHEDULING_PINS),
+    *NEW_SCHEDULING_CAPABILITIES,
     Capability('partition-repair', 'lp-ip-craft', ('exact_cover',), 'Opt-in exact partition repair',
                'Supply an explicit exact-cover pool. Keep a checked feasible partition and a fallback if repair stalls.',
                supports=PARTITION, pins=LP_PINS, requires_any=('duty_partition', 'exact_partition')),
     Capability('binary-clique', 'lp-ip-craft', ('graph', 'integer'), 'Maximum weighted clique',
                'Supply allowed clique edges and nonnegative vertex weights for a maximization objective.',
                requires=('clique',), supports=('clique', 'integer', 'binary', 'binary_selection'), pins=LP_PINS),
+    Capability('cardinality-qp', 'highspy', ('linear', 'integer'), 'Convex quadratic optimization on limited supports',
+               'Fix excluded positions to zero, solve the convex continuous model and try one-for-one exchanges.',
+               requires=('cardinality_qp', 'quadratic'), supports=('cardinality_qp', 'nonlinear', 'quadratic', 'divisible'),
+               pins=('1.15.1',)),
     Capability('quadratic-selection', 'lp-ip-craft', SELECTION_FAMILIES, 'Binary pairwise objective selection',
                'Use binary decisions with linear rows and enumerate each pairwise objective term once.',
                requires=('quadratic',), supports=SELECTION + ('quadratic',), pins=LP_PINS,
@@ -221,6 +252,12 @@ CAPABILITIES = (
                'route endpoints and optional visits explicitly wherever the checker requires them. Use exact '
                'integer units for the modeled costs and resources.',
                supports=POINT_ROUTING),
+    Capability('period-routing', 'highspy', ('routing',), 'Alternate replenishment decisions and route costs',
+               'Assign visits and quantities across periods before routing each period. '
+               'Keep a complete feasible plan while refining estimated transportation costs.',
+               requires=('period_routing',),
+               supports=CVRP + EUCLIDEAN + ('integer', 'period_routing', 'unlimited_fleet', 'divisible', 'production_setups'),
+               pins=('1.15.1',)),
     Capability('scheduling-cp-sat', 'ortools', ('scheduling',), 'Finite-domain CP-SAT scheduling',
                'Model integer starts and assignments with explicit precedence, resource and setup constraints. '
                'Check the horizon and coefficient ranges before building the model.',
@@ -254,6 +291,11 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
     short = seconds <= SHORT_LIMIT
 
     method, floor = PYTHON['unknown' if uncertain else family]
+    if not uncertain and family == 'knapsack' and not features.intersection(
+            ('quadratic', 'fractional_selection', 'nonlinear', 'stochastic', 'robust')):
+        floor += (' For plain 0-1 knapsack with nonnegative integer weights and integer capacity, '
+                  'use exact descending-capacity dynamic programming with witness recovery when '
+                  'items times (capacity + 1) is at most 500,000 and the floor deadline allows it.')
     python = dict(id='construct-and-improve', backend='python', method=method,
                   reason='A standalone construction can yield a complete witness before spending time on improvement.')
     optional = {}
@@ -266,12 +308,13 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
     else:
         for option in CAPABILITIES:
             if (option.backend not in declared or family not in option.families
+                    or not declared.keys() >= set(option.requires_packages)
                     or not features.issuperset(option.requires)
                     or (option.requires_any and not features.intersection(option.requires_any))
                     or (option.supports is not None and not features.issubset(option.supports))):
                 continue
             if ((option.id in MINIMIZATION and profile.get('objective') == 'maximize')
-                    or (option.id == 'binary-clique' and profile.get('objective') == 'minimize')):
+                    or (option.id in ('binary-clique', 'tree-profit') and profile.get('objective') == 'minimize')):
                 continue
             if option.supports is None and features.intersection(GENERIC_EXCLUSIONS):
                 continue
@@ -300,6 +343,9 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
               'Publish feasible improvements as they are found and retain the checked floor on failure.')
     # At short limits and medium confidence, prioritize the construction. With
     # time and strong evidence, try the most specific compatible search first.
-    ranked = [*optional.values(), python] if not short and profile.get('confidence') == 'high' else [python, *optional.values()]
+    leading = [option for option in optional.values() if option['id'] != 'tour-oracle']
+    trailing = [option for option in optional.values() if option['id'] == 'tour-oracle']
+    ranked = ([*leading, python, *trailing] if not short and profile.get('confidence') == 'high'
+              else [python, *optional.values()])
     return dict(primary=ranked[0], alternatives=ranked[1:], floor=floor, risks=risks,
                 budget=budget, packages=declared)

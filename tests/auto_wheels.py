@@ -8,6 +8,7 @@ import lp_ip_craft as lp
 from lp_ip_craft import decomposition as dec
 import scheduling_craft as sc
 from vrp_craft import rich, vrpddp
+import vrp_craft as vrp
 
 
 def box(objective, upper, *, sense="minimize"):
@@ -17,9 +18,39 @@ def box(objective, upper, *, sense="minimize"):
 
 
 class WheelSmoke(unittest.TestCase):
+    @unittest.skipUnless(version("vrp-craft") == "0.6.0", "dial-a-ride API starts at vrp-craft 0.6.0")
+    def test_darp_checked_warm_start(self):
+        from vrp_craft import darp
+
+        def node(i, x, load):
+            return dict(node_id=i, x=x, y=0, earliest_time=0, latest_time=10,
+                        service_duration=0, load=load)
+
+        data = dict(num_users=2, num_vehicles=1, vehicle_capacity=1, maximum_ride_time=2,
+                    maximum_route_duration=10, nodes=[node(i, x, load) for i, (x, load) in enumerate(
+                        [(0, 0), (1, 1), (3, 1), (2, -1), (4, -1), (0, 0)])])
+        warm = darp.evaluate(data, {"0": [0, 1, 3, 2, 4, 5]})
+        self.assertEqual(darp.validate_solution(data, warm), 8)
+        answer = darp.solve(data, workers=1, time_limit=0.1, warm_start=warm)
+        self.assertEqual(darp.validate_solution(data, answer), 8)
+        self.assertEqual(darp.solve(data, workers=1, time_limit=0, warm_start=warm), warm)
+        self.assertIsNone(darp.solve(data, time_limit=0))
+
+    def test_subset_tour_uses_original_ids(self):
+        # Exhaustive comparison over 3! visits gives a tour of cost 8.
+        costs = [[0, 2, 4, 3], [2, 0, 1, 4], [4, 1, 0, 2], [3, 4, 2, 0]]
+        instance = vrp.Instance.from_matrix(costs, [0, 1, 1, 1], 3, ids=[10, 20, 40, 80])
+        for budget in (dict(iterations=20), dict(time_limit=0.1)):
+            with self.subTest(budget=budget):
+                result = vrp.solve(instance, exact_routes=1, threads=1, **budget)
+                self.assertTrue(result.feasible)
+                self.assertEqual(len(result.routes), 1)
+                self.assertCountEqual(result.routes[0], [20, 40, 80])
+                self.assertEqual(vrp.check(instance, result.routes, exact_routes=1).cost, 8)
+
     def test_versions(self):
         for name, expected in {
-            "vrp-craft": "0.5.0", "scheduling-craft": "0.1.0", "lp-ip-craft": "0.37.0",
+            "vrp-craft": "0.6.0", "scheduling-craft": "0.1.0", "lp-ip-craft": "0.37.0",
         }.items():
             with self.subTest(name=name):
                 self.assertEqual(version(name), expected)
@@ -239,6 +270,371 @@ class WheelSmoke(unittest.TestCase):
                 self.assertTrue(audit.feasible, audit)
                 self.assertAlmostEqual(audit.objective, expected)
                 self.assertAlmostEqual(result.objective, audit.objective)
+
+
+    def assert_schedule(self, problem, expected):
+        result = sc.solve(problem, limits=sc.Limits(seconds=0.2, seed=41))
+        self.assertIsNotNone(result.solution, result)
+        audit = sc.check(problem, result.solution)
+        self.assertTrue(audit.feasible, audit)
+        self.assertAlmostEqual(audit.objective, expected)
+        self.assertAlmostEqual(result.objective, expected)
+
+    def test_transit_and_crew_scheduling(self):
+        # BusTimetable: one required departure per line; simultaneous trips require two buses.
+        trips = [
+            dict(line=k, origin=k, destination=1-k, depart=0, arrive=9, stop=4,
+                 initial=True, terminal=True, ideal=10, min_gap=8, max_gap=15,
+                 min_dwell=2, max_dwell=4, depot_dwell=1, pull_in=4, pull_out=4)
+            for k in range(2)
+        ]
+        self.assert_schedule(sc.transit.BusTimetable(trips=trips, lines=2, vehicle_cost=150, weight=1), 316)
+        # RailTimetable: one clearing with nonbinding capacity at the midpoint gives two area-four triangles.
+        self.assert_schedule(sc.transit.RailTimetable(
+            rates=[2], period=4, capacity=15, services=1, min_gap=1, max_gap=6,
+        ), 8)
+        # VehicleCrew: one block and one two-piece duty cover all three trips.
+        self.assert_schedule(sc.transit.VehicleCrew(
+            trips=[dict(start=60, end=75, origin=1, destination=2),
+                   dict(start=78, end=90, origin=2, destination=1),
+                   dict(start=130, end=148, origin=1, destination=1)],
+            depots=[0], travel_times=[[0, 6, 8], [6, 0, 4], [8, 4, 0]],
+            duty_types=[dict(piece_count=1, piece_min=15, piece_max=55),
+                        dict(piece_count=2, piece_min=15, piece_max=55, break_min=20, duty_max=120)],
+            sign_on=5, sign_off=4, changeovers=True,
+        ), 2)
+        # CrewRecovery: change one duty and add two tasks and one transfer.
+        self.assert_schedule(sc.roster.CrewRecovery(
+            stations=2,
+            tasks=[dict(departure_station=0, arrival_station=1, departure=420, arrival=445,
+                        required_license=0, cancellation_cost=300),
+                   dict(departure_station=1, arrival_station=0, departure=455, arrival=480,
+                        required_license=0, cancellation_cost=220)],
+            duties=[dict(base=0, current_station=0, ready=410, latest_end=495,
+                         known_stations=[0, 1], licenses=[0], original_tasks=[])],
+            taxis=[{"from": 1, "to": 0, "minutes": 33}],
+            minimum_connection=5, duty_change_cost=25, reassignment_cost=10,
+            new_transfer_cost=3, taxi_cost=50,
+        ), 25 + 10 * 2 + 3)
+
+    def test_terminal_scheduling(self):
+        self.assert_schedule(sc.terminal.Baggage(
+            periods=6, carousels=[dict(stations=2, parking=4, belt=8)],
+            flights=[dict(earliest=0, latest=1, end=4, containers=1,
+                          arrivals=[3, 3, 0, 0], station_bounds=[[1, 1]]),
+                     dict(earliest=1, latest=2, end=6, containers=2,
+                          arrivals=[1, 3, 4, 0, 0], station_bounds=[[1, 2]])],
+            storage_capacity=[10] * 6, depletion_rate=2, depletion_offset=1,
+            working_rate=3, peaks=[[1, 4]], target=0.5, thresholds=[0.1, 0.25], penalties=[1, 4],
+        ), 0)
+        # LockQuay: the two lock-only ships fit side by side, completing at time seven.
+        self.assert_schedule(sc.terminal.LockQuay(
+            chamber_width=10.0, chamber_length=13.0, lock_open=0.0, lock_duration=6.0,
+            lock_spacing=6.0, horizon=35.0, berth_objective="flow_time",
+            ships=[dict(width=5.0, length=9.0, arrival=0.0, penalty=4.0, lock_allowed=True,
+                        moor_to=[], berth_times=[None]),
+                   dict(width=5.0, length=11.0, arrival=1.0, penalty=3.0, lock_allowed=True,
+                        moor_to=[], berth_times=[None]),
+                   dict(width=7.0, length=9.0, arrival=2.0, penalty=1.0, lock_allowed=False,
+                        moor_to=[], berth_times=[2.0])],
+            berths=[dict(open=0.0, close=35.0)],
+        ), 7 + 6 + 2 + 1)
+        # Gantry: one lift, three movement ticks and one drop.
+        self.assert_schedule(sc.terminal.Gantry(
+            end_slot=8, service=2, initial=[0, 4], targets=[3], landside=[],
+        ), 2 + 3 + 2)
+        self.assert_schedule(sc.terminal.CraneProfile(
+            horizon=12, steps_per_shift=3, crane_capacity=3, berth_windows=[[0, 12], [0, 12]],
+            vessels=[dict(start_window=[1, 5], preferred_berth=0, preferred_start=2, profiles=[[2, 1], [3]]),
+                     dict(start_window=[2, 8], preferred_berth=1, preferred_start=4, profiles=[[2], [1, 1]])],
+            berth_weight=3, time_weight=1,
+        ), 0)
+
+    def test_production_and_appointments(self):
+        # LotSizing: finish item one's minimum run before changing over once to item zero.
+        self.assert_schedule(sc.project.LotSizing(
+            demands=[[0.25, 0.5], [0.5, 0.25]], holding_costs=[2.0, 3.0],
+            minimum_lots=[0.25, 0.75], production_limits=[[1.0, 1.0], [1.0, 1.0]],
+            machines=[dict(periods=[dict(capacity=2.0, processing_times=[1.0, 1.0], setup_limits=[2, 2])] * 2,
+                           setup_times=[[0.0, 0.5], [0.5, 0.0]], setup_costs=[[0.0, 2.0], [2.0, 0.0]])],
+        ), 2 + 0.25 * 3)
+        from scheduling_craft.robust_appointments_opt import solve
+
+        problem = sc.scenario.RobustAppointments(
+            horizon=12, assignment_columns=[[0, 1], [2, 3]], time_columns=[4, 5], initial_order=[0, 1],
+            variable_lower=[0] * 8, variable_upper=[1, 1, 1, 1, 12, 12, None, None],
+            integer_columns=[0, 1, 2, 3], objective=[0, 0, 0, 0, 0, 0, 0.75, 0.25], objective_offset=0,
+            row_offsets=[0, 2, 4, 6, 8], columns=[5, 6, 5, 6, 5, 7, 5, 7],
+            coefficients=[-1, 1, 1, 1, -1, 1, 1, 1], row_lower=[-4, 7, -3, 9], row_upper=[None] * 4,
+        )
+        result = solve(problem, seconds=1)
+        self.assertIsNotNone(result)
+        solution, objective = result
+        audit = sc.check(problem, solution)
+        self.assertTrue(audit.feasible, audit)
+        # The heavier regime's V-shaped cost is minimized at time 5.5.
+        expected = 0.75 * 1.5 + 0.25 * 3.5
+        self.assertAlmostEqual(audit.objective, expected)
+        self.assertAlmostEqual(objective, expected)
+
+    def test_grid_and_cluster_investments(self):
+        from scheduling_craft import grid_opt as grid
+
+        cases = [
+            (grid.GridInvestment, grid.Resource(0, grid.Capacity(10, 0, 2, 12, 2), [1, 1], 6),
+             2 * 8 + 6 * (4 + 8) / 2),
+            (grid.ClusterInvestment, grid.Resource(
+                0, grid.Capacity(8, 0, 4, 25, 6, can_retire=False), [1, 1], 2,
+                commitment=grid.Commitment(4, 2, 2, 0.5),
+            ), 6 * 8 + 2 * (4 + 8) / 2),
+        ]
+        for model, resource, expected in cases:
+            with self.subTest(model=model.__name__):
+                problem = model(demand=[[4, 8]], period_hours=2, period_weights=[1], resources=[resource])
+                result = grid.solve(problem, seconds=1)
+                self.assertIsNotNone(result)
+                self.assertAlmostEqual(grid.check(problem, result["solution"]), expected)
+                self.assertAlmostEqual(result["objective"], expected)
+
+    def test_expansion_tree(self):
+        generator = dict(bus=0, minimum=0, ramp=20, min_on=1, min_off=1, marginal_cost=4,
+                         fixed_cost=0, start_cost=0, derating=1, profile=None)
+        problem = sc.energy.ExpansionTree(
+            buses=[0], generators=[dict(generator, id="thermal", existing=True, maximum=10, capital_cost=0),
+                                   dict(generator, id="additional", existing=False, maximum=10, capital_cost=150)],
+            peak_demand={0: 8}, lines=[], storage=[],
+            nodes=[dict(id="initial", parent=None, probability=1, demand_factor=1, capital_factor=1),
+                   dict(id="high", parent="initial", probability=0.4, demand_factor=1.5, capital_factor=0.9),
+                   dict(id="low", parent="initial", probability=0.6, demand_factor=0.9, capital_factor=1.1)],
+            days=[dict(id="weekday", scenarios=[dict(demand_profile=[0.8, 1], availability={})])],
+            reserve_fraction=0, adequacy_margin=0.1,
+        )
+        result = problem.solve(1)
+        self.assertIsNotNone(result)
+        expected = 150 * 0.9 * 0.4 + 4 * 8 * (0.8 + 1) * (1 + 0.4 * 1.5 + 0.6 * 0.9)
+        self.assertAlmostEqual(problem.check(result), expected)
+        self.assertAlmostEqual(result["objective"], expected)
+
+    def test_gas_power(self):
+        demand = [10.0, 12.0, 9.0]
+        gas_demand = [1.0, 1.5, 1.0]
+        problem = sc.energy.GasPower(
+            periods=3, power_weight=0.65,
+            buses=[dict(id=0, voltage_angle_lb=-2, voltage_angle_ub=2, demand_profile=[0.0] * 3),
+                   dict(id=1, voltage_angle_lb=-2, voltage_angle_ub=2, demand_profile=demand)],
+            lines=[dict(id=0, from_bus=0, to_bus=1, thermal_limit=20, angle_diff_limit=2, susceptance=10)],
+            generators=[dict(id=0, bus=0, initial_status=1, initial_gen=10, min_power=3, max_power=18,
+                             no_load_cost=2, min_down_time=1, min_up_time=1, ramp_up=6, ramp_down=6,
+                             gas_junction=1, heat_rate_coefficients={"H_u2": 0, "H_u1": 0.3, "H_u0": 0.1},
+                             startup_cost_params=[(1, 10)],
+                             bids=[dict(id=0, max_amount=18, price=6, gas_price_limit=10)])],
+            junctions=[dict(id=0, pressure_lb_squared=20, pressure_ub_squared=80, is_source=True,
+                            gas_demand_profile=[0.0] * 3, demand_shedding_cost=20,
+                            supply_intervals=[dict(id=0, interval_lb=0, interval_ub=30, slope=1)]),
+                       dict(id=1, pressure_lb_squared=15, pressure_ub_squared=80, is_source=False,
+                            gas_demand_profile=gas_demand, demand_shedding_cost=20, supply_intervals=[])],
+            connections=[dict(id=0, from_junction=0, to_junction=1, type="pipeline", weymouth_factor=0.2)],
+            zones=[dict(id=0, junctions=[0, 1])], price_bounds=(1, 25),
+        )
+        result = problem.solve(1)
+        self.assertIsNotNone(result)
+        power = 6 * sum(demand) + 2 * len(demand)
+        gas = 0.3 * sum(demand) + 0.1 * len(demand) + sum(gas_demand)
+        expected = 0.65 * power + 0.35 * gas
+        self.assertAlmostEqual(problem.check(result["decisions"]), expected)
+        self.assertAlmostEqual(result["objective"], expected)
+
+
+    def test_flexible_job_shop(self):
+        jobs = [
+            [{"alternatives": [{"machine": 0, "duration": 4}]}],
+            [{"alternatives": [{"machine": 1, "duration": 1}]},
+             {"alternatives": [{"machine": 0, "duration": 1}, {"machine": 1, "duration": 3}]},
+             {"alternatives": [{"machine": 1, "duration": 3}]}],
+        ]
+        # Splitting the first job fills the gap around the second job's short middle operation.
+        self.assert_schedule(sc.shop.Flexible(machine_count=2, preemption_allowed=True, jobs=jobs), 5)
+        problem = sc.shop.Flexible(machine_count=2, preemption_allowed=False, jobs=jobs)
+        self.assert_schedule(problem, 6)
+        from scheduling_craft import flexible_cp
+
+        control = flexible_cp.solve(problem, seconds=10, seed=41)
+        self.assertIsNotNone(control)
+        audit = sc.check(problem, control)
+        self.assertTrue(audit.feasible, audit)
+        self.assertAlmostEqual(audit.objective, 6)
+
+    def test_tardiness_and_late_jobs(self):
+        from scheduling_craft import tardiness_beam
+
+        compact_jobs = [dict(processing_time=p, weight=w, due_date=d)
+                        for p, w, d in [(4, 3, 5), (2, 4, 2), (3, 1, 6), (2, 5, 3), (2, 6, 4)]]
+        self.assert_schedule(sc.parallel.CompactTardiness(jobs=compact_jobs, machines=2, horizon=8), 4)
+        one_machine = sc.parallel.CompactTardiness(jobs=compact_jobs[:2], machines=1, horizon=6)
+        result = tardiness_beam.solve(one_machine, limits=sc.Limits(seconds=0.2, seed=41))
+        self.assertIsNotNone(result.solution)
+        audit = sc.check(one_machine, result.solution)
+        self.assertTrue(audit.feasible, audit)
+        self.assertTrue(result.beam.optimal)
+        self.assertAlmostEqual(audit.objective, 3)
+        self.assertAlmostEqual(result.objective, 3)
+
+        weighted_jobs = [dict(processing_time=p, weight=w, due_date=d)
+                         for p, w, d in [(4, 3, 4), (2, 2, 3), (3, 1, 5), (5, 4, 7)]]
+        self.assert_schedule(sc.parallel.WeightedTardiness(jobs=weighted_jobs, machines=2, horizon=8), 2)
+        self.assert_schedule(sc.parallel.LateJobs(
+            machines=2, processing_times=[[work, work / 2] for work in [3, 5, 3, 2]],
+            weights=[5, 8, 2, 4], due_dates=[2, 3, 3, 2],
+        ), 5 + 2)
+
+    def test_batch_flow_shop_and_no_wait(self):
+        jobs = [dict(release=r, duration=d, size=s)
+                for r, d, s in [(0, 2, 2), (0, 3, 3), (2, 3, 2), (3, 2, 2), (1, 4, 4)]]
+        self.assert_schedule(sc.parallel.Batch(jobs=jobs, machines=2, capacity=5), 2 * 3 + 2 * 6 + 5)
+        self.assert_schedule(sc.shop.FlowShop(
+            processing_times=[[4, 3, 1], [2, 2, 5], [1, 6, 1], [2, 1, 3]],
+            no_idle=[False, True, False],
+        ), 15)
+        self.assert_schedule(sc.shop.NoWait(
+            processing_times=[[3, 6, 5], [4, 5, 2], [1, 4, 5], [3, 2, 5], [7, 5, 1]],
+            due_dates=[30, 28, 22, 26, 20],
+        ), 28)
+
+    def test_project_provision_and_packing(self):
+        self.assert_schedule(sc.project.PeakCost(
+            durations=[0, 2, 2, 0], demands=[[0, 0], [3, 2], [2, 1], [0, 0]],
+            lags=[(0, 1, 0), (0, 2, 0), (1, 3, 2), (2, 3, 2)], deadline=4, costs=[7, 3],
+        ), 3 * 7 + 2 * 3)
+        self.assert_schedule(sc.project.LagPacking(
+            weights=[4, 3, 2], capacity=6, horizon=6, bins_per_period=1,
+            arcs=[{"from": source, "to": destination, "lag": lag}
+                  for source, destination, lag in [(3, 0, 3), (0, 1, 2), (1, 0, -2), (1, 4, 1)]],
+        ), 2)
+
+    def test_assembly_lines_and_order_windows(self):
+        self.assert_schedule(sc.project.LineBalance(
+            processing_times=[4, 3, 4, 2], stations=2, cycle_time=10, precedence=[[0, 1], [1, 2]],
+            station_windows=[[0, 0], [0, 1], [1, 1], [0, 1]],
+        ), 10 - 6)
+        self.assert_schedule(sc.project.ULine(
+            processing_times=[3, 4, 5, 4], stations=2, precedence=[[0, 1], [1, 2]],
+            forward_setup_times=[[0, 0, 2, 3], [1, 0, 1, 3], [1, 4, 0, 0], [2, 4, 1, 0]],
+            backward_setup_times=[[0, 2, 9, 9], [3, 0, 9, 9], [9, 9, 0, 1], [9, 9, 1, 0]],
+        ), 5 + 4 + 1)
+        self.assert_schedule(sc.project.OrderWindows(
+            capacities=[3.0, 6.0, 4.0], overtime_cost=2.0,
+            orders=[dict(work=w, release=r, due=d, tardiness_cost=c, min_intensity=0.25, max_intensity=0.75)
+                    for w, r, d, c in [(8.0, 0, 1, 5.0), (4.0, 1, 2, 3.0)]],
+        ), 0)
+
+
+    def test_crew_and_personal_rosters(self):
+        self.assert_schedule(sc.roster.CrewRoster(
+            horizon_days=7, rules={"monthly_extra_rest_minutes": 0},
+            pairings=[
+                dict(departure=540, arrival=780, flight_minutes=150, uncovered_minutes=240, aircraft=0, demand=1),
+                dict(departure=3420, arrival=3600, flight_minutes=105, uncovered_minutes=180, aircraft=1, demand=1),
+            ],
+            crew=[dict(qualifications=[0, 1], prior_flight_minutes=600,
+                       fixed_activities=[dict(start=0, end=1440, kind="leave")]),
+                  dict(qualifications=[0], prior_flight_minutes=510)],
+        ), 0)
+        self.assert_schedule(sc.roster.PersonalRoster(
+            shift_count=2, skill_count=2,
+            nurses=[dict(skills=[0], preferences=[dict(day=0, shifts=[None], want=True, penalty=4)]),
+                    dict(skills=[1])],
+            demand=[[[1, 0], [0, 1]]], weekends=[],
+            rules=[dict(kind="forbidden_pattern", shifts=[1, 0], penalty=None)],
+            skill_mismatch_penalty=None, demand_penalty=20, coverage="penalized",
+        ), 4)
+
+    def test_commitment_and_price_tree(self):
+        self.assert_schedule(sc.energy.UnitCommitment(
+            generators=[dict(minimum_output=20, maximum_output=65, ramp_up=15, ramp_down=16,
+                             startup_limit=35, shutdown_limit=37, minimum_up=2, minimum_down=2,
+                             initial_duration=2, initial_output=32, no_load_cost=120,
+                             production_cost=[dict(width=30, marginal_cost=15), dict(width=15, marginal_cost=21)],
+                             startup_cost=[dict(maximum_downtime=3, cost=250),
+                                           dict(maximum_downtime=None, cost=450)])],
+            demand=[38, 46], reserve=[6, 8],
+        ), 2 * 120 + (18 + 26) * 15)
+        self.assert_schedule(sc.energy.CommonCommitment(
+            units=[dict(min_power=10, max_power=60, min_up=2, min_down=2,
+                        ramp_up=15, ramp_down=18, startup_ramp=35, shutdown_ramp=24,
+                        operating_cost=70, variable_cost=12, startup_costs=[40, 55, 70])],
+            scenarios=[dict(probability=0.7, demand=[24, 36, 27], reserve=[6, 10, 9]),
+                       dict(probability=0.3, demand=[35, 50, 33], reserve=[7, 7, 8])],
+        ), 3 * 70 + 12 * (0.7 * (24 + 36 + 27) + 0.3 * (35 + 50 + 33)))
+        self.assert_schedule(sc.energy.TreeProfit(
+            nodes=[dict(parent=parent, probability=probability, price=price)
+                   for parent, probability, price in [(None, 1.0, 18), (0, 0.6, 32), (0, 0.4, 4),
+                                                      (1, 0.6, 37), (2, 0.4, 12)]],
+            min_power=12, max_power=45, ramp_up=12, ramp_down=9, min_up=2, min_down=2,
+            startup_cost=35, shutdown_cost=15, operating_cost=40, variable_cost=11,
+            fuel_segments=[dict(slope=14, intercept=-90)],
+        ), 230 + 0.6 * (860 + 1085) - 0.4 * 15)
+
+    def test_scenario_assignment_and_surgery(self):
+        self.assert_schedule(sc.scenario.ScenarioAssignment(
+            capacities=[3, 4], demands=[[3, 2, 1], [2, 2, 3]], release_times=[0, 1, 2],
+            scenarios=[dict(probability=0.4, durations=[[2, 5, 3], [7, 2, 4]]),
+                       dict(probability=0.6, durations=[[8, 2, 5], [3, 5, 2]])],
+        ), 0.4 * 7 + 0.6 * 7)
+        self.assert_schedule(sc.scenario.Surgery(
+            days=1,
+            rooms=[dict(hospital=0, day=0, regular_time=120, max_overtime=30, opening_cost=100, overtime_cost=2),
+                   dict(hospital=0, day=0, regular_time=90, max_overtime=20, opening_cost=80, overtime_cost=2)],
+            availability=[[105], [80]], deployment_costs=[[35, 30]],
+            patients=[dict(mandatory=True, due_day=0, preparation=10, cleaning=10, reward=0,
+                           durations=[55, None], eligible_rooms=[0, 1]),
+                      dict(mandatory=False, due_day=0, preparation=5, cleaning=10, reward=110,
+                           durations=[35, 45], eligible_rooms=[0])],
+            alpha=0.7,
+        ), 100 + 35 + 2 * 5 - 110)
+        self.assert_schedule(sc.scenario.SurgeryRecourse(
+            days=2,
+            suites=[dict(day=0, rooms=1, capacity=125, opening_cost=25, room_cost=40),
+                    dict(day=1, rooms=1, capacity=150, opening_cost=30, room_cost=45)],
+            patients=[dict(mandatory=True, scheduling_costs=[-100, -95], postponement_cost=0, cancellation_cost=65),
+                      dict(mandatory=False, scheduling_costs=[-90, -80], postponement_cost=10, cancellation_cost=40)],
+            scenarios=[[80, 40], [100, 65], [75, 55]],
+        ), 25 + 40 - 100 - 90 + (2 / 3) * 40)
+
+    def test_berth_and_quay_calls(self):
+        self.assert_schedule(sc.terminal.CyclicBerth(
+            crane_capacity=[4] * 8, loading_distances=[[2., 9.], [7., 3.], [4., 5.], [6., 4.]],
+            unloading_distances=[5., 6.], transport_weight=0.02,
+            vessels=[dict(feasible_window=[5, 10], expected_window=[6, 9], time_weight=12,
+                          loading=9, unloading=3, yard_blocks=2, profiles=[[1, 2, 2], [3, 2]]),
+                     dict(feasible_window=[0, 5], expected_window=[0, 3], time_weight=10,
+                          loading=8, unloading=4, yard_blocks=1, profiles=[[2, 1]])],
+        ), 0.02 * (9 * (3 + 4) / 2 + 3 * 6 + 8 * 2 + 4 * 5))
+        self.assert_schedule(sc.terminal.QuayCalls(
+            ports=[dict(length=850, fixed=[dict(position=100, length=200, start=6, duration=8)]),
+                   dict(length=700, fixed=[])],
+            ships=[dict(length=180,
+                        calls=[dict(port=0, ideal_position=190, minimum_handling=9, earliest=7,
+                                    expected_finish=16, latest_finish=20),
+                               dict(port=1, ideal_position=300, minimum_handling=8, earliest=25,
+                                    expected_finish=33, latest_finish=39)],
+                        sailing=[[dict(duration=8, cost=270), dict(duration=10, cost=160)]])],
+            position_factor=0.002, waiting_weight=8, handling_weight=20, delay_weight=45, late_weight=120,
+        ), 20 * (10.98 + 8) + 45 * (1.98 + 2.98) + 160)
+
+    def test_air_traffic_and_depot_routes(self):
+        flight = dict(origin=0, destination=1, requested=0, duration=1, shortest=1,
+                      longest=2, delays=[1, 1], costs=[1., 1.2])
+        self.assert_schedule(sc.terminal.AirTraffic(
+            flights=[flight, flight.copy()], displacement=0, aircraft=[], passengers=[], rho=0.67,
+            envelopes=[[[[1, 0, 2]], [[1, 0, 1]]], [[[0, 1, 2]]]],
+            scenarios=[dict(probability=0.5, condition=[[c] * 4, [0] * 4]) for c in (0, 1)],
+        ), 0.5 * (1 - 0.67) * (1 + 1.2))
+        self.assert_schedule(sc.transit.DepotRoutes(
+            trips=[dict(start=10, end=20), dict(start=20, end=30), dict(start=22, end=29)],
+            depots=[dict(capacity=1, pull_out=[2, 4, 6], pull_in=[3, 4, None]),
+                    dict(capacity=1, pull_out=[5, 3, 2], pull_in=[2, 4, 2])],
+            connections=[{"from": 0, "to": 1, "cost": 1}, {"from": 0, "to": 2, "cost": 2}],
+        ), 2 + 1 + 4 + 2 + 2)
 
 
 if __name__ == "__main__":

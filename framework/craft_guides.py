@@ -1,13 +1,15 @@
 """API guidance for exact declared versions, without importing the packages."""
 
-from portfolio import package_declarations
+from portfolio import SHORT_LIMIT, package_declarations
+from scheduling_strategies import SECOND_PROCESS
+from scheduling_strategies import MIP_PACKAGES, SCHEDULING_GUIDE_PINS, STRATEGIES as SCHEDULING_STRATEGIES
 
 
 # Each backend lists the exact pins its guides were checked against, newest first.
 # Guidance for an older pin stays byte-identical, so recorded requests replay.
 ROUTING = ("vrp-craft", ("0.6.0", "0.5.0", "0.4.0"))
-SCHEDULING = ("scheduling-craft", ("0.1.0", "0.1.0a4"))
-LINEAR = ("lp-ip-craft", ("0.37.0",))
+SCHEDULING = ("scheduling-craft", ("0.1.1", "0.1.0", "0.1.0a4"))
+LINEAR = ("lp-ip-craft", ("0.38.0", "0.37.0"))
 
 COMMON = (
     "Keep floor dependency-free. Import inside improve, reserve time for mapping and validation, "
@@ -36,6 +38,9 @@ DUAL_SEARCH = (
 RELEASE_NOTES = {
     ("divisible-delivery-pickup", "0.5.0"): DUAL_SEARCH,
     ("divisible-delivery-pickup", "0.6.0"): DUAL_SEARCH,
+    ("scheduling-craft", "0.1.1"): (
+        " For a time-only search pass max_moves=None with finite positive seconds and a validation reserve. "
+        "Use an explicit integer work limit for reproducible fixed-work tests."),
     ("scheduling-craft", "0.1.0"): (
         " The default max_moves of one million can end a search long before the time limit. "
         "Scale max_moves with the budget, for example two million per second of remaining "
@@ -48,6 +53,49 @@ SELECTION = (
     "model.check. Row and edge indices are positions even when results use custom IDs."
 )
 GUIDES = {
+    "darp-routing": (("vrp-craft", ("0.6.0",)),
+        "Use vrp_craft.darp for a homogeneous fleet with colocated depots, Euclidean travel time and cost, "
+        "and a common ride limit and route duration. Map pickup i to 1..n, its delivery to i+n, "
+        "depots to 0 and 2n+1, and include signed integer loads, service durations and service-start windows. "
+        "Pass the checked floor as warm_start to darp.solve with workers=1 and time_limit=remaining; "
+        "paths are keyed by zero-based vehicle strings and include both depots even when idle. "
+        "Enable master=True only when highspy is declared and time remains for a route-pool solve. "
+        "Keep the floor on None. Validate with darp.validate_solution, map original IDs back and independently "
+        "recompute pairing, precedence, load, windows, duration, distance and ride time from pickup end to delivery start."),
+    "period-routing": (("highspy", ("1.15.1",)),
+        "Build and check a floor serving every customer in each period where replenishment is needed, "
+        "using dedicated routes where fleet and capacity permit and merging or moving visits where necessary. "
+        "Use HiGHS for upper-level visit days and quantities, with inventory balance, production and "
+        "storage capacities, and a route-cost estimate per visit and period. Route each period separately "
+        "using a checked constructor or, when declared and compatible, the tour oracle for a fixed "
+        "single-vehicle subset or vrp_craft.solve with max_routes set to the fleet limit. "
+        "Feed route insertion and removal costs back into the visit estimates, repeat within budget, "
+        "and keep the best complete checked plan. Optionally collect feasible routes and run bounded "
+        "set partitioning within a period for fixed visits and quantities. Model stochastic demand, "
+        "multi-plant production set-ups or maritime travel times explicitly before applying this deterministic pattern."),
+    "tour-oracle": (("vrp-craft", ("0.6.0", "0.5.0")),
+        "For a fixed subset and a single depot, build vrp_craft.Instance.from_matrix once using a symmetric "
+        "integer matrix with the depot in position zero and integer IDs, demands and capacity. "
+        "Use vrp_craft.solve(instance, exact_routes=1, iterations=20, threads=1) for short fixed-work calls; "
+        "when wall time governs, replace iterations with time_limit=remaining. Accept only result.feasible "
+        "with one route passing vrp_craft.check(instance, result.routes, exact_routes=1) and original-unit "
+        "verification. Cache checked results by frozenset of customers within an immutable depot, cost and "
+        "load profile. The route count is exact; the tour cost is heuristic."),
+    "routing-dimensions": (("ortools", ("9.15.6755",)),
+        "Use RoutingIndexManager and RoutingModel with integer travel costs, and add a Time dimension "
+        "using transit equal to travel plus service at its origin, slack for waiting, and original "
+        "service-start windows on CumulVar. Add a signed-load dimension with AddDimensionWithVehicleCapacity. "
+        "For each request use AddPickupAndDelivery, constrain VehicleVar equality and pickup Time CumulVar "
+        "less than or equal to delivery Time CumulVar; enforce strict visit order separately for zero-time "
+        "arcs. Apply SetPickupAndDeliveryPolicyOfAllVehicles with PICKUP_AND_DELIVERY_LIFO or "
+        "PICKUP_AND_DELIVERY_FIFO when required. Bound ride time by delivery start minus pickup end and "
+        "use SetSpanUpperBoundForVehicle for route duration. For an optional pair, link both ActiveVar values, "
+        "guard pair time inequalities by activity, and add singleton disjunctions with the penalty on "
+        "one endpoint and zero on the other. For optional single visits with prizes, use one "
+        "AddDisjunction penalty equal to the forfeited prize per visit when minimizing travel plus "
+        "forfeited rewards. Try PARALLEL_CHEAPEST_INSERTION then GUIDED_LOCAL_SEARCH with a time_limit; "
+        "pass a representable checked floor through ReadAssignmentFromRoutes and SolveFromAssignmentWithParameters. "
+        "Recheck pairing, route order, loads, windows, optional coverage, and ride or duration limits in original units."),
     "divisible-delivery-pickup": (ROUTING,
         "Map to matrix JSON for vrp_craft.vrpddp.solve(data, time_limit=remaining, workers=1, "
         "warm_start=mapped_floor). Leave master and pricing disabled. Use validate_solution "
@@ -106,6 +154,12 @@ GUIDES = {
         "Item weights must be independent of the chosen bin. Conflicts forbid sharing a bin. Pass a bin ID per item to solve_assignment(model, start=assignment, "
         "limits=AssignmentLimits(time_limit_seconds=remaining, max_work=work)). None requires "
         "an optional item in a complete assignment. Check result.assignment with model.check."),
+    "cardinality-qp": (("highspy", ("1.15.1",)),
+        "Confirm convex minimization and that fixing positions to zero respects their bounds. "
+        "Maintain a feasible support of at most k positions. On that support use highspy.Highs.passHessian "
+        "with one triangle of the positive semidefinite Hessian for 0.5*x^T Q x, preserving linear constraints. "
+        "Retain the best checked vector and try swapping one active position for one inactive position. "
+        "Recheck the original cardinality, bounds, linear rows and objective. A fixed-support proof is local."),
     "quadratic-selection": (LINEAR,
         "Use lp_ip_craft.SelectionModel(costs, sense=sense, quadratic=terms) with (i, j, q) adding q*x_i*x_j. "
         "Emit each unordered pair once with its total coefficient (sum both entries for "
@@ -140,9 +194,15 @@ GUIDES = {
         "the basis across compatible revisions. Allow cold solves when reuse fails. Map "
         "the current revision result and check result.result.candidate against the current model."),
 }
+GUIDES.update({
+    strategy.id: ((SCHEDULING[0], SCHEDULING_GUIDE_PINS), strategy.guide)
+    for strategy in SCHEDULING_STRATEGIES
+})
+OPTIONAL_SCHEDULING = frozenset(strategy.id for strategy in SCHEDULING_STRATEGIES if strategy.optional_mip)
+NEW_SCHEDULING_IDS = frozenset(strategy.id for strategy in SCHEDULING_STRATEGIES)
 
 
-def candidate_guides(strategies: dict, packages: list[str]) -> list[dict]:
+def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, features=()) -> list[dict]:
     """Select guides in portfolio order, using the request's own declarations."""
     declared = package_declarations(packages)
     guides = []
@@ -155,13 +215,45 @@ def candidate_guides(strategies: dict, packages: list[str]) -> list[dict]:
         version = None if pin is None else pin.lower().removeprefix("v")
         if strategy.get("backend") != backend or version not in versions:
             continue
+        if identifier in OPTIONAL_SCHEDULING and not declared.keys() >= set(MIP_PACKAGES):
+            continue
         guidance += RELEASE_NOTES.get((identifier, version), "")
         if identifier in ("partition-repair", "scenario-recourse", "budgeted-robust"):
             guidance += (" For a direct solve use lp_ip_craft.solve(model, backend='native', "
                          "backend_options=lp_ip_craft.NativeOptions(time_limit_seconds=remaining)). "
                          "The default backend is dummy. Require a checked result.candidate.")
-        if backend == SCHEDULING[0]:
-            guidance += SCHEDULE_SEARCH + RELEASE_NOTES.get((backend, version), "")
+        if identifier == "robust-appointments" and declared.keys() >= set(MIP_PACKAGES):
+            guidance += (" For coupled continuous witnesses, use "
+                         "scheduling_craft.robust_appointments_opt.solve(problem, seconds=remaining).")
+        if identifier == "flexible-job-shop" and seconds is not None:
+            if version == "0.1.1":
+                pass  # Time-only guidance below replaces the integer work estimate.
+            elif seconds <= SHORT_LIMIT:
+                guidance += " Set work=max(1, int(2_000_000 * remaining)) for the short time class."
+            else:
+                guidance += " Set work=max(20_000_000, int(2_000_000 * remaining)) for the longer time class."
+            if seconds >= 60 and "ortools" in declared and "preemption" not in features:
+                guidance += (" If preemption_allowed is False and a second worker is available, "
+                             "use scheduling_craft.flexible_cp.solve in its separate worker process "
+                             "with a reserved deadline and keep the better checked schedule.")
+        # Only newly introduced guides or the new pin may gain advice.
+        if (identifier in SECOND_PROCESS and seconds is not None and seconds >= 60
+                and (identifier in NEW_SCHEDULING_IDS or version == "0.1.1")):
+            package, tested, solver, scope = SECOND_PROCESS[identifier]
+            if declared.get(package) == tested:
+                guidance += (f" For {scope}, consider {solver} in a second process if a worker is free. "
+                             "Give each worker one thread and the same deadline with a validation reserve. "
+                             "Use only a formulation preserving all constraints and keep the better checked schedule.")
+        if backend == SCHEDULING[0] and identifier not in OPTIONAL_SCHEDULING:
+            search = SCHEDULE_SEARCH
+            if version == "0.1.1":
+                search = search.replace("max_moves=work", "max_moves=None")
+            guidance += search + RELEASE_NOTES.get((backend, version), "")
+        if (identifier == "binary-selection" and version == "0.38.0"
+                and declared.get("highspy") == "1.15.1"):
+            guidance += (" For one capacity row with conflicts and at most 500 items, give HiGHS up to "
+                         "30% of the available search time first. Check its incumbent and pass selected "
+                         "IDs as start to the kernel for the remaining budget. Keep the better checked answer.")
         if identifier in ("binary-selection", "binary-clique", "quadratic-selection"):
             guidance += SELECTION
         guides.append(dict(id=identifier, backend=backend, version=version, guidance=guidance + " " + COMMON))

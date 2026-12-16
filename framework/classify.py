@@ -4,6 +4,8 @@ import ast
 import re
 from collections import deque
 
+from scheduling_features import SCHEDULING_FEATURES
+from scheduling_strategies import STRATEGIES as SCHEDULING_STRATEGIES
 
 SET_COVERING = r"set covering|cover(?:s|ed|ing)? (?:each|every|all) (?:[a-z]+ ){1,3}at least once"
 
@@ -11,7 +13,7 @@ SET_COVERING = r"set covering|cover(?:s|ed|ing)? (?:each|every|all) (?:[a-z]+ ){
 # per source, regardless of the number of matching words, keys, or instances.
 FAMILIES = {
     "routing": (
-        ("named routing model", 3, r"vehicle routing|travel(?:l)?ing salesm[ae]n|orienteering|dial a ride|arc routing"),
+        ("named routing model", 3, r"vehicle routing|inventory routing|production routing|travel(?:l)?ing salesm[ae]n|orienteering|dial a ride|arc routing"),
         ("routes and transport", 3, r"routes?|tours?", r"depots?|vehicles?|fleets?|travel(?:ling)?"),
         ("depot and travel", 2, r"depots?", r"travel (?:times?|distances?)|distance matrix|route (?:length|duration)"),
         ("visit sequence", 2, r"visits?|visited|serve[sd]?", r"stops?|customers?|cities|depots?", r"travel|tours?|routes?"),
@@ -65,13 +67,15 @@ FAMILIES = {
         ("graph topology", 2, r"graphs?|vert(?:ex|ices)", r"edges?|adjacency|neighbors?", r"colors?|colours?|connected|components?|paths?|conflicts?|degrees?"),
     ),
     "inventory": (
-        ("named inventory model", 3, r"inventory (?:control|planning|balance)|lot siz(?:e|ing)|economic order quantity|inventory routing|order up to|base stock|reorder point"),
+        ("named inventory model", 3, r"inventory (?:control|planning|balance)|lot siz(?:e|ing)|economic order quantity|order up to|base stock|reorder point"),
         ("stock across periods", 3, r"inventor(?:y|ies)|stocks?", r"periods?|days?|weeks?|months?", r"replenish\w*|demand|production|orders?"),
         ("holding and shortages", 2, r"holding costs?|backlogs?|back orders?|backorders?|safety stocks?", r"inventor(?:y|ies)|stocks?|demand"),
         ("retail stock decisions", 2, r"retail(?:ers?| stores?)|stores?|products?", r"stocks?|inventor(?:y|ies)|replenish\w*",
          r"orders?|demand|prices?|sales|stockouts?"),
     ),
     "linear": (
+        ("continuous quadratic portfolio", 4, r"continuous (?:variables?|weights?|quadratic)|portfolio weights?",
+         r"convex quadratic|positive semidefinite|covariance matrix|minimum variance"),
         ("linear model", 3, r"linear program(?:s|ming)?|linear optimization|linear objective|continuous variables|repeated lp solves?|sequence of related lps"),
         ("matrix model", 2, r"constraint matrix|coefficient matrix|objective coefficients", r"constraints?|bounds?|cost vector|right hand side"),
     ),
@@ -311,7 +315,7 @@ FEATURE_RULES["time_windows"] += (patterns((r"earliest (?:time|start|arrival)", 
 FEATURE_RULES["stochastic"] += (patterns((r"scenarios?", r"probabilit(?:y|ies)|expected (?:cost|profit|objective)")),)
 FEATURE_RULES.update({
     name: tuple(patterns(terms) for terms in alternatives)
-    for name, alternatives in STRUCTURAL_FEATURES.items()
+    for name, alternatives in (STRUCTURAL_FEATURES | SCHEDULING_FEATURES).items()
 })
 FEATURE_RULES["duty_partition"] += (
     patterns((r"(?:supplied|given|enumerated|candidate|selected) (?:driver |crew |staff )?duties",
@@ -331,6 +335,31 @@ FEATURE_RULES["separate_pickup_delivery"] = (
     patterns((rf"(?:{PAIR}) (?:[a-z]+ ){{0,18}}{SEPARATE}",)),
 )
 SAME_VEHICLE = patterns((rf"(?:{PAIR}) (?:[a-z]+ ){{0,8}}(?:must|required to) (?:[a-z]+ ){{0,6}}(?:same|single) (?:vehicle|truck|route)",))[0]
+PAIRED_REQUESTS = patterns((r"paired (?:pickups?|deliveries|requests?)",))[0]
+VISIT_GROUPS = patterns((
+    r"(?:exactly |select |visit |choose )one (?:of |from )(?:the |a )?(?:set|group) of (?:locations?|customers?|stops?|sites?|nodes?)",
+    r"(?:exactly |select |visit |choose )one (?:location|customer|stop|site|node) (?:in|from|per) (?:each|every|a) (?:set|group|cluster)",
+    r"generalized (?:travel(?:l)?ing salesman|tsp|vehicle routing)",
+))
+PERIOD_ROUTING = patterns((
+    r"periods|(?:each|every|per|across|multiple) periods?|inventor(?:y|ies)|replenish\w*",
+))
+ROUTING_CONSTRAINTS = {
+    "production_setups": patterns((r"production set ?ups?|set ?up costs? (?:for|of) production",)),
+    "multi_plant": patterns((r"(?:multiple|several|different) (?:production )?plants?|multi plant",)),
+    "maritime_travel_times": patterns((r"maritime|sailing (?:times?|speeds?)|vessel travel times?",)),
+    "route_queue_policy": patterns((r"lifo|fifo|last in first out|first in first out",)),
+    "individual_ride_limits": patterns((
+        r"(?:individual|per request|request specific|passenger specific|different) (?:maximum )?ride (?:time|duration|limits?)",
+        r"ride (?:time |duration )?limits? (?:per|for each|vary by) (?:request|passenger)",
+    )),
+    "asymmetric_costs": patterns((r"asymmetric (?:costs?|distances?|distance matrix|travel (?:times?|costs?))",)),
+    "euclidean_travel": patterns((r"euclidean (?:distances?|costs?|travel|geometry)",)),
+}
+SCHEDULING_DISCRIMINATORS = {
+    name: FEATURE_RULES[name]
+    for strategy in SCHEDULING_STRATEGIES for name in strategy.requires
+}
 
 
 def present(pattern, content):
@@ -339,6 +368,11 @@ def present(pattern, content):
         if not NEGATION.search(prefix) and not POST_NEGATION.match(content[match.end():]):
             return True
     return False
+
+
+def detected_features(rules, content):
+    return {name for name, alternatives in rules.items()
+            if any(all(present(term, content) for term in terms) for terms in alternatives)}
 
 
 def classify(task: dict, instances: list[dict], checker: str) -> dict:
@@ -369,12 +403,36 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     # The checker's incidental names (such as expected_value or vehicle_type)
     # do not establish constraints on their own.
     feature_text = " | ".join(sample for source, sample in content.items() if source != "checker")
-    features = sorted(name for name, rules in FEATURE_RULES.items()
-                      if any(all(present(term, feature_text) for term in terms) for terms in rules))
+    features = sorted(detected_features(FEATURE_RULES, feature_text))
+    matching = [strategy for strategy in SCHEDULING_STRATEGIES if set(strategy.requires).issubset(features)]
+    if not matching:
+        features = sorted(set(features) - SCHEDULING_FEATURES.keys())
+    else:
+        for source, sample in content.items():
+            if source == "checker":
+                continue
+            signals = detected_features(SCHEDULING_DISCRIMINATORS, sample)
+            matched_families = set()
+            for strategy in matching:
+                family = strategy.family
+                if family not in matched_families and signals.intersection(strategy.requires):
+                    weight = 5 * SOURCE_WEIGHTS[source]
+                    evidence.append({"family": family, "source": source,
+                                     "signal": f"{strategy.method} structure", "weight": weight})
+                    scores[family] = scores.get(family, 0) + weight
+                    matched_families.add(family)
     if (all(present(term, content["statement"]) for term in SHARED_FACILITY_RECOURSE)
             and all(present(term, content["output_schema"]) for term in SCENARIO_SHIPMENTS)):
         features = sorted(set(features) | {"two_stage", "continuous_recourse"})
-    if present(SAME_VEHICLE, feature_text):
+    # A cardinality restriction alone does not make a binary quadratic program
+    # a continuous convex subproblem. Require evidence for all three parts.
+    if (present(patterns((r"continuous (?:variables?|weights?|quadratic|allocations?)|portfolio weights?",))[0], feature_text)
+            and present(patterns((r"convex quadratic|positive semidefinite|covariance matrix|minimum variance",))[0], feature_text)
+            and present(patterns((r"cardinality (?:bound|limit|constraint)|at most (?:[0-9]+|k) (?:nonzero |non zero )?(?:assets?|positions?|weights?|variables?|investments?)",))[0], feature_text)
+            and not present(patterns((r"nonconvex|indefinite|concave|quadratic constraints?|binary (?:variables?|weights?|selection)|integer variables?",))[0], feature_text)):
+        features = sorted(set(features) | {"cardinality_qp", "quadratic"})
+    if (present(SAME_VEHICLE, feature_text)
+            or ("pickup_delivery" in features and present(PAIRED_REQUESTS, feature_text))):
         features = sorted((set(features) - {"separate_pickup_delivery"}) | {"paired_pickup_delivery"})
     # Commodity flows and shortest paths can be inputs to a location model.
     # Prefer an explicit site-selection witness when no decisions on arcs
@@ -396,6 +454,11 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
         contenders.remove("facility_location")
         contenders.insert(0, "facility_location")
     family = contenders[0] if contenders else "unknown"
+    if family == "routing":
+        features.extend(name for name, rules in {
+            "visit_groups": VISIT_GROUPS, "period_routing": PERIOD_ROUTING, **ROUTING_CONSTRAINTS,
+        }.items() if any(present(term, feature_text) for term in rules))
+        features.sort()
     confidence = "low"
     if contenders:
         score = scores[family]

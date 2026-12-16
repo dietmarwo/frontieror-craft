@@ -97,12 +97,12 @@ Use a fresh work directory containing the imported tasks. The package declaratio
 ```sh
 python -B framework/auto.py --root "$work" plan \
   --package lp-ip-craft==0.37.0 \
-  --package vrp-craft==0.5.0 \
+  --package vrp-craft==0.6.0 \
   --package scheduling-craft==0.1.0
 python -B framework/auto.py --root "$work" run
 ```
 
-The guides accept `vrp-craft` 0.6.0, 0.5.0 and 0.4.0 and `scheduling-craft` 0.1.0 and 0.1.0a4. Any other version gets no specialized strategy and no guide. With the newer pins, the delivery-and-pickup guide also describes the paired search `strategy='dual'`, and every scheduling guide says how to keep the default work cap from ending a search early. With `vrp-craft` 0.6.0 the guides are the same as with 0.5.0: that release adds only opt-in strategies and modules, and every 0.5.0 call behaves identically. Guidance for the older pins is unchanged.
+The guides accept `vrp-craft` 0.6.0, 0.5.0 and 0.4.0, `scheduling-craft` 0.1.1, 0.1.0 and 0.1.0a4, and `lp-ip-craft` 0.38.0 and 0.37.0. Two of these are not on PyPI: `scheduling-craft` 0.1.1 is a withheld time-only candidate and `lp-ip-craft` 0.38.0 is unreleased. Their guides describe the reviewed source and apply only after a release with exactly that behaviour. Any other version gets no specialized strategy and no guide. Guides also cover image packages at exact pins: `routing-dimensions` for `ortools` 9.15.6755, and `period-routing` and `cardinality-qp` for `highspy` 1.15.1. The 38 scheduling models without an earlier guide have one from `scheduling-craft` 0.1.0 on; the four that need `numpy`, `scipy` and `highspy` get theirs only when all three are declared. With the newer pins, the delivery-and-pickup guide also describes the paired search `strategy='dual'`, and every scheduling guide says how to keep the default work cap from ending a search early. With `vrp-craft` 0.6.0 the guides of the earlier strategies are the same as with 0.5.0, and 0.6.0 also enables the dial-a-ride guide (`darp-routing`). Guidance of every earlier guide is unchanged for the older pins.
 
 The planner uses only the declared packages. It never inspects the local installation. Check the primary strategy and alternatives in `automation/SLUG/plan.json`. In the model workflow, the candidate's `chat.json` carries `api_guides` in the user message for matching strategies and exact versions, including alternatives. The guides explain how to translate inputs, check native results and bound search time. A repair receives the same API guidance. The floor uses the standard library and receives no API guide.
 
@@ -150,3 +150,21 @@ Run `python -B tests/auto_batch.py` to generate a 15-task mixed-budget batch and
 ## Compare additional strategies
 
 Use [offline candidate selection](CANDIDATES.md) to challenge a checked archive. The campaign keeps the original exchange intact and accepts assembled solver files from replay or separately recorded model responses.
+
+### Reserved evaluation tasks
+
+The ordinary sampler excludes the reserved set by hashed ID before selection.
+For an explicit development sample, repeat `--task ID` or pass `--manifest FILE`
+with a private JSON list. Reserve `--holdout --manifest FILE` for the frozen
+evaluation. Its file must match the recorded byte digest. A partial test uses
+`--holdout --task ID`. The flag alone never selects the reserved set.
+Tasks with extra validation contracts require an adapter before import.
+
+For an approved frozen evaluation, sample into a fresh private workspace, then
+use the normal offline plan, record, candidate and verified replay stages.
+Run `framework/rehearse.py WORK CATALOG REPORT --slate holdout` on the
+verified replay to test 30 reserved IDs, or `--slate chat15` for the disjoint
+15-task exercise. Both use 10 s and 60 s. The ordinary 24-task rehearsal
+keeps its three budgets. The report gives acceptance and mean reference
+scores by class and limit. Missing runs count as zero. For the chat exercise,
+record human effort and retries separately from solver time.
