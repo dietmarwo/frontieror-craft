@@ -79,7 +79,7 @@ JSON
 python -B framework/race_requests.py --root "$root" draft nagy2015 \
   "$root/floor.py" "$root/ideas.json" "$root/briefs" \
   --package numpy --package scipy --package highspy \
-  --package lp-ip-craft==0.37.0 --package vrp-craft==0.5.0 \
+  --package lp-ip-craft==0.37.0 --package vrp-craft==0.6.0 \
   --package scheduling-craft==0.1.0
 ```
 

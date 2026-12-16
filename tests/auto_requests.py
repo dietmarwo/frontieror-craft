@@ -194,8 +194,11 @@ def test_api_guides():
         ("quadratic-selection", "0.37.0"),
     ]
     assert [guide["guidance"] for guide in latest] == [guide["guidance"] for guide in current]
-    assert "api_guides" not in context(packages=["vrp-craft==0.5.1", "scheduling-craft==0.1.1"])
-    assert "api_guides" not in context(packages=["vrp-craft==0.6.1", "scheduling-craft==0.1.1"])
+    assert "api_guides" not in context(packages=["vrp-craft==0.5.1", "scheduling-craft==0.1.2"])
+    assert "api_guides" not in context(packages=["vrp-craft==0.6.1", "scheduling-craft==0.1.2"])
+    time_only = context(packages=["scheduling-craft==0.1.1"])["api_guides"][0]
+    assert "max_moves=None" in time_only["guidance"] and "max_moves=work" not in time_only["guidance"]
+    assert "max_moves=None" not in current[1]["guidance"]
     assert "api_guides" not in context(portfolio=PORTFOLIO)
 
 

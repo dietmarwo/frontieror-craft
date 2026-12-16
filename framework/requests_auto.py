@@ -146,7 +146,11 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         "previous_failures": _diagnostics(feedback, names),
     }
     if stage == "candidate":
-        guides = craft_guides.candidate_guides(strategies, packages)
+        guides = craft_guides.candidate_guides(
+            strategies, packages,
+            seconds=min(context["official_limits_s"], default=task["seconds"]),
+            features=classification.get("features", ()),
+        )
         if guides:
             context["api_guides"] = guides
             context["instruction"] += (

@@ -52,6 +52,14 @@ class RehearsalTests(unittest.TestCase):
             self.assertEqual(result["spend_unknown_tasks"], [slug])
             self.assertEqual(set(result["runs_by_limit"]), {"10", "60", "300"})
 
+            self.assertEqual(result["by_class"]["toy"]["60"]["score"], 1)
+            self.assertEqual(result["by_class"]["toy"]["300"]["accepted"], 1)
+            lock, cases, _, _ = rehearse.selection(work, document, task_count=1, instance_count=1,
+                                                    class_count=None, per_category=None, limits=(10, 60))
+            self.assertEqual([r[2] for r in cases], [10, 60])
+            with self.assertRaisesRegex(ValueError, "Incorrect slate size"):
+                rehearse.selection(work, document, slate="holdout", **options)
+
             document["tasks"][slug]["practice"] = True
             workflow.save(catalog, document)
             result = rehearse.rehearse(work, catalog, report, 2, **options)

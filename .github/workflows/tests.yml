@@ -33,6 +33,7 @@ jobs:
       - name: Automatic planning, generation and independent selection
         run: |
           python -B tests/auto_classify.py
+          python -B tests/auto_scheduling_guides.py
           python -B tests/auto_portfolio.py
           python -B tests/auto_requests.py
           python -B tests/auto_craft.py
@@ -69,8 +70,33 @@ jobs:
           python-version: '3.12'
       - name: Check declared solver versions and native calls
         run: |
-          python -m pip install --only-binary=:all: -r tests/requirements-craft.txt
+          python -m pip install --only-binary=:all: -r tests/requirements-craft.txt "scheduling-craft[cp,mip]==0.1.0"
           python -m pip check
           python -B tests/auto_wheels.py
           python -B tests/auto_craft.py
           python -B tests/auto_native_replay.py
+
+  open-source-wheels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Check the declared OR-Tools Routing wheel
+        run: |
+          python -m pip install --only-binary=:all: ortools==9.15.6755
+          python -m pip check
+          python -B tests/auto_open_source_wheels.py
+
+  selection-rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --only-binary=:all: highspy==1.15.1
+      - run: python -B tests/selection_rules.py

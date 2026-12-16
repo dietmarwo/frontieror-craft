@@ -56,6 +56,67 @@ def context(statement, *, schema="", seconds=60, packages=PINS, stage="candidate
 
 
 class Integration(unittest.TestCase):
+    def test_native_darp_has_the_ortools_alternative(self):
+        statement = ("Dial-a-ride vehicle routing with time windows and identical vehicles. "
+                     "Paired pickups and deliveries use Euclidean travel, with hard ride time limits.")
+        schema = "Depot, vehicles and routes serving customers."
+        options = ["vrp-craft==0.6.0", "ortools==9.15.6755"]
+        bound = context(statement, schema=schema, packages=options)
+        self.assertEqual([guide["id"] for guide in bound["api_guides"]], ["darp-routing", "routing-dimensions"])
+        self.assertIn("darp.validate_solution", bound["api_guides"][0]["guidance"])
+        for feature in ("LIFO.", "Prizes for optional visits.", "Split demands.", "Multiple depots."):
+            datum = context(f"{statement} {feature}", schema=schema, packages=options)
+            self.assertNotIn("darp-routing", [guide["id"] for guide in datum.get("api_guides", [])])
+        for unsupported in (statement.replace("identical vehicles", "a heterogeneous fleet"),
+                            statement.replace("Euclidean travel", "asymmetric costs"),
+                            f"{statement} Each passenger has an individual ride limit."):
+            datum = context(unsupported, schema=schema, packages=options)
+            self.assertEqual([guide["id"] for guide in datum["api_guides"]], ["routing-dimensions"])
+        legacy = context(statement, schema=schema, packages=["vrp-craft==0.5.0", options[1]])
+        self.assertEqual([guide["id"] for guide in legacy["api_guides"]], ["routing-dimensions"])
+
+    def test_period_routing_and_group_visit_markers(self):
+        schema = "Depot, vehicles, distance matrix and routes serving customers."
+        statement = ("Vehicle routing with one depot and a fixed fleet. "
+                     "Choose each customer's replenishment periods and production quantity.")
+        data = context(statement, schema=schema, packages=["highspy==1.15.1", "vrp-craft==0.5.0"])
+        self.assertEqual([guide["id"] for guide in data["api_guides"]], ["period-routing", "tour-oracle"])
+        self.assertIn("insertion and removal costs", data["api_guides"][0]["guidance"])
+        named_inventory_routes = context("Inventory routing with replenishment periods. "
+                                         "Plan stock balances at each customer.",
+                                         schema="Vehicle routes and delivery quantities by period.",
+                                         packages=["highspy==1.15.1", "vrp-craft==0.5.0"])
+        self.assertEqual(named_inventory_routes["api_guides"][0]["id"], "period-routing")
+        group_data = context("Vehicle routing. Visit exactly one location from each group.",
+                             schema=schema, packages=["vrp-craft==0.5.0", "ortools==9.15.6755"])
+        self.assertEqual(group_data["portfolio"]["primary"]["backend"], "python")
+        self.assertEqual([guide["id"] for guide in group_data["api_guides"]], ["tour-oracle"])
+        inventory_only = classify.classify(
+            {"statement": "Inventory planning over periods with demand and replenishment decisions."}, [], "")
+        self.assertNotIn("period_routing", inventory_only["features"])
+        plain = classify.classify(
+            {"statement": "Vehicle routing. Visit each location exactly once.", "input_schema": schema}, [], "")
+        self.assertNotIn("visit_groups", plain["features"])
+
+    def test_ortools_routing_guide_at_exact_pin(self):
+        for statement, methods in (
+            ("Vehicle routing. Pickups and deliveries must use the same vehicle. "
+             "Time windows constrain service starts.", ("AddPickupAndDelivery", "VehicleVar",
+                "PICKUP_AND_DELIVERY_LIFO", "PICKUP_AND_DELIVERY_FIFO", "ActiveVar", "original units")),
+            ("Vehicle routing with service time windows and prizes for optional visits.",
+             ("AddDisjunction", "forfeited prize", "GUIDED_LOCAL_SEARCH", "time_limit")),
+        ):
+            with self.subTest(statement=statement):
+                data = context(statement, packages=["ortools==9.15.6755"])
+                [guide] = data["api_guides"]
+                self.assertEqual(guide["id"], "routing-dimensions")
+                self.assertEqual(guide["version"], "9.15.6755")
+                for method in methods:
+                    self.assertIn(method, guide["guidance"])
+                for packages in (["ortools"], ["ortools==9.15.6754"]):
+                    legacy = context(statement, packages=packages)
+                    self.assertNotIn("api_guides", legacy)
+
     def test_applicable_guides(self):
         versions = dict(pin.split("==") for pin in PINS)
         for strategy, statement, api in CASES:

@@ -97,7 +97,7 @@ Use a fresh work directory containing the imported tasks. The package declaratio
 ```sh
 python -B framework/auto.py --root "$work" plan \
   --package lp-ip-craft==0.37.0 \
-  --package vrp-craft==0.5.0 \
+  --package vrp-craft==0.6.0 \
   --package scheduling-craft==0.1.0
 python -B framework/auto.py --root "$work" run
 ```
@@ -150,3 +150,21 @@ Run `python -B tests/auto_batch.py` to generate a 15-task mixed-budget batch and
 ## Compare additional strategies
 
 Use [offline candidate selection](CANDIDATES.md) to challenge a checked archive. The campaign keeps the original exchange intact and accepts assembled solver files from replay or separately recorded model responses.
+
+### Reserved evaluation tasks
+
+The ordinary sampler excludes the reserved set by hashed ID before selection.
+For an explicit development sample, repeat `--task ID` or pass `--manifest FILE`
+with a private JSON list. Reserve `--holdout --manifest FILE` for the frozen
+evaluation. Its file must match the recorded byte digest. A partial test uses
+`--holdout --task ID`. The flag alone never selects the reserved set.
+Tasks with extra validation contracts require an adapter before import.
+
+For an approved frozen evaluation, sample into a fresh private workspace, then
+use the normal offline plan, record, candidate and verified replay stages.
+Run `framework/rehearse.py WORK CATALOG REPORT --slate holdout` on the
+verified replay to test 30 reserved IDs, or `--slate chat15` for the disjoint
+15-task exercise. Both use 10 s and 60 s. The ordinary 24-task rehearsal
+keeps its three budgets. The report gives acceptance and mean reference
+scores by class and limit. Missing runs count as zero. For the chat exercise,
+record human effort and retries separately from solver time.

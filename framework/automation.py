@@ -16,7 +16,7 @@ from round import require, save
 def framework():
     directory = Path(__file__).parent
     modules = ("auto", "automation", "providers", "classify", "portfolio", "requests_auto",
-               "craft_guides",
+               "craft_guides", "scheduling_strategies", "scheduling_features",
                "emit", "choose")
     return workflow.framework_hashes() | {
         name + ".py": flow.sha(directory / (name + ".py")) for name in modules

@@ -20,6 +20,32 @@ def backends(plan):
 
 
 class PortfolioTests(unittest.TestCase):
+    def test_period_routing_primary_with_tour_oracle_alternative(self):
+        packages = ['vrp-craft==0.5.0', 'highspy==1.15.1', 'ortools==9.15.6755']
+        problem = profile('routing', 'period_routing', 'fixed_fleet')
+        self.assertEqual([row['id'] for row in ranked(select(problem, packages, 60))],
+                         ['period-routing', 'construct-and-improve', 'tour-oracle'])
+        self.assertEqual(select(problem, packages, 10)['primary']['backend'], 'python')
+        for feature in ('stochastic', 'multi_plant', 'maritime_travel_times', 'required_edges', 'visit_groups'):
+            mixed = profile('routing', *problem['features'], feature)
+            self.assertNotIn('period-routing', [row['id'] for row in ranked(select(mixed, packages, 60))])
+        self.assertEqual(backends(select(problem, ['highspy'], 60)), ['python'])
+
+    def test_tour_oracle_is_only_an_alternative_for_supported_outer_decisions(self):
+        for feature in ('visit_groups', 'period_routing'):
+            for pin in ('0.5.0', '0.6.0'):
+                with self.subTest(feature=feature, pin=pin):
+                    packages = [f'vrp-craft=={pin}']
+                    problem = profile('routing', 'symmetric_costs', feature)
+                    options = ranked(select(problem, packages, 60))
+                    self.assertEqual([row['id'] for row in options], ['construct-and-improve', 'tour-oracle'])
+                    for incompatible in ('required_edges', 'asymmetric_costs', 'time_windows', 'paired_pickup_delivery'):
+                        mixed = profile('routing', *problem['features'], incompatible)
+                        self.assertEqual(backends(select(mixed, packages, 60)), ['python'])
+        for pins in (['vrp-craft'], ['vrp-craft==0.4.0']):
+            self.assertEqual(backends(select(profile('routing', 'visit_groups'), pins, 60)), ['python'])
+        self.assertEqual(backends(select(profile('routing'), ['vrp-craft==0.5.0'], 60)), ['python'])
+
     def test_backend_availability_is_explicit_and_ranking_is_stable(self):
         problem = profile('exact_cover', 'integer', 'duty_partition')
         self.assertEqual(backends(select(problem, [], 60)), ['python'])
@@ -100,7 +126,8 @@ class PortfolioTests(unittest.TestCase):
             self.assertEqual(backends(plan), ['python'])
             self.assertTrue(any('vrp-craft==0.6.0' in risk for risk in plan['risks']))
         shop = profile('scheduling', 'integer', 'job_shop', 'weighted_tardiness')
-        self.assertEqual(backends(select(shop, ['scheduling-craft==0.1.1'], 60)), ['python'])
+        self.assertEqual(backends(select(shop, ['scheduling-craft==0.1.1'], 60)), ['scheduling-craft', 'python'])
+        self.assertEqual(backends(select(shop, ['scheduling-craft==0.1.2'], 60)), ['python'])
 
     def check_pinned_strategies(self, pins):
         cases = (
