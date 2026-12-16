@@ -58,6 +58,31 @@ def context(statement, *, schema="", seconds=60, packages=PINS, stage="candidate
 
 
 class Integration(unittest.TestCase):
+    def test_point_windows_and_unsupported_variants(self):
+        pins = ["vrp-craft==0.6.0", "pyvrp==0.14.1"]
+        statement = "Capacitated vehicle routing with time windows and service times. "
+        schema = "Vehicles at the depot serve customers with ready_time and due_time."
+
+        def guides(extra):
+            reply = context(statement + extra, schema=schema, packages=pins)
+            return [g["id"] for g in reply.get("api_guides", [])]
+
+        self.assertEqual(guides(""), ["pyvrp-routing", "rich-routing"])
+        self.assertEqual(guides("Optional visits with prizes."), ["pyvrp-routing"])
+        for variant in ("Demand is uncertain.", "Demand uncertainty.", "Uncertain demands.",
+                        "Travel times are uncertain.", "Pick up and deliver pairs.",
+                        "Robust capacity under budgeted demand uncertainty. Travel times are uncertain.",
+                        "Paired customers require service on the same vehicle.",
+                        "Demands may be split.", "Orders have separate release times."):
+            with self.subTest(variant=variant):
+                self.assertEqual(guides(variant), [])
+        for variant in ("Serve required edges.", "Robust capacity under budgeted demand uncertainty.",
+                        "Robust capacity for all demand scenarios."):
+            with self.subTest(variant=variant):
+                self.assertEqual(guides(variant), ["rich-routing"])
+        self.assertNotIn("pyvrp-routing", guides("Customers require periodic visits."))
+        self.assertNotIn("pyvrp-routing", guides("Visit exactly one of a set of locations."))
+
     def test_native_darp_has_the_ortools_alternative(self):
         statement = ("Dial-a-ride vehicle routing with time windows and identical vehicles. "
                      "Paired pickups and deliveries use Euclidean travel, with hard ride time limits.")

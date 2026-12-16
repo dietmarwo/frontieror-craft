@@ -92,6 +92,51 @@ python -B framework/race_requests.py --root "$root" record \
 
 The command checks the request, dependencies, current task and framework. It preserves the exact reply, assembles a supervised solver and records hashes under `response/`. It does not call a model API or change the approved solution. A campaign locks the solver bytes. Keep the model receipts separately as provenance. A campaign cannot establish who wrote a standalone source file.
 
+## Try a second scheduling process offline
+
+Use this optional experiment for scheduling-craft 0.1.0 when both solver
+workers are available, every official limit is at least 60 seconds and the
+model matches the comparison scope. The previous candidate request must have
+a scheduling guide and the exact tested external pin. Run the command from
+the repository root with a fresh output path.
+
+```sh
+python -B examples/scheduling_hypotheses.py "$request" --workers 2 > "$root/ideas.json"
+```
+
+Supply the resulting file to the draft command above, keeping the same task,
+floor and package declarations. The helper reads the existing request and
+leaves it unchanged. A missing match exits with an error. This also covers
+the older shift-roster guide, whose 0.1.0 wording stays fixed for replay.
+Check the returned source for two single-threaded workers, a shared deadline,
+cleanup, independent validation and a checked fallback. Confirm both paths
+actually ran. A 10-second stress replay can still exercise code generated
+for a 60-second request. The worker test belongs in the candidate itself
+when a short replay must use only one process.
+
+Run `python -B examples/scheduling_advice.py` to inspect the original candidate
+messages for the twelve scheduling control gaps. The audit uses synthetic
+statements and does not execute generated solvers.
+
+## Compare point routing with time windows
+
+The [comparison report](evidence/vrptw-report.txt) covers a single-depot
+integer metric with travel equal to duration. The generator in
+`tests/race_vrptw_families.py` crosses four sizes, three layouts and two
+window widths. Use 24 blind cases, a shared fresh seed for the two nominal
+budgets and byte-identical assembled solver files. Keep raw trials and
+replies private. After auditing both campaign directories, run
+
+```sh
+python -B examples/vrptw_evidence.py "$run10" "$run60" "$results"
+```
+
+The script expects the Rich baseline and a challenger named `pyvrp` with the
+same diagnostic convention as the report. It checks paired inputs and
+costs, computes metric lower bounds and resamples whole layouts across
+budgets. Repeats stay separate. A guide-order decision leaves the separate
+campaign promotion gates in effect.
+
 ## How selection works
 
 1. Run every entrant on every target public instance. Honor per-instance limits. Exclude candidates with a missing, late, invalid or checker-rejected result. Public objective changes are reported separately and carry no synthetic weight.

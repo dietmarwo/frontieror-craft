@@ -1,0 +1,114 @@
+VRPTW guide decision, 16 December 2026
+
+First compatible library guide for point visits with time windows — pyvrp-routing
+Use a dependency-free floor at short limits. Keep the checked incumbent.
+Required edge services and robust capacities remain outside PyVRP scope.
+No changes to solver packages, portal entries or deployment defaults.
+
+Design and interpretation
+
+Two independent Sol replies were drafted and recorded through race_requests.
+Both used the identical sweep constructor and its checked routes as the start.
+Rich used until_limit=True and max_work=1,000,000,000. PyVRP used MaxRuntime
+and published intermediate improvements. Both used seed 719 and one search
+worker. The generated responses were unchanged between budgets. A comparison
+of these adapters includes differences in publication and model setup.
+Python 3.12.16, vrp-craft 0.6.0, PyVRP 0.14.1 and NumPy 2.5.3 were used.
+CPU pairs 0–7 ran four trials concurrently on a shared AMD EPYC environment.
+Other local tests ran concurrently. Wall-time comparisons can vary with load.
+
+The campaign used two candidates.py runs with one new seed and identical layouts.
+Per budget there was one synthetic pilot, six screens at 10 s, six selection
+pairs, 24 blind pairs and eight predetermined repeats. The 60 s run came first.
+The supervisor allowed 6.75 and 51.75 s to its soft deadlines. Both responses
+reserved an additional 0.20 s before returning. The published checker audited
+coverage, time windows, service, load, vehicle count, return and distance.
+
+Each layout has one depot, at most ceil(n/6) identical vehicles of capacity 100,
+integer metric travel and mandatory visits. The generator draws windows around
+a feasible angular sweep. This makes the start reconstructible and can favor
+sweep-compatible solutions. The crossed design has one layout per cell.
+The results measure generated instances only. No competition tasks were used.
+
+Percentage gain = 100 × (Rich distance − PyVRP distance) / Rich distance.
+Positive values favor PyVRP. W/T/L is from the PyVRP perspective. The pooled
+row averages the two gains for each independent layout before 4,096 paired
+percentile bootstrap draws. Each repeat measures variability on a reused
+layout. It carries no independent weight. The sign-flip test is diagnostic.
+
+Budget and stage | W/T/L | Mean gain | Paired 95% interval
+Pooled blind | 15/9/0 | +2.624% | [+1.430%, +4.001%]
+10s run, blind | 15/9/0 | +3.050% | [+1.667%, +4.661%]
+10s run, repeat | 6/2/0 | +3.675% | [+1.676%, +5.595%]
+10s run, screen | 4/2/0 | +2.832% | [+0.376%, +5.927%]
+10s run, select | 4/2/0 | +1.726% | [+0.197%, +4.326%]
+60s run, blind | 15/9/0 | +2.199% | [+1.168%, +3.345%]
+60s run, repeat | 6/2/0 | +3.104% | [+1.337%, +4.902%]
+60s run, screen | 3/3/0 | +2.566% | [+0.106%, +5.745%]
+60s run, select | 3/3/0 | +0.959% | [+0.019%, +2.693%]
+
+Budget and subset | W/T/L | Mean gain | Paired 95% interval
+10s n=25 | 0/6/0 | +0.000% | [+0.000%, +0.000%]
+10s n=50 | 3/3/0 | +0.485% | [+0.107%, +0.920%]
+10s n=100 | 6/0/0 | +3.400% | [+1.843%, +5.039%]
+10s n=200 | 6/0/0 | +8.314% | [+5.648%, +11.578%]
+10s layout=clustered | 5/3/0 | +3.240% | [+0.609%, +7.052%]
+10s layout=mixed | 5/3/0 | +3.490% | [+1.001%, +6.358%]
+10s layout=random | 5/3/0 | +2.419% | [+0.705%, +4.328%]
+10s windows=tight | 6/6/0 | +1.870% | [+0.636%, +3.301%]
+10s windows=wide | 9/3/0 | +4.229% | [+1.731%, +7.161%]
+60s n=25 | 0/6/0 | +0.000% | [+0.000%, +0.000%]
+60s n=50 | 3/3/0 | +0.167% | [+0.011%, +0.364%]
+60s n=100 | 6/0/0 | +2.259% | [+1.143%, +3.425%]
+60s n=200 | 6/0/0 | +6.369% | [+4.713%, +8.009%]
+60s layout=clustered | 5/3/0 | +2.355% | [+0.411%, +4.793%]
+60s layout=mixed | 5/3/0 | +2.470% | [+0.597%, +4.634%]
+60s layout=random | 5/3/0 | +1.770% | [+0.373%, +3.438%]
+60s windows=tight | 6/6/0 | +1.491% | [+0.425%, +2.760%]
+60s windows=wide | 9/3/0 | +2.906% | [+1.150%, +4.902%]
+
+Independent reference checks
+
+At n=25 the validation program considered all feasible visit subsets. At the
+same subset and final stop, a prefix could remove another only when it was
+no later and no costlier. A restricted LP supplied dual estimates. Integer
+dual correction priced all columns and excluded only columns unable to reach
+the checked upper cutoff. HiGHS closed the residual set partitioning model,
+and the independent checker validated the recovered routes. These are solver
+optima at numerical tolerances. The cutoff alone never certifies a result.
+Larger cases use the maximum of the MST, radial load and assignment bounds.
+The assignment relaxation permits disconnected cycles. A gap to this lower
+bound can substantially exceed the actual optimality gap.
+
+Budget, size | reference | Rich mean gap | PyVRP mean gap
+10s, 25 | optimum | 0.000% | 0.000%
+10s, 50 | lower bound | 44.574% | 43.817%
+10s, 100 | lower bound | 45.679% | 40.421%
+10s, 200 | lower bound | 47.542% | 35.346%
+60s, 25 | optimum | 0.000% | 0.000%
+60s, 50 | lower bound | 43.762% | 43.517%
+60s, 100 | lower bound | 43.078% | 39.674%
+60s, 200 | lower bound | 43.586% | 34.502%
+
+Checks and operational gates
+
+Per-arm raw diagnostics before the floor can mask a miss are recorded below.
+Each trial prints VRPTW followed by valid and its cost, missing, invalid or
+error. A missing diagnostic is unconfirmed. The full case list and bounds
+are in vrptw-trials.jsonl. Exceptions are listed in vrptw-summary.json.
+rich {'valid': 90}
+pyvrp {'valid': 90}
+
+Run | Arm | Minimum margin over blind and repeat | Maximum process RSS
+10s | rich | 3.373 s | 20.6 MiB
+10s | pyvrp | 3.356 s | 70.6 MiB
+60s | rich | 8.275 s | 20.6 MiB
+60s | pyvrp | 8.156 s | 70.6 MiB
+
+10s strict campaign winner — pyvrp (baseline means Rich)
+
+60s strict campaign winner — pyvrp (baseline means Rich)
+
+The guide follows step 1.5, which uses the pooled blind mean and any missing
+Rich plan. Each separate campaign also applies the stricter quality, repeat,
+stratum and resource gates. Neither campaign changes a competition entry.
