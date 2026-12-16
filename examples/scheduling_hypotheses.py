@@ -13,7 +13,7 @@ from scheduling_strategies import SECOND_PROCESS
 SCHEDULING_PIN = "0.1.0"
 
 
-def hypotheses(request, *, workers):
+def hypotheses(request, *, workers, runtime_guard=False):
     """Offer conditional alternatives for compatible scheduling guides."""
     if request["stage"] != "candidate" or workers < 2:
         return {}
@@ -45,6 +45,19 @@ def hypotheses(request, *, workers):
             "the same deadline with time reserved for cleanup and validation. Independently "
             "validate decoded answers, publish only checked improvements, and retain the feasible floor."
         )
+    if runtime_guard:
+        for name in ideas:
+            ideas[name] += (
+                " In improve(instance, start, deadline, publish), start and deadline are "
+                "monotonic timestamps. Never read a solution from start. Call floor(instance) "
+                "again if you need its witness. The supervisor executes your source inside "
+                "another file. Do not relaunch __file__ or use temporary files. Use an "
+                "anonymous pipe for worker results and ensure child cleanup."
+                " At runtime, recheck the remaining soft budget before launching the external "
+                "worker. Skip it when fewer than 30 seconds remain, including short stress "
+                "replays. Use a single native search then. Emit concise stderr diagnostics "
+                "for each worker start, skip and checked result, including ties."
+            )
     return ideas
 
 
@@ -52,10 +65,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("request", type=Path)
     parser.add_argument("--workers", type=int, required=True, help="Available worker slots")
+    parser.add_argument("--runtime-guard", action="store_true",
+                        help="Request a live budget check and worker diagnostics")
     args = parser.parse_args()
     try:
         request = json.loads(args.request.read_text(encoding="utf-8"))
-        ideas = hypotheses(request, workers=args.workers)
+        ideas = hypotheses(request, workers=args.workers, runtime_guard=args.runtime_guard)
     except (OSError, KeyError, ValueError, TypeError, IndexError) as error:
         parser.error(str(error))
     if not ideas:

@@ -118,6 +118,62 @@ Run `python -B examples/scheduling_advice.py` to inspect the original candidate
 messages for the twelve scheduling control gaps. The audit uses synthetic
 statements and does not execute generated solvers.
 
+The optional `--runtime-guard` flag adds worker instructions to the hypothesis.
+It leaves existing guides and unflagged requests unchanged. The example
+requires 30 seconds of **remaining soft budget** for an external launch.
+This local cutoff separates 10-second stress runs from nominal 60-second
+runs. The worker still needs to check the live deadline after setup.
+
+```sh
+python -B examples/scheduling_hypotheses.py "$request" --workers 2 --runtime-guard > "$root/ideas.json"
+```
+
+Watch for two silent failures in replies. In `improve`, both `start` and
+`deadline` are monotonic timestamps. Recover a witness with `floor(instance)`
+if needed. Also, `__file__` refers to the assembled supervisor. Use an
+anonymous pipe for a child process. A valid fallback alone cannot establish
+that a solver started or that a worker returned a checked result.
+
+### Replay the twelve scheduling controls
+
+The optional Linux example uses the public scheduling-craft generators,
+formulations and independent objective calculations at revision
+`af50faa9d00e5418592e04edec8970641c2af7bd`. Use a clean Python 3.12 environment
+and a checkout of that revision in `$SCHEDULING`. The source checkout supplies
+the benchmark modules. The installed wheel supplies the scheduling API.
+
+```sh
+python -m pip install scheduling-craft==0.1.0 ortools==9.15.6755 highspy==1.15.1 numpy==2.5.3 scipy==1.18.1
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+export PYTHONPATH="$SCHEDULING"
+out=$(mktemp -d)
+for model in baggage crew-recovery crew-roster cyclic-berth gantry lot-sizing \
+             personal-roster quay-calls robust-appointments shift-roster surgery vehicle-crew
+do
+    python -B examples/scheduling_replay/replay.py "$model" "$out/$model" --first 26121901 --count 24 || exit 1
+done
+python -B examples/scheduling_replay/audit.py "$out"
+```
+
+For a smoke run, specify one model, use `--count 1`, and pass the same
+`--model` to the audit. Keep the output outside the repository. The replay
+creates two recorded sources per model from one deterministic template.
+The only difference is the external launch switch. Each generated input
+supplies the same checked constructor witness to both arms. This measures
+worker delivery and the value of the second search on small generated
+contracts. It cannot estimate how often an unaided model follows the guide
+or how the floor performs on cold starts.
+
+Both arms run through the ordinary floor, short and full checks. The audit
+compares receipts, recorded sources, worker diagnostics, publication and
+checker results. It fails on a missing worker, unclean exit or lost
+improvement. Logs come from the local example and are diagnostic evidence.
+The audit does not rerun solvers or authenticate untrusted records.
+
+The quay control searches a half-unit position and eighth-unit time grid.
+An optimal grid result does not certify the continuous problem. Use an
+external model only within its stated scope and keep the checked floor.
+
 ## Compare point routing with time windows
 
 The [comparison report](evidence/vrptw-report.txt) covers a single-depot
