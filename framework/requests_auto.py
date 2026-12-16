@@ -2,12 +2,14 @@
 
 import ast
 from copy import deepcopy
+import inspect
 import json
 import re
 import sys
 
 from portfolio import package_declarations
 
+import capabilities
 import craft_guides
 import flow
 
@@ -146,6 +148,7 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         "previous_failures": _diagnostics(feedback, names),
     }
     if stage == "candidate":
+        context["instruction"] += capabilities.POLICY
         guides = craft_guides.candidate_guides(
             strategies, packages,
             seconds=min(context["official_limits_s"], default=task["seconds"]),
@@ -153,6 +156,12 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         )
         if guides:
             context["api_guides"] = guides
+            if any(g["backend"] == "lp-ip-craft" for g in guides):
+                context["native_mip_probe"] = inspect.getsource(capabilities.missing_native_mip)
+                context["instruction"] += (
+                    " For a direct native MIP call, include the self-contained native_mip_probe "
+                    "function and proceed only if it returns None. Pass evaluate=True if evaluating starts."
+                )
             context["instruction"] += (
                 " Use an API guide only if its model covers the full task, objective and units."
                 " Omit incompatible calls. Keep all third-party imports inside improve."
@@ -196,6 +205,7 @@ def validate_source(source: str) -> None:
         compile(tree, "<reply source>", "exec")
     except (SyntaxError, UnicodeError, ValueError) as error:
         raise ValueError("Invalid Python source") from error
+    capabilities.check_solver(tree)
     for name, expected in (
         ("floor", ["instance"]),
         ("improve", ["instance", "start", "deadline", "publish"]),

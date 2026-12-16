@@ -1,5 +1,6 @@
 """Freeze, replay, preflight and review FrontierOR Main-track rounds."""
 import argparse
+import ast
 import hashlib
 import io
 import json
@@ -17,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from assemble import assemble
+import capabilities
 import flow
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,7 +130,7 @@ def freeze(root, model):
 
 def framework_hashes():
     folder = Path(__file__).resolve().parent
-    return {name: flow.sha(folder / name) for name in ("flow.py", "assemble.py", "supervisor.py", "round.py")}
+    return {name: flow.sha(folder / name) for name in ("flow.py", "assemble.py", "capabilities.py", "supervisor.py", "round.py")}
 
 
 def verify_record(root, manifest):
@@ -324,6 +326,7 @@ def model_call(request_path, output, model, cap, estimate, sender=openrouter, co
             if fenced:
                 text = fenced.group(1)
             compile(text, str(output), "exec")
+            capabilities.check_solver(ast.parse(text, filename=str(output)))
         output.write_text(text, encoding="utf-8")
         record.update(output_sha256=flow.sha(output), status="ok")
     except Exception as exc:
@@ -349,6 +352,8 @@ def training_request(root, slug, stage, previous=()):
                      "improvement algorithm as improve(instance,start,deadline,publish), publishing each improvement. "
                      "Finish by the monotonic deadline. Call prove(reason) only with a global certificate.",
     }
+    if stage != "analyst":
+        contract[stage] += capabilities.POLICY
     if task.get("checker_assets") and stage != "analyst":
         contract[stage] += " The published checker relies on assets, so define validate(instance, answer) returning a dict with feasible and computed_objective_value."
     prompt = {"instructions": contract[stage] + " Derive all solutions from the input. Use no network or embedded answers. "
@@ -490,6 +495,7 @@ def record_chat(root, request_path, reply, model, select=False):
         if match:
             text = match.group(1)
         compile(text, str(reply), "exec")
+        capabilities.check_solver(ast.parse(text, filename=str(reply)))
     source = output / ("analysis.txt" if stage == "analyst" else "solve.py")
     if already_recorded:
         record = flow.read(output / "call.json")

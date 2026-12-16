@@ -2,7 +2,13 @@
 from dataclasses import replace
 from importlib.metadata import version
 from math import inf
+import os
+from pathlib import Path
+import sys
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
+from capabilities import missing_native_mip
 
 import lp_ip_craft as lp
 from lp_ip_craft import decomposition as dec
@@ -49,11 +55,26 @@ class WheelSmoke(unittest.TestCase):
                 self.assertEqual(vrp.check(instance, result.routes, exact_routes=1).cost, 8)
 
     def test_versions(self):
-        for name, expected in {
-            "vrp-craft": "0.6.0", "scheduling-craft": "0.1.0", "lp-ip-craft": "0.37.0",
-        }.items():
+        path = Path(os.getenv("CRAFT_REQUIREMENTS", Path(__file__).with_name("requirements-craft.txt")))
+        pins = dict(line.strip().split("==") for line in path.read_text().splitlines()
+                    if line.strip() and not line.lstrip().startswith("#"))
+        self.assertEqual(set(pins), {"vrp-craft", "scheduling-craft", "lp-ip-craft"})
+        for name, expected in pins.items():
             with self.subTest(name=name):
                 self.assertEqual(version(name), expected)
+
+    def test_checked_native_mip(self):
+        self.assertIsNone(missing_native_mip(lp, evaluate=True))
+        model = lp.Model(objective=[1., 3.], sense="minimize", lower=[0., 0.], upper=[1., 1.],
+                         kinds=["binary", "binary"], row_lower=[1.], row_upper=[1.],
+                         indptr=[0, 2], indices=[0, 1], values=[1., 1.])
+        hint = [0., 1.]
+        self.assertTrue(lp.evaluate(model, hint).feasible_candidate)
+        result = lp.solve(model, backend="native", start=hint, options=lp.Options(threads=1),
+                          backend_options=lp.NativeOptions(time_limit_seconds=3., mip_relative_gap=0.))
+        self.assertEqual(result.status, "optimal")
+        self.assertEqual(list(result.candidate), [1., 0.])
+        self.assertAlmostEqual(result.best_bound, 1.)
 
     def test_divisible_delivery_pickup(self):
         data = {
