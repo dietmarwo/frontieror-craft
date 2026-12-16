@@ -98,5 +98,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - run: python -m pip install --only-binary=:all: highspy==1.15.1
-      - run: python -B tests/selection_rules.py
+      - name: Check the declared HiGHS selection rules
+        run: |
+          python -m pip install --only-binary=:all: highspy==1.15.1
+          python -B tests/selection_rules.py
