@@ -158,6 +158,9 @@ def test_api_guides():
     def context(**changes):
         return json.loads(request(**(settings | changes))["messages"][1]["content"])
 
+    assert "def missing_native_mip" in context()["native_mip_probe"]
+    assert "native_mip_probe" not in context(stage="floor", floor=None)
+    assert "native_mip_probe" not in context(packages=["vrp-craft==0.4.0"])
     guides = context()["api_guides"]
     assert [(guide["id"], guide["backend"], guide["version"]) for guide in guides] == [
         ("divisible-delivery-pickup", "vrp-craft", "0.4.0"),

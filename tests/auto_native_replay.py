@@ -1,5 +1,6 @@
 """Use two synthetic chat replies to exercise a pinned solver under the supervisor."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -55,7 +56,7 @@ class NativeReplay(unittest.TestCase):
                  checker="checker.py", seconds=10, references={"x.json": 9}))
             save(inputs / "x.json", {"profits": [4, 7, 5], "conflict_edges": [[0, 1], [1, 2]]})
             (inputs / "checker.py").write_text(CHECKER)
-            pins = (HERE / "requirements-craft.txt").read_text().splitlines()
+            pins = Path(os.getenv("CRAFT_REQUIREMENTS", HERE / "requirements-craft.txt")).read_text().splitlines()
             settings = auto.settings_for(root, pins, attempts=1)
             for candidate, source in enumerate((FLOOR + "\ndef improve(instance, start, deadline, publish): pass\n",
                                                 CANDIDATE)):

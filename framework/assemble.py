@@ -3,11 +3,14 @@ import argparse
 import ast
 from pathlib import Path
 
+from capabilities import check_solver
+
 
 def assemble(source, checker, target, sense="minimize", memory_bytes=None):
     algorithm = source.read_text(encoding="utf-8")
     checker_code = checker.read_text(encoding="utf-8") if checker else ""
     tree = ast.parse(algorithm, filename=str(source))
+    check_solver(tree)
     functions = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
     function_api = "floor" in functions and "improve" in functions
     if not checker and "validate" not in functions:

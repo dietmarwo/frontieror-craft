@@ -9,6 +9,7 @@ environment variables and stops leftover processes. It does not restrict
 network, memory, CPU or file access.
 """
 import argparse
+import ast
 import hashlib
 import json
 import math
@@ -23,6 +24,8 @@ import time
 import zipfile
 import zlib
 from pathlib import Path, PurePosixPath
+
+import capabilities
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -130,9 +133,11 @@ def record(root, slot, token, model='unspecified'):
     solver = folder / 'solve.py'
     check(solver.is_file(), 'missing solve.py')
     try:
-        compile(solver.read_bytes(), str(solver), 'exec')
+        source = solver.read_bytes()
+        compile(source, str(solver), 'exec')
     except (SyntaxError, ValueError) as error:
         raise ValueError(f'solve.py does not compile: {error}') from None
+    capabilities.check_solver(ast.parse(source, filename=str(solver)))
     save(folder / 'response.json', dict(request_id=token, sha256=sha(solver), model=model, source='solve.py'))
 
 

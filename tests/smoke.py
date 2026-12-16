@@ -86,6 +86,8 @@ def run(root):
         assert rid == REQUEST_IDS[slot], 'request format changed'
         s = root / 'exchange' / slot / 'solve.py'
         reject(lambda: f.record(root, slot, rid), 'missing solver')
+        s.write_text("if lib.__version__ == '0.37.0': pass")
+        assert 'version gate' in reject(lambda: f.record(root, slot, rid), 'package gate')
         s.write_text('def broken(:')
         reject(lambda: f.record(root, slot, rid), 'solver that does not compile')
         s.write_text(SOLVER)
