@@ -42,6 +42,14 @@ class WheelSmoke(unittest.TestCase):
         self.assertEqual(darp.solve(data, workers=1, time_limit=0, warm_start=warm), warm)
         self.assertIsNone(darp.solve(data, time_limit=0))
 
+    @unittest.skipUnless(version("scheduling-craft") == "0.2.0", "native_searches() starts at scheduling-craft 0.2.0")
+    def test_native_search_note_matches_the_wheel(self):
+        from craft_guides import NATIVE_SEARCH_IDS
+
+        renamed = {"appointment": "robust-appointments", "personal": "personal-roster", "shift": "shift-roster"}
+        compiled = {name.removesuffix("-search") for name in sc.native_searches()}
+        self.assertEqual({renamed.get(name, name) for name in compiled}, set(NATIVE_SEARCH_IDS))
+
     def test_subset_tour_uses_original_ids(self):
         # Exhaustive comparison over 3! visits gives a tour of cost 8.
         costs = [[0, 2, 4, 3], [2, 0, 1, 4], [4, 1, 0, 2], [3, 4, 2, 0]]

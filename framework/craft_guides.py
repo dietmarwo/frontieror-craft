@@ -51,13 +51,13 @@ TIME_ONLY_SEARCH = (
     " For a time-only search pass max_moves=None with finite positive seconds and a validation reserve. "
     "Use an explicit integer work limit for reproducible fixed-work tests.")
 # From scheduling-craft 0.2.0 the wheels contain a native search for these twelve models. In 0.1.1
-# the searches were Cargo features only, so the same call returned the constructed schedule.
+# the searches were Cargo features only. Whether a search runs depends on the input and limits.
 NATIVE_SEARCH_IDS = frozenset((
     "baggage", "crew-recovery", "crew-roster", "cyclic-berth", "gantry", "lot-sizing", "personal-roster",
     "quay-calls", "robust-appointments", "shift-roster", "surgery", "vehicle-crew"))
 NATIVE_SEARCH = (
-    " In this release the same call also runs a native search for this model. It returns before the "
-    "time limit but can use most of it without improving the schedule, so pass only the time left "
+    " In this release the same call can also run a native search for this model, depending on the "
+    "input and limits. It returns before the time limit but can use most of it, so pass only the time left "
     "after the validation reserve. stop_reason 'completed' means that the search ended on its own, "
     "not that the schedule is optimal.")
 RELEASE_NOTES = {
