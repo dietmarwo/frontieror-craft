@@ -24,7 +24,7 @@ def box(objective, upper, *, sense="minimize"):
 
 
 class WheelSmoke(unittest.TestCase):
-    @unittest.skipUnless(version("vrp-craft") in ("0.6.0", "0.6.1"), "dial-a-ride API starts at vrp-craft 0.6.0")
+    @unittest.skipUnless(version("vrp-craft") in ("0.6.0", "0.6.1", "0.6.2"), "dial-a-ride API starts at vrp-craft 0.6.0")
     def test_darp_checked_warm_start(self):
         from vrp_craft import darp
 
@@ -41,6 +41,14 @@ class WheelSmoke(unittest.TestCase):
         self.assertEqual(darp.validate_solution(data, answer), 8)
         self.assertEqual(darp.solve(data, workers=1, time_limit=0, warm_start=warm), warm)
         self.assertIsNone(darp.solve(data, time_limit=0))
+
+    @unittest.skipUnless(version("scheduling-craft") == "0.2.0", "native_searches() starts at scheduling-craft 0.2.0")
+    def test_native_search_note_matches_the_wheel(self):
+        from craft_guides import NATIVE_SEARCH_IDS
+
+        renamed = {"appointment": "robust-appointments", "personal": "personal-roster", "shift": "shift-roster"}
+        compiled = {name.removesuffix("-search") for name in sc.native_searches()}
+        self.assertEqual({renamed.get(name, name) for name in compiled}, set(NATIVE_SEARCH_IDS))
 
     def test_subset_tour_uses_original_ids(self):
         # Exhaustive comparison over 3! visits gives a tour of cost 8.

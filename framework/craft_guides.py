@@ -8,8 +8,10 @@ from scheduling_strategies import MIP_PACKAGES, SCHEDULING_GUIDE_PINS, STRATEGIE
 
 # Each backend lists the exact pins its guides were checked against, newest first.
 # Guidance for an older pin stays byte-identical, so recorded requests replay.
-ROUTING = ("vrp-craft", ("0.6.1", "0.6.0", "0.5.0", "0.4.0"))
-SCHEDULING = ("scheduling-craft", ("0.1.1", "0.1.0", "0.1.0a4"))
+ROUTING = ("vrp-craft", ("0.6.2", "0.6.1", "0.6.0", "0.5.0", "0.4.0"))
+SCHEDULING = ("scheduling-craft", ("0.2.0", "0.1.1", "0.1.0", "0.1.0a4"))
+# Releases whose search runs on the time limit alone, with max_moves=None.
+TIME_ONLY = ("0.2.0", "0.1.1")
 LINEAR = ("lp-ip-craft", ("0.39.0", "0.38.0", "0.37.0"))
 BINARY_SELECTION_HIGHS_PINS = {
     "0.38.0": ("1.15.1",),
@@ -40,17 +42,31 @@ DUAL_SEARCH = (
         "count for 'dual' raises ValueError. Keep the cheaper checked answer of floor and solver.")
 # Release 0.6.0 adds only opt-in experiments that did not beat strategy='dual', and every
 # 0.5.0 call behaves identically, so its guide carries the 0.5.0 text unchanged. Release 0.6.1
-# changes speed and proof handling only, with the same calls and result keys as 0.6.0.
+# changes speed and proof handling only, with the same calls and result keys as 0.6.0. Release
+# 0.6.2 makes the iterated local search faster with identical answers at fixed work.
 COMPLETED_STOP = (
     " A kernel search that ends on its own before any limit reports stop_reason 'completed', "
     "which is not a proof. Only stop_reason 'proved' certifies optimality.")
+TIME_ONLY_SEARCH = (
+    " For a time-only search pass max_moves=None with finite positive seconds and a validation reserve. "
+    "Use an explicit integer work limit for reproducible fixed-work tests.")
+# From scheduling-craft 0.2.0 the wheels contain a native search for these twelve models. In 0.1.1
+# the searches were Cargo features only. Whether a search runs depends on the input and limits.
+NATIVE_SEARCH_IDS = frozenset((
+    "baggage", "crew-recovery", "crew-roster", "cyclic-berth", "gantry", "lot-sizing", "personal-roster",
+    "quay-calls", "robust-appointments", "shift-roster", "surgery", "vehicle-crew"))
+NATIVE_SEARCH = (
+    " In this release the same call can also run a native search for this model, depending on the "
+    "input and limits. It returns before the time limit but can use most of it, so pass only the time left "
+    "after the validation reserve. stop_reason 'completed' means that the search ended on its own, "
+    "not that the schedule is optimal.")
 RELEASE_NOTES = {
     ("divisible-delivery-pickup", "0.5.0"): DUAL_SEARCH,
     ("divisible-delivery-pickup", "0.6.0"): DUAL_SEARCH,
     ("divisible-delivery-pickup", "0.6.1"): DUAL_SEARCH,
-    ("scheduling-craft", "0.1.1"): (
-        " For a time-only search pass max_moves=None with finite positive seconds and a validation reserve. "
-        "Use an explicit integer work limit for reproducible fixed-work tests."),
+    ("divisible-delivery-pickup", "0.6.2"): DUAL_SEARCH,
+    ("scheduling-craft", "0.2.0"): TIME_ONLY_SEARCH,
+    ("scheduling-craft", "0.1.1"): TIME_ONLY_SEARCH,
     ("scheduling-craft", "0.1.0"): (
         " The default max_moves of one million can end a search long before the time limit. "
         "Scale max_moves with the budget, for example two million per second of remaining "
@@ -81,7 +97,7 @@ SELECTION = (
     "model.check. Row and edge indices are positions even when results use custom IDs."
 )
 GUIDES = {
-    "darp-routing": (("vrp-craft", ("0.6.1", "0.6.0")),
+    "darp-routing": (("vrp-craft", ("0.6.2", "0.6.1", "0.6.0")),
         "Use vrp_craft.darp for a homogeneous fleet with colocated depots, Euclidean travel time and cost, "
         "and a common ride limit and route duration. Map pickup i to 1..n, its delivery to i+n, "
         "depots to 0 and 2n+1, and include signed integer loads, service durations and service-start windows. "
@@ -101,7 +117,7 @@ GUIDES = {
         "and keep the best complete checked plan. Optionally collect feasible routes and run bounded "
         "set partitioning within a period for fixed visits and quantities. Model stochastic demand, "
         "multi-plant production set-ups or maritime travel times explicitly before applying this deterministic pattern."),
-    "tour-oracle": (("vrp-craft", ("0.6.1", "0.6.0", "0.5.0")),
+    "tour-oracle": (("vrp-craft", ("0.6.2", "0.6.1", "0.6.0", "0.5.0")),
         "For a fixed subset and a single depot, build vrp_craft.Instance.from_matrix once using a symmetric "
         "integer matrix with the depot in position zero and integer IDs, demands and capacity. "
         "Use vrp_craft.solve(instance, exact_routes=1, iterations=20, threads=1) for short fixed-work calls; "
@@ -286,7 +302,7 @@ def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, fea
             guidance += (" For coupled continuous witnesses, use "
                          "scheduling_craft.robust_appointments_opt.solve(problem, seconds=remaining).")
         if identifier == "flexible-job-shop" and seconds is not None:
-            if version == "0.1.1":
+            if version in TIME_ONLY:
                 pass  # Time-only guidance below replaces the integer work estimate.
             elif seconds <= SHORT_LIMIT:
                 guidance += " Set work=max(1, int(2_000_000 * remaining)) for the short time class."
@@ -298,7 +314,7 @@ def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, fea
                              "with a reserved deadline and keep the better checked schedule.")
         # Only newly introduced guides or the new pin may gain advice.
         if (identifier in SECOND_PROCESS and seconds is not None and seconds >= 60
-                and (identifier in NEW_SCHEDULING_IDS or version == "0.1.1")):
+                and (identifier in NEW_SCHEDULING_IDS or version in TIME_ONLY)):
             package, _, solver, scope = SECOND_PROCESS[identifier]
             if declared.get(package) in second_process_pins(identifier, version):
                 guidance += (f" For {scope}, consider {solver} in a second process if a worker is free. "
@@ -306,9 +322,11 @@ def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, fea
                              "Use only a formulation preserving all constraints and keep the better checked schedule.")
         if backend == SCHEDULING[0] and identifier not in OPTIONAL_SCHEDULING:
             search = SCHEDULE_SEARCH
-            if version == "0.1.1":
+            if version in TIME_ONLY:
                 search = search.replace("max_moves=work", "max_moves=None")
             guidance += search + RELEASE_NOTES.get((backend, version), "")
+            if version == "0.2.0" and identifier in NATIVE_SEARCH_IDS:
+                guidance += NATIVE_SEARCH
         if (identifier == "binary-selection"
                 and declared.get("highspy") in BINARY_SELECTION_HIGHS_PINS.get(version, ())):
             guidance += (" For one capacity row with conflicts and at most 500 items, give HiGHS up to "

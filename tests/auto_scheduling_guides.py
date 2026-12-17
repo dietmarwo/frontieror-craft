@@ -348,22 +348,50 @@ class SchedulingGuideTests(unittest.TestCase):
                 # A version without a guide for this model gives no advice at all.
                 guides = candidate_guides(selected, pins, seconds=seconds)
                 return guides[0]["guidance"] if guides else ""
+            for current in ("0.1.1", "0.2.0"):
+                with self.subTest(key=key, version=current):
+                    self.assertIn(solver + " in a second process", advice(version=current))
+                    self.assertIn(scope, advice(version=current))
+                    self.assertIn(scope, advice(version=current, seconds=300))
+                    for seconds in (10, 59):
+                        self.assertNotIn(scope, advice(version=current, seconds=seconds))
+                    for declaration in (None, "absent"):
+                        self.assertNotIn(scope, advice(version=current, external=declaration))
+                    self.assertNotIn(scope, advice(version=current, external="0.0.1"))
             with self.subTest(key=key):
-                self.assertIn(solver + " in a second process", advice(version="0.1.1"))
-                self.assertIn(scope, advice(version="0.1.1"))
-                self.assertIn(scope, advice(version="0.1.1", seconds=300))
-                for seconds in (10, 59):
-                    self.assertNotIn(scope, advice(version="0.1.1", seconds=seconds))
+                # Releases that are not accepted give no advice at all.
+                for unknown in ("0.1.2", "0.2.1"):
+                    self.assertEqual(advice(version=unknown), "")
                 if pkg == "highspy":
                     for older in ("0.1.0", "0.1.0a4"):
                         self.assertNotIn(scope, advice(version=older, external="1.16.1"))
-                for declaration in (None, "absent"):
-                    self.assertNotIn(scope, advice(version="0.1.1", external=declaration))
-                self.assertNotIn(scope, advice(version="0.1.1", external="0.0.1"))
                 if key in {model.id for model in STRATEGIES}:
                     self.assertIn(scope, advice())
                 else:
                     self.assertNotIn(scope, advice())
+
+    def test_native_search_note_starts_at_0_2_0(self):
+        from craft_guides import GUIDES, NATIVE_SEARCH, NATIVE_SEARCH_IDS, SCHEDULING
+
+        def text(model, version, seconds=60):
+            selected = dict(primary=dict(id=model, backend="scheduling-craft"), alternatives=[])
+            guides = candidate_guides(selected, ["scheduling-craft==" + version, *MIP_PACKAGES], seconds=seconds)
+            return guides[0]["guidance"] if guides else None
+
+        models = [model for model, ((backend, _), _) in GUIDES.items() if backend == SCHEDULING[0]]
+        self.assertEqual(len(NATIVE_SEARCH_IDS), 12)
+        self.assertLessEqual(NATIVE_SEARCH_IDS, set(models))
+        for model in models:
+            for seconds in (None, 10, 60, 300):
+                with self.subTest(model=model, seconds=seconds):
+                    new, old = text(model, "0.2.0", seconds), text(model, "0.1.1", seconds)
+                    self.assertIsNotNone(new)
+                    # The 0.2.0 guide is the 0.1.1 guide, plus one note for the twelve models.
+                    self.assertEqual(new.replace(NATIVE_SEARCH, ""), old)
+                    self.assertEqual(NATIVE_SEARCH in new, model in NATIVE_SEARCH_IDS)
+                    self.assertNotIn(NATIVE_SEARCH, old)
+                    for older in ("0.1.0", "0.1.0a4"):
+                        self.assertNotIn(NATIVE_SEARCH, text(model, older, seconds) or "")
 
     def test_highs_requests_use_qualified_guides(self):
         from scheduling_strategies import SECOND_PROCESS
@@ -374,9 +402,9 @@ class SchedulingGuideTests(unittest.TestCase):
             objective = "maximize" if model == "tree-profit" else "minimize"
             task = dict(statement=STATEMENTS[model][0], objective=objective, seconds=60,
                         instances=["instance.json"])
-            for pin in ("1.15.1", "1.16.1"):
-                with self.subTest(model=model, highspy=pin):
-                    packages = ["scheduling-craft==0.1.1", f"highspy=={pin}", "numpy", "scipy"]
+            for pin, release in ((pin, release) for pin in ("1.15.1", "1.16.1") for release in ("0.1.1", "0.2.0")):
+                with self.subTest(model=model, highspy=pin, release=release):
+                    packages = [f"scheduling-craft=={release}", f"highspy=={pin}", "numpy", "scipy"]
                     profile = classify(task, [], "")
                     ranked = select(profile, packages, task["seconds"])
                     request = build(task, "", [{}], profile, ranked, packages, {}, {}, "candidate", 1,
