@@ -20,6 +20,7 @@ from pathlib import Path
 from assemble import assemble
 import capabilities
 import flow
+import local_checker
 from supervisor import elapsed_targets
 import requests_auto
 
@@ -132,7 +133,7 @@ def freeze(root, model):
 
 def framework_hashes():
     folder = Path(__file__).resolve().parent
-    return {name: flow.sha(folder / name) for name in ("flow.py", "assemble.py", "capabilities.py", "supervisor.py", "round.py")}
+    return {name: flow.sha(folder / name) for name in ("flow.py", "assemble.py", "capabilities.py", "supervisor.py", "round.py", "local_checker.py")}
 
 
 def verify_record(root, manifest):
@@ -245,8 +246,12 @@ def case(work, slug, name, seconds, checker, cause="full"):
         require(elapsed < seconds and not stray and out.is_file(), f"{label}: late, orphaned or missing solution")
         require(flow.sha(inp) == flow.sha(original), f"{label}: modified input")
         answer = flow.read(out)
-        objective = answer["objective_value"]
-        require(isinstance(objective, (int, float)) and not isinstance(objective, bool) and math.isfinite(objective),
+        task = {} if checker else flow.read(base / "task.json")
+        audit = None
+        if local_checker.enabled(task):
+            audit = local_checker.audit(base, task, algorithm, inp, out, answer, tmp, label)
+        objective = answer.get("objective_value") if isinstance(answer, dict) else None
+        require(audit is not None or (isinstance(objective, (int, float)) and not isinstance(objective, bool) and math.isfinite(objective)),
                 f"{label}: invalid objective")
         if checker:
             flow.run_limited([sys.executable, "-B", base / checker, "--instance_path", inp,
@@ -256,7 +261,14 @@ def case(work, slug, name, seconds, checker, cause="full"):
                     f"{label}: independent checker rejected output")
         row = {"instance": name, "limit": seconds, "elapsed_s": elapsed,
                "peak_process_kib": int(usage.read_text()) if usage.is_file() else None,
-               "objective": objective, "independent_checker": bool(checker), "log": log}
+               "objective": objective if audit is None else audit["claimed_objective"],
+               "independent_checker": bool(checker), "log": log}
+        if audit is not None:
+            row["instance_source"] = "synthetic" if name in task["synthetic_instances"] else "organizer"
+            row["local_checker_audit"] = audit
+            row["independent_checker"] = not audit["discrepancies"]
+            if audit["discrepancies"]:
+                row["error"] = f"{label}: independent checker discrepancy"
         if cause != "floor":
             with algorithm.open("rb") as source:
                 supervised = source.readline(160).startswith(b'"""Fixed runtime copied into each standalone')
@@ -265,7 +277,7 @@ def case(work, slug, name, seconds, checker, cause="full"):
                 runtime = runtime_report(log, seconds, elapsed, legacy=legacy)
                 if runtime:
                     row["runtime"] = runtime
-                    if not runtime["safe"]:
+                    if not runtime["safe"] and "error" not in row:
                         row["error"] = f"{label}: {runtime['reason']}"
         return row
 
@@ -297,11 +309,23 @@ def preflight(work):
     return report
 
 
-def starter_intake(data, root):
+def starter_intake(data, root, *, checkerless=False, synthetic=None):
     """Read the starter's downloaded data/problems layout, including checker assets."""
+    require(synthetic is None or (checkerless and synthetic.is_dir()),
+            "Supply an existing synthetic case directory with checkerless intake")
+    target = root / "inputs"
+    require(not target.exists() and not target.is_symlink(), "Use a fresh destination for intake")
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".intake-", dir=root) as directory:
+        stage = Path(directory)
+        _starter_intake(data, stage, checkerless, synthetic)
+        require(not target.exists() and not target.is_symlink(), "Intake destination already exists")
+        (stage / "inputs").rename(target)
+
+
+def _starter_intake(data, root, checkerless, synthetic):
     problems = sorted((data / "problems").glob("*/problem.json"))
     require(problems, "No starter init data found")
-    require(not (root / "inputs").exists(), "Use a fresh destination for intake")
     for problem_file in problems:
         problem = flow.read(problem_file)
         slug = problem["slug"]
@@ -309,11 +333,13 @@ def starter_intake(data, root):
         model_dir = problem_file.parent
         target = root / "inputs" / slug
         target.mkdir(parents=True)
-        index = flow.read(model_dir / "instances" / "index.json")
+        index_path = model_dir / "instances" / "index.json"
+        index = flow.read(index_path) if index_path.exists() or not checkerless else []
         limits = {}
         for instance in index:
             name = instance["file"]
-            require(flow.plain_name(name) and name not in limits, "Duplicate or invalid instance name")
+            require(flow.plain_name(name) and name not in limits and name != "task.json",
+                    "Duplicate or invalid instance name")
             (target / name).write_bytes(bytes_at(model_dir, Path("instances") / name))
             limits[name] = instance["time_limit_s"]
         checker = None
@@ -330,13 +356,30 @@ def starter_intake(data, root):
                     if destination.name != "feasibility_check.py":
                         assets.append(destination.relative_to(target).as_posix())
             checker = "feasibility_check.py"
-        require(limits, f"{slug}: no public instances")
-        save(target / "task.json", {
+        if checker:
+            require((target / checker).is_file(), f"{slug}: missing declared organizer checker")
+        public = list(limits)
+        examples = []
+        if synthetic is not None and not checker:
+            source = synthetic / slug
+            if source.exists():
+                for entry in flow.read(source / "index.json"):
+                    name = entry["file"]
+                    require(flow.plain_name(name) and name not in limits and name != "task.json",
+                            "Duplicate or invalid synthetic instance name")
+                    (target / name).write_bytes(bytes_at(source, Path(name)))
+                    limits[name] = entry["time_limit_s"]
+                    examples.append(name)
+        require(public or (checkerless and not checker), f"{slug}: no public instances")
+        task = {
             "slug": slug, "objective": problem["objective"], "statement": problem["description"],
             "input_schema": problem["instance_schema"], "output_schema": problem["solution_schema"],
             "output_json_schema": problem["solution_json_schema"], "checker": checker, "checker_assets": sorted(assets),
-            "seconds": max(limits.values()), "instances": list(limits), "limits": limits,
-        })
+            "seconds": max(limits.values()) if limits else None, "instances": list(limits), "limits": limits,
+        }
+        if checkerless and not checker:
+            task.update(checker_mode=local_checker.MODE, public_instances=public, synthetic_instances=examples)
+        save(target / "task.json", task)
 
 
 def openrouter(payload, url=OPENROUTER):
@@ -727,6 +770,8 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="mode", required=True)
     command = sub.add_parser("intake")
     command.add_argument("data", type=Path)
+    command.add_argument("--checkerless", action="store_true")
+    command.add_argument("--synthetic", type=Path, help="Separate slug directories containing index.json and synthetic cases")
     command = sub.add_parser("freeze")
     command.add_argument("--model", default="unspecified",
                          help="label for responses that record no model; a note, not proof of authorship")
@@ -760,7 +805,7 @@ def main(argv=None):
     command.add_argument("--text", action="store_true")
     args = parser.parse_args(argv)
     if args.mode == "intake":
-        starter_intake(args.data, args.root)
+        starter_intake(args.data, args.root, checkerless=args.checkerless, synthetic=args.synthetic)
     elif args.mode == "freeze":
         lock = freeze(args.root, args.model)
         print(f"Frozen {len(lock['problems'])} problem responses")

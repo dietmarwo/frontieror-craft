@@ -50,7 +50,8 @@ def synthetic_request(model, external, limits, external_version, stage="candidat
     task = dict(statement=statement, objective="minimize", instances=names,
                 seconds=max(limits), limits=dict(zip(names, limits)))
     profile, options = portfolio(statement, packages, min(limits))
-    return build(task, "", [{} for _ in names], profile, options, packages, {}, {},
+    historical = {key: value for key, value in options.items() if key != "match_audit"}
+    return build(task, "", [{} for _ in names], profile, historical, packages, {}, {},
                  stage, 1, floor=FLOOR if stage == "candidate" else None)
 
 

@@ -2,7 +2,8 @@
 
 from portfolio import (CARDINALITY_QP_HIGHS_PINS, PERIOD_ROUTING_HIGHS_PINS, PYVRP_PINS,
                        SHORT_LIMIT, package_declarations)
-from scheduling_strategies import SECOND_PROCESS, second_process_pins
+from scheduling_strategies import SECOND_PROCESS, external_strategy, second_process_pins
+from worker_policy import alternative
 from scheduling_strategies import MIP_PACKAGES, SCHEDULING_GUIDE_PINS, STRATEGIES as SCHEDULING_STRATEGIES
 
 
@@ -278,7 +279,7 @@ OPTIONAL_SCHEDULING = frozenset(strategy.id for strategy in SCHEDULING_STRATEGIE
 NEW_SCHEDULING_IDS = frozenset(strategy.id for strategy in SCHEDULING_STRATEGIES)
 
 
-def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, features=()) -> list[dict]:
+def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, features=(), confidence=None, legacy=False) -> list[dict]:
     """Select guides in portfolio order, using the request's own declarations."""
     declared = package_declarations(packages)
     guides = []
@@ -293,12 +294,18 @@ def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, fea
             continue
         if identifier in OPTIONAL_SCHEDULING and not declared.keys() >= set(MIP_PACKAGES):
             continue
-        guidance += RELEASE_NOTES.get((identifier, version), "")
+        release_note = RELEASE_NOTES.get((identifier, version), "")
+        if legacy or release_note != DUAL_SEARCH:
+            guidance += release_note
+        else:
+            guidance += (" Keep strategy='classic' with workers=1. The dual strategy uses two native workers.")
         if identifier in ("partition-repair", "scenario-recourse", "budgeted-robust"):
             guidance += (" For a direct solve use lp_ip_craft.solve(model, backend='native', "
                          "backend_options=lp_ip_craft.NativeOptions(time_limit_seconds=remaining)). "
                          "The default backend is dummy. Require a checked result.candidate.")
-        if identifier == "robust-appointments" and declared.keys() >= set(MIP_PACKAGES):
+        if (identifier == "robust-appointments" and declared.keys() >= set(MIP_PACKAGES)
+                and (legacy or (seconds is not None and seconds >= 60 and confidence == "high"
+                                and declared.get("highspy") in second_process_pins(identifier, version)))):
             guidance += (" For coupled continuous witnesses, use "
                          "scheduling_craft.robust_appointments_opt.solve(problem, seconds=remaining).")
         if identifier == "flexible-job-shop" and seconds is not None:
@@ -308,12 +315,21 @@ def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, fea
                 guidance += " Set work=max(1, int(2_000_000 * remaining)) for the short time class."
             else:
                 guidance += " Set work=max(20_000_000, int(2_000_000 * remaining)) for the longer time class."
-            if seconds >= 60 and "ortools" in declared and "preemption" not in features:
+            if legacy and seconds >= 60 and "ortools" in declared and "preemption" not in features:
                 guidance += (" If preemption_allowed is False and a second worker is available, "
                              "use scheduling_craft.flexible_cp.solve in its separate worker process "
                              "with a reserved deadline and keep the better checked schedule.")
-        # Only newly introduced guides or the new pin may gain advice.
-        if (identifier in SECOND_PROCESS and seconds is not None and seconds >= 60
+            if not legacy:
+                if "preemption" in features:
+                    guidance += " CP-SAT omitted because the model uses preemption."
+                else:
+                    guidance += alternative(
+                        declared, seconds, confidence, "ortools", ("9.15.6755",), "CP-SAT",
+                        "nonpreemptive flexible job shops", "Check preemption_allowed is False.",
+                        " Use scheduling_craft.flexible_cp.solve in a separate process.")
+        if not legacy and identifier in SECOND_PROCESS:
+            guidance += alternative(declared, seconds, confidence, *external_strategy(identifier, version))
+        if (legacy and identifier in SECOND_PROCESS and seconds is not None and seconds >= 60
                 and (identifier in NEW_SCHEDULING_IDS or version in TIME_ONLY)):
             package, _, solver, scope = SECOND_PROCESS[identifier]
             if declared.get(package) in second_process_pins(identifier, version):
@@ -327,11 +343,18 @@ def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, fea
             guidance += search + RELEASE_NOTES.get((backend, version), "")
             if version == "0.2.0" and identifier in NATIVE_SEARCH_IDS:
                 guidance += NATIVE_SEARCH
-        if (identifier == "binary-selection"
-                and declared.get("highspy") in BINARY_SELECTION_HIGHS_PINS.get(version, ())):
-            guidance += (" For one capacity row with conflicts and at most 500 items, give HiGHS up to "
-                         "30% of the available search time first. Check its incumbent and pass selected "
-                         "IDs as start to the kernel for the remaining budget. Keep the better checked answer.")
+        if identifier == "binary-selection":
+            pins = BINARY_SELECTION_HIGHS_PINS.get(version, ())
+            if not legacy:
+                guidance += alternative(
+                    declared, seconds, confidence, "highspy", pins, "HiGHS",
+                    "one capacity row with conflicts and at most 500 items",
+                    "Give HiGHS up to 30% of the available search time first. Check its incumbent and "
+                    "pass selected IDs as start to the kernel for the remaining budget.", min_seconds=0)
+            elif declared.get("highspy") in pins:
+                guidance += (" For one capacity row with conflicts and at most 500 items, give HiGHS up to "
+                             "30% of the available search time first. Check its incumbent and pass selected "
+                             "IDs as start to the kernel for the remaining budget. Keep the better checked answer.")
         if identifier in ("binary-selection", "binary-clique", "quadratic-selection"):
             guidance += SELECTION
         guidance += KERNEL_NOTES.get((identifier, version), "")

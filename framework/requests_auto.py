@@ -8,6 +8,7 @@ import re
 import sys
 
 from portfolio import package_declarations
+from worker_policy import policy
 
 import capabilities
 import craft_guides
@@ -146,12 +147,16 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         classification["evidence"] = [
             _fields(item, ("family", "source", "signal", "weight")) for item in evidence[:12]
         ]
-    strategy_fields = ("id", "backend", "reason", "method")
-    strategies = _fields(portfolio, ("floor", "risks", "budget"))
+    legacy = "match_audit" not in portfolio
+    if not legacy:
+        classification.update(_fields(profile, ("objective",)))
+    strategy_fields = ("id", "backend", "reason", "method", "translation")
+    strategies = _fields(portfolio, ("floor", "risks", "budget", "fallback_reason"))
     strategies["primary"] = _fields(portfolio["primary"], strategy_fields)
     strategies["alternatives"] = [
         _fields(item, strategy_fields) for item in portfolio.get("alternatives", [])
     ]
+    local_checker = task.get("checker_mode") == "local-independent"
     context = {
         "stage": stage,
         "attempt": attempt,
@@ -161,17 +166,31 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         "instance_count": len(instances),
         "official_limits_s": [limits.get(name, task["seconds"]) for name in names],
         "first_instance_shapes": [_shape(value) for value in instances[:MAX_INSTANCE_SUMMARIES]],
-        "published_checker": checker,
+        **({} if local_checker else {"published_checker": checker}),
         "classification": classification,
         "portfolio": strategies,
         "permitted_packages": packages,
         "previous_failures": _diagnostics(feedback, names),
     }
+    if not legacy:
+        context["instruction"] += (
+            " Document the forward and inverse mapping for each decision and objective term in source comments."
+            " Keep IDs, units, timing conventions, calendars and initial conditions exact."
+            " Construct and test a self-contained feasibility check for original constraints and objective units"
+            " before returning the floor or publishing any improvement. Use the published checker as independent validation."
+            " If an optimizer models a relaxation, use it for a subproblem or proposal and repair the full original witness."
+        )
     if stage == "candidate":
         context["instruction"] += capabilities.POLICY
+        seconds = min(context["official_limits_s"], default=task["seconds"])
+        if not legacy:
+            context["worker_policy"] = policy(seconds)
+            context["instruction"] += " " + context["worker_policy"]["instruction"]
         guides = craft_guides.candidate_guides(
             strategies, packages,
-            seconds=min(context["official_limits_s"], default=task["seconds"]),
+            seconds=seconds,
+            confidence=classification.get("confidence"),
+            legacy=legacy,
             features=classification.get("features", ()),
         )
         if guides:
@@ -187,7 +206,18 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
                 " Omit incompatible calls. Keep all third-party imports inside improve."
                 " Treat guide time and work caps as per-phase bounds under the shared search cutoff."
             )
-    if task.get("checker_assets"):
+    system = SYSTEM
+    if local_checker:
+        system = system.replace("the published checker", "a separate local checker")
+        context["instruction"] = context["instruction"].replace(
+            "Use the published checker as independent validation.",
+            "A separate local checker will independently evaluate the output.")
+        context["validation_instruction"] = (
+            "Define a self-contained validate(instance, answer) returning feasible and computed_objective_value. "
+            "Check original IDs, units and every constraint. Compute the objective independently of the "
+            "claimed output objective."
+        )
+    elif task.get("checker_assets"):
         context["validation_instruction"] = (
             "The published checker has sidecars. Also define validate(instance, answer) "
             "returning feasible and computed_objective_value so the supervisor can "
@@ -208,7 +238,7 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         "feedback_sha256": flow.digest(feedback),
         "max_tokens": MAX_TOKENS,
         "messages": [
-            {"role": "system", "content": SYSTEM},
+            {"role": "system", "content": system},
             {"role": "user", "content": json.dumps(context, sort_keys=True, ensure_ascii=False)},
         ],
     }

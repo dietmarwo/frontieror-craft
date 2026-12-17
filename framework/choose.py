@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 
 import flow
+import local_checker
 import round as workflow
 from requests_auto import validate_source
 
@@ -53,9 +54,12 @@ def evaluate(root: Path, slug: str, source: Path) -> list[dict]:
         return [{"phase": phase, "error": str(error)} for phase in PHASES]
 
     try:
-        workflow.require(task.get("checker"), "A published independent checker is required")
-        checker = base / task["checker"]
-        workflow.require(checker.is_file() and not checker.is_symlink(), "Missing published independent checker")
+        if local_checker.enabled(task):
+            local_checker.provenance(base, task)
+        else:
+            workflow.require(task.get("checker"), "A published independent checker is required")
+            checker = base / task["checker"]
+            workflow.require(checker.is_file() and not checker.is_symlink(), "Missing published independent checker")
         workflow.require(source.is_file() and not source.is_symlink(), "Missing regular solver source")
         content = source.read_bytes()
         validate_source(content.decode("utf-8"))
@@ -81,7 +85,7 @@ def evaluate(root: Path, slug: str, source: Path) -> list[dict]:
     return rows
 
 
-def _review(rows, expected):
+def _review(rows, expected, local=False):
     """Index complete evidence by phase, instance and limit."""
     checked = {}
     if not isinstance(rows, list):
@@ -100,6 +104,16 @@ def _review(rows, expected):
             raise ValueError(f"unexpected or duplicate trial case {label}")
         if row.get("independent_checker") is not True:
             raise ValueError(f"missing independent checker pass for {label}")
+        if local:
+            audit = row.get("local_checker_audit", {})
+            provenance = audit.get("provenance") if isinstance(audit, dict) else None
+            if (not isinstance(provenance, dict) or audit.get("schema_valid") is not True
+                    or audit.get("solver_feasible") is not True
+                    or audit.get("independent_feasible") is not True or audit.get("discrepancies") != []
+                    or not provenance.get("checker_sha256")
+                    or any(audit.get(key) != row.get("objective") for key in (
+                        "claimed_objective", "solver_objective", "independent_objective"))):
+                raise ValueError(f"incomplete local audit evidence for {label}")
         value = row.get("objective")
         if not _number(value):
             raise ValueError(f"invalid objective for {label}")
@@ -126,7 +140,7 @@ def choose(task: dict, alternatives: dict[str, list[dict]]) -> dict:
     reasons, scores = [], {}
     decision = {"winner": None, "reasons": reasons, "eligible": [], "method": None, "scores": scores}
     try:
-        workflow.require(task.get("checker"), "A published independent checker is required")
+        workflow.require(task.get("checker") or local_checker.enabled(task), "An independent checker is required")
         cases = _cases(task)
     except TRIAL_ERRORS as error:
         reasons.append(str(error))
@@ -137,7 +151,7 @@ def choose(task: dict, alternatives: dict[str, list[dict]]) -> dict:
     for alternative in ALTERNATIVES:
         if alternative in alternatives:
             try:
-                checked[alternative] = _review(alternatives[alternative], expected)
+                checked[alternative] = _review(alternatives[alternative], expected, local_checker.enabled(task))
             except ValueError as error:
                 reasons.append(f"{alternative}: {error}")
     decision["eligible"] = list(checked)

@@ -13,11 +13,13 @@ from scheduling_strategies import SECOND_PROCESS, second_process_pins
 SCHEDULING_PIN = "0.1.0"
 
 
-def hypotheses(request, *, workers, runtime_guard=False):
+def hypotheses(request, *, workers, runtime_guard=False, historical_control=False):
     """Offer conditional alternatives for compatible scheduling guides."""
     if request["stage"] != "candidate" or workers < 2:
         return {}
     context = json.loads(request["messages"][1]["content"])
+    if "worker_policy" in context and not historical_control:
+        return {}
     limits = context["official_limits_s"]
     if context["stage"] != "candidate" or not limits or not all(
         type(limit) in (int, float) and math.isfinite(limit) and limit >= 60 for limit in limits

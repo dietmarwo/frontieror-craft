@@ -22,6 +22,55 @@ def backends(plan):
 
 
 class PortfolioTests(unittest.TestCase):
+    def test_match_audit_separates_model_mismatch_and_uncertainty(self):
+        problem = profile('scheduling', 'job_shop', 'weighted_tardiness', 'machine_eligibility')
+        problem['objective'] = 'maximize'
+        plan = select(problem, [], 60)
+        checked = next(row for row in plan['match_audit'] if row['id'] == 'fixed-job-shop')
+        self.assertEqual(checked['unsupported_constraints'], ['machine_eligibility'])
+        self.assertEqual(checked['missing_dependencies'], ['scheduling-craft'])
+        self.assertEqual(checked['required_objective'], 'minimize')
+        self.assertIn('objective_mismatch', checked['blockers'])
+        self.assertNotIn('classifier_uncertain', checked['blockers'])
+        uncertain = select({**problem, 'confidence': 'low'}, [], 60)
+        self.assertIn('classifier_uncertain', uncertain['match_audit'][0]['blockers'])
+        self.assertEqual(uncertain['primary']['backend'], 'python')
+
+    def test_narrow_routing_requires_pin_and_resolved_service_contract(self):
+        fixed = profile('routing', 'capacitated_vehicle_routing', 'fixed_fleet',
+                        'homogeneous_fleet', 'single_depot', 'symmetric_costs')
+        for package in ('vrp-craft', 'vrp-craft==99.0'):
+            plan = select(fixed, [package], 60)
+            self.assertEqual(plan['primary']['backend'], 'python')
+            checked = next(row for row in plan['match_audit'] if row['id'] == 'fixed-fleet-cvrp')
+            self.assertEqual(checked['blockers'], ['pin_mismatch'])
+        mixed = classify({
+            'statement': 'Vehicle routing with an unlimited fleet and separate pickup and delivery. '
+                         'Paired pickup and delivery must use the same vehicle.',
+            'objective': 'minimize',
+        }, [], '')
+        plan = select(mixed, ['vrp-craft==0.6.2', 'ortools==9.15.6755'], 60)
+        self.assertEqual(plan['primary']['backend'], 'python')
+        self.assertIn(['separate_pickup_delivery', 'paired_pickup_delivery'],
+                      plan['match_audit'][0]['contradictions'])
+
+    def test_classified_variants_and_network_design_floor(self):
+        flexible = classify({
+            'statement': 'Flexible job shop scheduling with weighted tardiness and machine downtime.',
+            'input_schema': {'operations': 'durations and alternative machines per job'},
+        }, [], '')
+        self.assertIn('machine_eligibility', flexible['features'])
+        self.assertIn('machine_downtime', flexible['features'])
+        plan = select(flexible, ['scheduling-craft==0.2.0'], 60)
+        self.assertEqual(plan['primary']['backend'], 'python')
+        design = classify({
+            'statement': 'Fixed-charge network design. Select links with installation costs and shared capacities.',
+            'output_schema': {'selected_links': 'links to install'},
+        }, [], '')
+        self.assertEqual(design['family'], 'network_design')
+        plan = select(design, [], 60)
+        self.assertIn('shared capacities', plan['floor'])
+
     def test_pyvrp_exact_pin_guides_and_budget(self):
         packages = ['pyvrp==0.14.1', 'vrp-craft==0.6.0']
         problem = profile('routing', 'capacitated_vehicle_routing', 'time_windows', 'prizes')

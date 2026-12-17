@@ -66,11 +66,66 @@ The adapter sends only the model messages, model ID, generation limit and usage 
 
 Before a call the adapter checks the declared reservation against remaining round and task budgets for this automatic workspace. Actual usage must be reported and fit the reservation. An incomplete charge blocks new spending pending review. This cannot enforce the provider's bill. Configure provider-side limits too. Calls made by other clients or workspaces are outside these totals. Recorded chat spend stays unknown. Built-in generators report zero model spend.
 
+## Bind a qualification or final round
+
+Use a fresh private work directory and keep a clean copy of the workflow source. The following optional path binds the package resolution, image, framework modules, stage, round and task assets before the first solver request. Use the existing recorded environment and source to replay older rounds.
+
+Resolve all direct pins in an empty Linux x86-64 environment for the chosen algorithm image. Include the image packages as explicit requirements in this resolution. Retain the dependency licenses privately. Review the actual image inventory before labelling packages as provided. A local resolution alone cannot establish the portal image contents.
+
+```sh
+python -m pip install --only-binary=:all: --report resolved.json -r all-pins.txt
+python -m pip check
+```
+
+Use the Python 3.12 operator for the rest of the workflow. Set `BASE` to the full framework base commit and keep any local source patch with the record. The configuration includes a hash of every framework Python module. This example assumes four reviewed image pins. The remaining direct pins become the extra package lines. Use only supported planner declarations. Keep raw pip reports private since they may include index URLs.
+
+```sh
+python -B framework/qualification.py profile resolved.json --image python-3.14 \
+  --revision "$BASE" --image-pin highspy==1.15.1 --image-pin ortools==9.15.6755 \
+  --image-pin numpy==2.5.3 --image-pin scipy==1.18.1 > config.json
+work=$(mktemp -d)
+python -B framework/round.py --root "$work" intake "$DATA"
+python -B framework/qualification.py prepare "$work" config.json slugs.txt \
+  --stage qualification --round 1
+python -B framework/auto.py --root "$work" plan
+python -B framework/auto.py --root "$work" run
+python -B framework/qualification.py status "$work"
+```
+
+Copy the expected slugs from the round announcement, one per line. Qualification checks all 15, the organizer checkers and the 10, 60 or 300 second limits. For a final use the checkerless intake below if appropriate, then prepare with `--stage final --round 1` and that stage's roster. Record checker replies before solving. For a rollback, repeat intake and preparation in a fresh directory with its own complete profile. Regenerate requests from that configuration. An existing selection stays fixed.
+
+Serve pending floor requests first. Follow the chat recording procedure above for every revision, including seed changes. Review the reported errors and the matching rationale in each plan. Resolve missing checked floors before answering improvement requests. Record the quota and current stage separately from the archive. The offline commands have no portal access.
+
+```sh
+python -B framework/auto.py --root "$work" build "$bundle"
+python -B framework/qualification.py handoff "$bundle" > handoff.json
+```
+
+Use a fresh bundle directory. Keep its lock, frozen inputs and responses, decision records and replay together with the operator environment, methodology notes and source. Only the reviewed `replay/candidate.zip` is the candidate archive. The handoff includes its digest, package lines, per-task source identities and risks. Review the real round, counter and remaining time before any separately authorized submission. Keep authorization, credentials and private inputs outside public artifacts.
+
+After a submission, use an existing ledger entry with a full `id`, UTC `at`, `archive_sha256` and all rows under `result.problems`. The installed package file contains one resolved name==version per line. Write a new private receipt outside the bundle.
+
+```sh
+python -B framework/qualification.py receipt "$bundle" entry.json installed.txt receipt.json
+```
+
+### Reuse a period routing model
+
+See `examples/period_routing.py` for the standalone construction and pricing example. The helper in `framework/period_routing.py` supports integral deliveries and specified service order, with an explicit same-period production bound. Supply a checked alternative calendar if a stock-feasible calendar cannot be routed. A routing failure leaves feasibility unresolved. Use the original objective callback for additional terms and keep a deadline reserve for returning the result. A generated standalone solver cannot import the framework from the operator checkout.
+
 ## How decisions are made
 
 ### Input contract
 
-Each `inputs/SLUG/task.json` uses a Python identifier for `slug`, a nonempty list of JSON object filenames in `instances`, a `checker` filename, `objective` set to `minimize` or `maximize`, and positive `seconds`. Include `statement`, `input_schema` and `output_schema` for useful generation. Optional `limits` and `references` are maps keyed by instance filename. Checker sidecar paths go in `checker_assets`. A missing checker permits classification only. Put any checker assets inside the task directory. Avoid links and reserve the runner's output filenames.
+Each `inputs/SLUG/task.json` uses a Python identifier for `slug`, a nonempty list of JSON object filenames in `instances`, a `checker` filename, `objective` set to `minimize` or `maximize`, and positive `seconds`. Include `statement`, `input_schema` and `output_schema` for useful generation. Optional `limits` and `references` are maps keyed by instance filename. Checker sidecar paths go in `checker_assets`. Without an explicit local checker mode, a missing checker permits classification only. Put any checker assets inside the task directory. Avoid links and reserve the runner's output filenames.
+
+### Checkerless final intake
+
+Use `round.py --root ROUND intake STARTER --checkerless` when the organizer omits a checker. If no public instances are available, the task can still hold the statement and schemas. To supply original synthetic cases, add `--synthetic CASES`. Put an `index.json` with `file` and `time_limit_s` entries and the corresponding JSON files under `CASES/SLUG`. Trial evidence identifies organizer and synthetic cases.
+
+Run `auto.py --root ROUND checker-request SLUG` and give the request to a separate checker author working from the specification and schemas. Then run `auto.py --root ROUND checker-record SLUG REQUEST_ID CHECKER.py --author AUTHOR` before generating solvers. The record binds the checker source to the isolated request. Install `jsonschema` and `referencing` in the operator environment for the audit.
+
+The solver supplies its own `validate(instance, answer)` for runtime use. Trial and replay evidence includes schema validity, both feasibility decisions, both recomputed objectives and the independent checker provenance. A discrepancy disqualifies a revision and keeps the accepted floor eligible. The recorded checker runs only in local evaluation. The candidate archive contains the assembled solver.
 
 ### Family and backend
 

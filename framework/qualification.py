@@ -1,0 +1,153 @@
+"""Offline configuration and handoff for the automatic workflow. No network operations."""
+import argparse
+from datetime import datetime, timedelta
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+
+import auto
+import automation
+import deployment
+import flow
+import round as workflow
+from round import require, save
+
+
+def prepare(root, config, stage, number, slugs, attempts=2):
+    deployment.validate(config)
+    require(type(number) is int and number >= 1 and (stage != "qualification" or number <= 4),
+            "Invalid round number")
+    require(type(attempts) is int and 1 <= attempts <= 5, "Invalid attempt cap")
+    automation.plain_tree(root / "inputs")
+    for slug in slugs:
+        automation.read_problem(root, slug)
+    record = {"stage": stage, "round": number, "config": config,
+              "tasks": deployment.roster(root, stage, slugs)}
+    directory = root / "automation"
+    require(not directory.exists() and not directory.is_symlink(), "Prepare a fresh workspace")
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        stage_dir = Path(temp) / "automation"
+        save(stage_dir / "deployment.json", record)
+        save(stage_dir / "settings.json", {"packages": config["packages"], "attempts": attempts,
+                                          "deployment_sha256": flow.digest(record)})
+        stage_dir.rename(directory)
+    return {"deployment_sha256": flow.digest(record), "tasks": len(slugs)}
+
+
+def progress(root):
+    """Summarize existing records without triggering generation or selection."""
+    settings = auto.settings_for(root, readonly=True)
+    record = flow.read(root / "automation/deployment.json")
+    states = {}
+    for slug in record["tasks"]:
+        folder = root / "automation" / slug
+        state = {"floor": False, "pending": [], "errors": []}
+        for file in sorted(folder.glob("*-*/request.json")):
+            trial = file.parent
+            if not (trial / "reply.json").exists():
+                state["pending"].append(flow.read(file)["request_id"])
+            elif (trial / "result.json").exists():
+                rows = flow.read(trial / "result.json")["tests"]
+                errors = [row["error"] for row in rows if "error" in row]
+                state["errors"].extend(errors)
+                if trial.name.startswith("floor-") and rows and not errors:
+                    state["floor"] = True
+        if (folder / "selected.json").exists():
+            state["selected"] = automation.process(root, slug, settings, readonly=True)["selected"]
+        states[slug] = state
+    return {"round": record["round"], "stage": record["stage"], "tasks": states,
+            "deployment_sha256": settings["deployment_sha256"]}
+
+
+def handoff(bundle):
+    receipt = auto.verify(bundle)
+    frozen = bundle / "frozen"
+    record = flow.read(frozen / "automation/deployment.json")
+    config = record["config"]
+    lock = flow.read(frozen / "round-lock.json")
+    checks = flow.read(bundle / "replay/preflight.json")["problems"]
+    require(set(checks) == set(record["tasks"]) == set(lock["problems"]), "Incomplete handoff")
+    tasks = {}
+    for slug, item in lock["problems"].items():
+        require(checks[slug] and all(row.get("independent_checker") and "error" not in row
+                                     for row in checks[slug]), f"{slug}: unchecked result")
+        request = flow.read(frozen / item["request"])
+        require(request["deployment_sha256"] == flow.digest(record), f"{slug}: unbound request")
+        tasks[slug] = {"model": item["model"], "algorithm_sha256": item["algorithm_sha256"],
+                       "request_id": request["request_id"], "limits": record["tasks"][slug]["limits"]}
+    status = progress(frozen)["tasks"]
+    risks = {slug: {"retained_floor": row["selected"].startswith("floor-"),
+                    "errors": row["errors"],
+                    "local_checker": flow.read(frozen / "inputs" / slug / "task.json").get("checker_mode")}
+             for slug, row in status.items()}
+    return {**receipt, "risks": risks, "stage": record["stage"], "round": record["round"],
+            "deployment_sha256": flow.digest(record), "image": config["image"],
+            "base_revision": config["base_revision"], "extra_packages": config["extras"],
+            "archive": "replay/candidate.zip", "tasks": tasks, "action": "owner review only"}
+
+
+def after(bundle, result, installed, destination):
+    """Record an existing submission outside the frozen bundle. Never submit."""
+    info = handoff(bundle)
+    require(not destination.resolve().is_relative_to(bundle.resolve()), "Keep the bundle immutable")
+    require(isinstance(result["id"], str) and re.fullmatch(r"[A-Za-z0-9_-]{16,128}", result["id"]),
+            "Supply a full submission identifier, not a display prefix")
+    require(datetime.fromisoformat(result["at"]).utcoffset() == timedelta(0), "Supply submission time in UTC")
+    require(result["archive_sha256"] == info["archive_sha256"], "Result belongs to a different archive")
+    rows = result.get("result", result)["problems"]
+    require(sorted(p["slug"] for p in rows) == sorted(info["tasks"]),
+            "Record all problem rows exactly once")
+    require(installed and isinstance(installed, list) and all(
+        isinstance(p, str) and re.fullmatch(r"[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+", p)
+        for p in installed), "Expected a resolved package list")
+    record = {**info, "submission_id": result["id"], "captured_utc": workflow.timestamp(),
+              "submitted_utc": result["at"], "installed": sorted(installed), "problems": rows}
+    payload = json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + "\n"
+    with os.fdopen(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+        handle.write(payload)
+    return {"record_sha256": flow.sha(destination)}
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    commands = cli.add_subparsers(required=True, dest="action")
+    p = commands.add_parser("profile")
+    p.add_argument("report", type=Path)
+    p.add_argument("--image", required=True)
+    p.add_argument("--image-pin", action="append", default=[])
+    p.add_argument("--revision", required=True)
+    p = commands.add_parser("prepare")
+    p.add_argument("root", type=Path)
+    p.add_argument("config", type=Path)
+    p.add_argument("slugs", type=Path, help="one expected slug per line")
+    p.add_argument("--stage", choices=["qualification", "final"], required=True)
+    p.add_argument("--round", type=int, required=True)
+    p.add_argument("--attempts", type=int, default=2)
+    commands.add_parser("status").add_argument("root", type=Path)
+    commands.add_parser("handoff").add_argument("bundle", type=Path)
+    p = commands.add_parser("receipt")
+    for name in ("bundle", "result", "installed", "destination"):
+        p.add_argument(name, type=Path)
+    args = cli.parse_args()
+    if args.action == "profile":
+        data = deployment.profile(flow.read(args.report), args.image, args.image_pin, args.revision)
+    elif args.action == "prepare":
+        data = prepare(args.root, flow.read(args.config), args.stage, args.round,
+                       args.slugs.read_text().splitlines(), args.attempts)
+    elif args.action == "status":
+        data = progress(args.root)
+    elif args.action == "handoff":
+        data = handoff(args.bundle)
+    else:
+        data = after(args.bundle, flow.read(args.result), args.installed.read_text().splitlines(),
+                     args.destination)
+    print(json.dumps(data, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except auto.ERRORS as exc:
+        raise SystemExit(str(exc))

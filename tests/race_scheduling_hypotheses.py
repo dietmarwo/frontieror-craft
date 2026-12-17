@@ -50,7 +50,8 @@ class SchedulingHypothesesTests(unittest.TestCase):
                 control_path = before / "control" / "request.json"
                 control_bytes = control_path.read_bytes()
                 control = flow.read(control_path)
-                ideas = hypotheses(control, workers=2)
+                self.assertEqual(hypotheses(control, workers=2), {})
+                ideas = hypotheses(control, workers=2, historical_control=True)
                 name = f"{model}-second-process"
                 self.assertEqual(list(ideas), [name])
                 _, _, solver, scope = SECOND_PROCESS[model]
@@ -69,6 +70,7 @@ class SchedulingHypothesesTests(unittest.TestCase):
                 old_message = json.loads(control["messages"][1]["content"])
                 self.assertEqual(new_message["api_guides"], old_message["api_guides"])
                 self.assertEqual(new_message["hypothesis"], ideas[name])
+                self.assertIn("Follow the worker policy", new_message["experiment"])
                 self.assertEqual(control_path.read_bytes(), control_bytes)
 
     def test_guard_is_opt_in_and_preserves_eligibility(self):

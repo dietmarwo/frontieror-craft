@@ -95,7 +95,7 @@ def prepare(root, model, first, count):
     race_requests.draft(root, slug, previous, {"initial": "Preserve the feasible start."},
                         packages, root / "before")
     request = flow.read(root / "before/initial/request.json")
-    ideas = hypotheses(request, workers=2, runtime_guard=True)
+    ideas = hypotheses(request, workers=2, runtime_guard=True, historical_control=True)
     key = model + "-second-process"
     if list(ideas) != [key]:
         raise ValueError(f"Missing or ambiguous second process for {slug}: {list(ideas)}")

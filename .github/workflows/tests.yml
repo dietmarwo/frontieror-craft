@@ -44,6 +44,11 @@ jobs:
           python -B tests/auto_choose.py
           python -B tests/auto_workflow.py
           python -B tests/auto_batch.py
+          python -B tests/test_qualification.py
+      - name: Checkerless intake and independent local checker
+        run: |
+          python -m pip install jsonschema==4.26.0 referencing==0.37.0
+          python -B tests/test_local_checker.py
       - name: Offline candidate races and portfolio checks
         run: |
           python -B tests/race_stats.py
@@ -101,6 +106,12 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Check declared solver versions and native calls
         run: bash tests/craft-wheel-matrix.sh "${{ matrix.row }}"
+
+      - name: Check atomic period routing on current wheels
+        if: matrix.row == 'C15'
+        run: |
+          python -m pip install scipy==1.18.1
+          PYTHONPATH=. python -B tests/test_period_routing.py
 
   open-source-wheels:
     runs-on: ubuntu-latest

@@ -78,7 +78,7 @@ def audit(root, model):
     costs = {n: flow.read(inputs / n)["warm"]["objective_value"] for n in names}
     request = flow.read(root / "before/initial/request.json")
     key = model + "-second-process"
-    ideas = hypotheses(request, workers=2, runtime_guard=True)
+    ideas = hypotheses(request, workers=2, runtime_guard=True, historical_control=True)
     require(list(ideas) == [key], "Unexpected request eligibility")
     backend = "highs" if TICKETS[model][1][0] == "highspy" else "cp_sat"
     values, sources, statuses, times = {}, {}, Counter(), {1: [], 10: [], 60: []}

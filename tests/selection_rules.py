@@ -30,25 +30,25 @@ class SelectionRules(unittest.TestCase):
         original = select(p, pins, 60)
         self.assertIn("500,000", original["floor"])
         self.assertNotIn("500,000", select(dict(p, features=["quadratic"]), pins, 60)["floor"])
-        self.assertNotIn("500 items", candidate_guides(original, pins)[0]["guidance"])
+        self.assertNotIn("500 items", candidate_guides(original, pins, legacy=True)[0]["guidance"])
         pins.append("highspy==1.15.1")
-        self.assertNotIn("500 items", candidate_guides(select(p, pins, 60), pins)[0]["guidance"])
+        self.assertNotIn("500 items", candidate_guides(select(p, pins, 60), pins, legacy=True)[0]["guidance"])
         pins[0] = "lp-ip-craft==0.38.0"
-        text = candidate_guides(select(p, pins, 60), pins)[0]["guidance"]
+        text = candidate_guides(select(p, pins, 60), pins, legacy=True)[0]["guidance"]
         for token in ("500 items", "30%", "as start", "better checked answer"):
             self.assertIn(token, text)
         self.assertNotIn("'completed'", text)
         pins[0] = "lp-ip-craft==0.39.0"
-        newer = candidate_guides(select(p, pins, 60), pins)[0]["guidance"]
+        newer = candidate_guides(select(p, pins, 60), pins, legacy=True)[0]["guidance"]
         for token in ("500 items", "30%", "as start", "better checked answer", "'completed'"):
             self.assertIn(token, newer)
 
         pins[1] = "highspy==1.16.1"
-        upgraded = candidate_guides(select(p, pins, 60), pins)[0]["guidance"]
+        upgraded = candidate_guides(select(p, pins, 60), pins, legacy=True)[0]["guidance"]
         self.assertEqual(upgraded, newer)
         for older in ("0.38.0", "0.37.0"):
             pins[0] = "lp-ip-craft==" + older
-            historical = candidate_guides(select(p, pins, 60), pins)[0]["guidance"]
+            historical = candidate_guides(select(p, pins, 60), pins, legacy=True)[0]["guidance"]
             self.assertNotIn("500 items", historical)
 
     def test_support_swap(self):

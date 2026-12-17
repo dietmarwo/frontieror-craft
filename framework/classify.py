@@ -48,6 +48,11 @@ FAMILIES = {
          r"shifts?|work periods?|work hours|working hours|availability|time slots?|duty periods?|work patterns?|rosters?"),
         ("pre-enumerated duties", 2, r"(?:driver|crew|staff) duties|duty (?:pool|patterns?|proposals?|columns?)", r"select\w*|choos\w*|available|enumerat\w*|supplied|candidates?|cover\w*"),
     ),
+    "network_design": (
+        ("named network design model", 4, r"network design|fixed charge (?:network|flow)|survivable network"),
+        ("link activation decisions", 3, r"open(?:ed|ing)?|activat(?:e|ed|ion)|build|install(?:ed)?|select(?:ed)?",
+         r"arcs?|links?|edges?", r"fixed (?:costs?|charges?)|installation costs?|connectivity|shared capacit(?:y|ies)"),
+    ),
     "network_flow": (
         ("named flow model", 3, r"(?:multi ?)?commodity flow|network flow|min(?:imum)? cost flow|max(?:imum)? flow|flow conservation|transshipment"),
         ("commodities on arcs", 3, r"commodit(?:y|ies)|shipments?|flow", r"arcs?|links?", r"capacit(?:y|ies)|paths?|balances?"),
@@ -137,7 +142,7 @@ FEATURES = {
     "nonidentical_machines": (r"unrelated (?:parallel )?machines?|non identical machines?|nonidentical machines?|machine dependent (?:durations?|processing times?)",),
     "setup_times": (r"setup times?|changeover times?|sequence dependent setups?",),
     "release_dates": (r"release dates?|release times?|ready times?",),
-    "machine_eligibility": (r"machine eligibility|eligible machines?|allowed machines?",),
+    "machine_eligibility": (r"machine eligibility|eligible machines?|allowed machines?|flexible job shop|alternative machines?|machine alternatives|any of (?:the )?(?:eligible )?machines?",),
     "load_balance": (r"load balanc(?:e|ing)|(?:load|workload) deviations?|balanced workloads?",),
     "weighted_tardiness": (r"weighted tardiness|tardiness penalties|tardiness weights",),
     "job_shop": (r"job shop",),
@@ -460,9 +465,7 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     feature_text = " | ".join(sample for source, sample in content.items() if source != "checker")
     features = sorted(detected_features(FEATURE_RULES, feature_text))
     matching = [strategy for strategy in SCHEDULING_STRATEGIES if set(strategy.requires).issubset(features)]
-    if not matching:
-        features = sorted(set(features) - SCHEDULING_FEATURES.keys())
-    else:
+    if matching:
         for source, sample in content.items():
             if source == "checker":
                 continue
@@ -488,7 +491,7 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
         features = sorted(set(features) | {"cardinality_qp", "quadratic"})
     if (present(SAME_VEHICLE, feature_text)
             or ("pickup_delivery" in features and present(PAIRED_REQUESTS, feature_text))):
-        features = sorted((set(features) - {"separate_pickup_delivery"}) | {"paired_pickup_delivery"})
+        features = sorted(set(features) | {"paired_pickup_delivery"})
     # Commodity flows and shortest paths can be inputs to a location model.
     # Prefer an explicit site-selection witness when no decisions on arcs
     # are requested. Preserve the conflicting evidence and lower confidence.
@@ -524,6 +527,10 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
                          "unrecognized_uncertainty"}.intersection(features)):
             features.append("unrecognized_uncertainty")
         features.sort()
+    # The extra scheduling terms overlap other domains. Keep them as evidence
+    # for scheduling even when no specialist's required set is complete.
+    if not matching and family != "scheduling":
+        features = sorted(set(features) - SCHEDULING_FEATURES.keys())
     confidence = "low"
     if contenders:
         score = scores[family]
