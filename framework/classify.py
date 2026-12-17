@@ -142,7 +142,7 @@ FEATURES = {
     "nonidentical_machines": (r"unrelated (?:parallel )?machines?|non identical machines?|nonidentical machines?|machine dependent (?:durations?|processing times?)",),
     "setup_times": (r"setup times?|changeover times?|sequence dependent setups?",),
     "release_dates": (r"release dates?|release times?|ready times?",),
-    "machine_eligibility": (r"machine eligibility|eligible machines?|allowed machines?|flexible job shop|alternative machines?|machine alternatives|any of (?:the )?(?:eligible )?machines?",),
+    "machine_eligibility": (r"machine eligibility|eligible machines?|allowed machines?|flexible job shop|alternative machines?|machine alternatives",),
     "load_balance": (r"load balanc(?:e|ing)|(?:load|workload) deviations?|balanced workloads?",),
     "weighted_tardiness": (r"weighted tardiness|tardiness penalties|tardiness weights",),
     "job_shop": (r"job shop",),
