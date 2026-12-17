@@ -423,3 +423,21 @@ SECOND_PROCESS = {
     "unit-commitment": ("highspy", "1.15.1", "HiGHS",
         "short two-unit horizons with reserve, startup tiers and normal initial state"),
 }
+
+
+# Additional pins qualified with the current scheduling wheel. The default
+# SECOND_PROCESS pin continues to apply to the historical scheduling guides.
+CURRENT_SECOND_PROCESS_PINS = {
+    "lot-sizing": ("1.16.1",),
+    "order-windows": ("1.16.1",),
+    "robust-appointments": ("1.16.1",),
+    "tree-profit": ("1.16.1",),
+    "unit-commitment": ("1.16.1",),
+}
+
+
+def second_process_pins(identifier, scheduling_version):
+    tested = (SECOND_PROCESS[identifier][1],)
+    if scheduling_version == "0.1.1":
+        return tested + CURRENT_SECOND_PROCESS_PINS.get(identifier, ())
+    return tested

@@ -75,7 +75,10 @@ class PortfolioTests(unittest.TestCase):
         for feature in ('stochastic', 'multi_plant', 'maritime_travel_times', 'required_edges', 'visit_groups'):
             mixed = profile('routing', *problem['features'], feature)
             self.assertNotIn('period-routing', [row['id'] for row in ranked(select(mixed, packages, 60))])
-        self.assertEqual(backends(select(problem, ['highspy'], 60)), ['python'])
+        upgraded = select(problem, ['highspy==1.16.1'], 60)
+        self.assertEqual(upgraded['primary']['id'], 'period-routing')
+        for declarations in ([], ['highspy'], ['highspy==0.0.1']):
+            self.assertEqual(backends(select(problem, declarations, 60)), ['python'])
 
     def test_tour_oracle_is_only_an_alternative_for_supported_outer_decisions(self):
         for feature in ('visit_groups', 'period_routing'):

@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 from classify import classify
 from craft_guides import candidate_guides
-from portfolio import select
+from portfolio import package_declarations, select
 from requests_auto import build
 from scheduling_strategies import MIP_PACKAGES, STRATEGIES
 
@@ -341,16 +341,57 @@ class SchedulingGuideTests(unittest.TestCase):
             def advice(version="0.1.0", seconds=60, external=pin):
                 selected = dict(primary=dict(id=key, backend="scheduling-craft"), alternatives=[])
                 pins = ["scheduling-craft==" + version, f"{pkg}=={external}", "numpy", "scipy"]
+                if external is None:
+                    pins[1] = pkg
+                elif external == "absent":
+                    del pins[1]
                 return candidate_guides(selected, pins, seconds=seconds)[0]["guidance"]
             with self.subTest(key=key):
                 self.assertIn(solver + " in a second process", advice(version="0.1.1"))
                 self.assertIn(scope, advice(version="0.1.1"))
-                self.assertNotIn(scope, advice(version="0.1.1", seconds=10))
+                self.assertIn(scope, advice(version="0.1.1", seconds=300))
+                for seconds in (10, 59):
+                    self.assertNotIn(scope, advice(version="0.1.1", seconds=seconds))
+                if pkg == "highspy":
+                    self.assertNotIn(scope, advice(external="1.16.1"))
+                for declaration in (None, "absent"):
+                    self.assertNotIn(scope, advice(version="0.1.1", external=declaration))
                 self.assertNotIn(scope, advice(version="0.1.1", external="0.0.1"))
                 if key in {model.id for model in STRATEGIES}:
                     self.assertIn(scope, advice())
                 else:
                     self.assertNotIn(scope, advice())
+
+    def test_highs_requests_use_qualified_guides(self):
+        from scheduling_strategies import SECOND_PROCESS
+
+        for model, (package, _, solver, _) in SECOND_PROCESS.items():
+            if package != "highspy":
+                continue
+            objective = "maximize" if model == "tree-profit" else "minimize"
+            task = dict(statement=STATEMENTS[model][0], objective=objective, seconds=60,
+                        instances=["instance.json"])
+            for pin in ("1.15.1", "1.16.1"):
+                with self.subTest(model=model, highspy=pin):
+                    packages = ["scheduling-craft==0.1.1", f"highspy=={pin}", "numpy", "scipy"]
+                    profile = classify(task, [], "")
+                    ranked = select(profile, packages, task["seconds"])
+                    request = build(task, "", [{}], profile, ranked, packages, {}, {}, "candidate", 1,
+                                    floor="def floor(instance): return {}")
+                    content = json.loads(request["messages"][1]["content"])
+                    guide, = (g for g in content["api_guides"] if g["id"] == model)
+                    expect = pin == "1.15.1" or model != "common-commitment"
+                    self.assertEqual(solver + " in a second process" in guide["guidance"], expect)
+                    for seconds in (10, 59, 300):
+                        scoped = next(g for g in candidate_guides(ranked, packages, seconds=seconds)
+                                      if g["id"] == model)
+                        self.assertEqual(solver + " in a second process" in scoped["guidance"],
+                                         expect and seconds == 300)
+
+    def test_reject_ambiguous_external_package_declarations(self):
+        for packages in (["unknown==1.0"], ["highspy==1.15.1", "highspy==1.16.1"]):
+            with self.assertRaises(ValueError):
+                package_declarations(packages)
 
     def test_wrong_pin_and_objective(self):
         for model, (statement, *_) in STATEMENTS.items():
