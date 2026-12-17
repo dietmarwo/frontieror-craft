@@ -316,7 +316,9 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
         floor += (' For plain 0-1 knapsack with nonnegative integer weights and integer capacity, '
                   'use exact descending-capacity dynamic programming with witness recovery when '
                   'items times (capacity + 1) is at most 500,000 and the floor deadline allows it.')
-    if not uncertain and 'graph_coloring' in features and 'colouring_variant' not in features:
+    if (not uncertain and 'graph_coloring' in features and 'colouring_variant' not in features
+            and profile.get('objective') != 'maximize'
+            and ('clique' not in features or profile.get('objective') == 'minimize')):
         floor += (' For pure graph colouring, use DSATUR: repeatedly colour the uncoloured vertex with the most '
                   'distinct neighbour colours, ties by degree, with the smallest colour no neighbour uses. '
                   'Update neighbour colour sets incrementally. On very large graphs or short limits, '

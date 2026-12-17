@@ -191,14 +191,16 @@ GUIDES = {
     "graph-colouring": (("lp-ip-craft", ("0.39.0",)),
         "Use this only when every vertex takes one colour, every colour is allowed for every vertex, "
         "adjacent vertices must differ and the objective is the number of colours used. Map vertex IDs to "
-        "0..n-1, drop duplicate edges and stop on a self-loop, which admits no colouring. Build "
+        "0..n-1, drop duplicate edges and stop on a self-loop, which admits no colouring. The model takes "
+        "1 to 1,000,000 vertices; answer an empty graph directly. Build "
         "lp_ip_craft.AssignmentModel(n, n, open_costs=[1] * n, conflicts=edges) and call "
         "solve_assignment(model, start=colours, mode='colouring', limits=AssignmentLimits("
         "time_limit_seconds=remaining)), where colours is the checked floor as a zero-based colour per vertex. "
         "Count building the edge list in the budget. result.assignment holds a colour per vertex, or None; "
         "keep the floor if it is None or uses more colours. Relabel the colours used in the output's "
         "convention, for example 0..k-1 by first use, then recount the colours and recheck every edge. "
-        "Its stop_reason is 'proved' only when the colour count equals diagnostics['lower_bound']. "
+        "Its stop_reason is 'proved' only when the colour count equals diagnostics['lower_bound'], "
+        "which can be None after a very short search. "
         "mode='colouring_tabu' runs the same search without crossover. Selective, weighted, sum, "
         "equitable, list and precoloured colouring are outside this mode."),
     "binary-assignment": (LINEAR,

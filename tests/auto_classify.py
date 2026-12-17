@@ -244,6 +244,44 @@ class ClassifierTests(unittest.TestCase):
         for statement in unrelated:
             with self.subTest(statement=statement):
                 self.assertNotIn("graph_coloring", classify({"statement": statement}, [], "")["features"])
+        # Review cases: wording that belongs to pure colouring, and variants without a named variant.
+        reworded = (
+            ("Colour the vertices so that no two adjacent vertices share a colour. Use the fewest colours possible.", ""),
+            ("Vertices joined by an edge must get different colors. Minimize num_colors.", ""),
+            ("Neighbouring nodes cannot have the same colour. Determine the chromatic number.", ""),
+            ("Minimum vertex coloring. Output the coloring and num_colors.", ""),
+            ("Vertex colouring problem: the vertices are partitioned into colour classes. Minimise the number of colours.", ""),
+            ("Graph coloring: minimize the number of colors. A solution with monochromatic edges is infeasible.", ""),
+            ("Graph coloring: minimize the number of colors used. The number of conflicts must be zero.", ""),
+            ("Graph coloring: adjacent vertices receive different colors. Minimize the number of colors used.",
+             "A list of colors, one integer per vertex."),
+            ("Graph colouring: the available colours for each vertex are 0..n-1. Minimise the number of colours.", ""),
+        )
+        for statement, schema in reworded:
+            with self.subTest(statement=statement, schema=schema):
+                features = classify({"statement": statement, "output_schema": schema}, [], "")["features"]
+                self.assertIn("graph_coloring", features)
+                self.assertNotIn("colouring_variant", features)
+        hidden_variants = (
+            "Extend the pre-coloured vertices to a proper colouring with the fewest colours.",
+            "Graph coloring with at most C vertices per color. Minimize the number of colors.",
+            "Distance-2 vertex coloring: vertices at distance at most two get different colors. Minimize the number of colors.",
+            "Acyclic graph coloring: every cycle uses at least three colors. Minimize the number of colors.",
+            "Color the vertices of the hypergraph so that no hyperedge is monochromatic. Minimize the number of colors.",
+            "Each vertex may only take admissible colors. Adjacent vertices get different colors. Minimize the number of colors.",
+            "L(2,1) labelling: labels of adjacent vertices differing by at least two. Minimize the number of colors.",
+            "Partition the vertices into cliques by colouring the complement graph. Minimize the number of colours.",
+            "Graph coloring with vertex costs: colouring vertex i with colour c costs cost[i][c]. Minimize the number of colors.",
+            "Graph colouring with k = 3 colours: minimise the number of edges whose endpoints receive the same colour.",
+            "Achromatic number: find a complete proper colouring that uses the maximum number of colours.",
+        )
+        for statement in hidden_variants:
+            with self.subTest(statement=statement):
+                features = classify({"statement": statement}, [], "")["features"]
+                self.assertIn("colouring_variant", features)
+        edges_given = classify({"statement": "Minimum label spanning tree: a colouring of the graph edges is given. "
+                                             "Find a spanning tree with the minimum number of colours."}, [], "")
+        self.assertNotIn("graph_coloring", edges_given["features"])
         bound = classify({"statement": pure[0] + " A maximum clique gives a lower bound."}, [], "")
         self.assertTrue({"graph_coloring", "clique"}.issubset(bound["features"]))
 

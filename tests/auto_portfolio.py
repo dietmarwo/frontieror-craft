@@ -259,9 +259,12 @@ class PortfolioTests(unittest.TestCase):
                 self.assertNotIn('graph-colouring', [option['id'] for option in ranked(select(blocked, new, 60))])
         self.assertNotIn('DSATUR', select(profile('graph', 'graph_coloring', 'colouring_variant'), new, 60)['floor'])
         self.assertNotIn('DSATUR', select(profile('graph', 'clique'), new, 60)['floor'])
+        self.assertNotIn('DSATUR', select({**problem, 'objective': 'maximize'}, new, 60)['floor'])
         # A clique named as a bound leaves the direction to an explicit objective.
         both = profile('graph', 'graph_coloring', 'clique')
         self.assertEqual(backends(select(both, new, 60)), ['python'])
+        self.assertNotIn('DSATUR', select(both, new, 60)['floor'])
+        self.assertIn('DSATUR', select({**both, 'objective': 'minimize'}, new, 60)['floor'])
         self.assertEqual(select({**both, 'objective': 'minimize'}, new, 60)['primary']['id'], 'graph-colouring')
         for pins in (new, ['lp-ip-craft==0.38.0']):
             self.assertEqual(select({**both, 'objective': 'maximize'}, pins, 60)['primary']['id'], 'binary-clique')
