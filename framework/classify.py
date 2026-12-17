@@ -8,6 +8,24 @@ from scheduling_features import SCHEDULING_FEATURES
 from scheduling_strategies import STRATEGIES as SCHEDULING_STRATEGIES
 
 SET_COVERING = r"set covering|cover(?:s|ed|ing)? (?:each|every|all) (?:[a-z]+ ){1,3}at least once"
+# Pure graph colouring: a named model or the adjacency rule, together with a
+# colour-count objective. Variants with another objective or extra rules are
+# recognized separately so that they do not reach the colouring mode.
+COLOURING_MODEL = (r"(?:graph|vertex|node) colou?ring(?: problem)?|chromatic number|proper (?:vertex |node )?colou?rings?"
+                   r"|minimum colou?ring|colou?ring (?:problem|of (?:the |a |an )?(?:undirected |given |input )?graph(?! edges?\b))")
+COLOURED_PAIR = (r"(?:adjacent|neighbou?ring) (?:vertices|nodes)|(?:vertices|nodes) (?:joined|connected|linked) by an edge"
+                 r"|(?:both |two )?(?:endpoints|ends) of (?:each|every|any|an) edge")
+COLOURING_RULE = (rf"(?:{COLOURED_PAIR}) (?:(?!not |need )[a-z]+ ){{0,4}}(?:different|distinct) colou?rs?"
+                  rf"|(?:{COLOURED_PAIR}) (?:(?!not )[a-z]+ ){{0,2}}colou?red differently"
+                  rf"|no two (?:{COLOURED_PAIR}) (?:[a-z]+ ){{0,3}}(?:the same|a|one) colou?r"
+                  rf"|(?:{COLOURED_PAIR}) (?:[a-z]+ ){{0,2}}(?:not|cannot|never) (?:[a-z]+ ){{0,3}}(?:the same|a|one) colou?r")
+# Family evidence beyond the named "graph colouring", which the named graph model already counts.
+COLOURING_FAMILY = (r"(?:vertex|node) colou?ring|chromatic number|proper (?:vertex |node )?colou?rings?|minimum colou?ring|"
+                    + COLOURING_RULE)
+COLOUR_COUNT = (r"(?:minimi[sz]e|minimi[sz]ing|fewest|smallest|minimum|least|as few) (?:possible )?(?:the |total )?"
+                r"(?:number of )?(?:distinct |different )?colou?rs?|number of (?:distinct |different )?colou?rs?(?: used)?|colou?rs? used"
+                r"|num colou?rs|colou?r count|(?:determine|compute|find|minimi[sz]e) (?:the )?chromatic number"
+                r"|minimum (?:vertex |graph |node )?colou?ring|optimal (?:proper )?(?:vertex |graph |node )?colou?ring")
 
 # Each signal has a strength and one or more required terms. A signal counts once
 # per source, regardless of the number of matching words, keys, or instances.
@@ -64,6 +82,8 @@ FAMILIES = {
     ),
     "graph": (
         ("named graph model", 3, r"cliques?|vertex cover|independent set|graph colou?ring|steiner tree|spanning tree|max(?:imum)? cut|shortest path|dominating set"),
+        ("colouring model", 3, COLOURING_FAMILY),
+        ("colour witness", 2, r"(?:vertex|node) colou?rs?|colou?rs? (?:index |indices |labels? )?(?:of|for) (?:each |every |the |all )?(?:vertex|vertices|node|nodes)"),
         ("graph topology", 2, r"graphs?|vert(?:ex|ices)", r"edges?|adjacency|neighbors?", r"colors?|colours?|connected|components?|paths?|conflicts?|degrees?"),
     ),
     "inventory": (
@@ -189,6 +209,32 @@ STRUCTURAL_FEATURES = {
     ),
     "independent_set": ((r"(?:maximum|weighted|select|find|choose) (?:weight )?(?:an? )?independent set|independent set problem",),),
     "clique": ((r"(?:maximum|weighted|select|find|choose) (?:weight )?(?:an? )?clique|clique problem",),),
+    "graph_coloring": ((COLOURING_MODEL, COLOUR_COUNT), (COLOURING_RULE, COLOUR_COUNT)),
+    "colouring_variant": (
+        (r"(?:selective|partition|sum|bandwidth|equitable|list|edge|total|weighted|max|fractional|defective|robust|circular"
+         r"|harmonious|interval|bounded|capacitated|multi|acyclic|star|distance [0-9a-z]+|hypergraph|grundy|achromatic"
+         r"|complete|b|improper|balanced|fair|injective|radio|strong|conflict free|generali[sz]ed) (?:vertex |graph |node )?colou?ring"
+         r"|multicolou?ring|pre ?colou?r\w*|chromatic index|achromatic number|grundy number|l [0-9] [0-9] labell?ing",),
+        (r"colou?r\w*", r"(?:vertex|node) weights?|weights? (?:of|on) (?:the |each |every )?(?:vertex|vertices|node|nodes)"
+         r"|(?:each|every) (?:vertex|node) has an? (?:weight|cost)|(?:weight|cost) of (?:a |each |every |the )?colou?r(?: class)?"
+         r"|colou?r class (?:weights?|costs?)|colou?r costs?|colou?r [a-z] costs?|costs? (?:of|for) colou?ring"
+         r"|(?:edge|conflict|colou?r) penalt(?:y|ies)|penalt(?:y|ies) (?:for|on|of|per) (?:each |every |an? )?(?:edges?|conflicts?|colou?rs?)"),
+        (r"colou?r\w*", r"(?:exactly )?one (?:vertex|node) (?:from|per|of|in) (?:each|every|a) (?:cluster|partition|part|subset|group|component)"
+         r"|clusters? of (?:vertices|nodes)|(?:vertices|nodes) are partitioned into (?:[a-z0-9]+ )?(?:clusters|groups|parts|subsets|partitions)"),
+        (r"colou?r\w*", r"minimi[sz]\w* (?:the )?(?:total )?(?:number|count) of (?:monochromatic|conflicting|bad|violated) edges"
+         r"|minimi[sz]\w* (?:the )?(?:total )?(?:number of )?(?:colou?r )?conflicts|edges whose (?:two )?endpoints (?:share|have|receive|get) the same colou?r"
+         r"|(?:fixed|given) number of colou?rs|number of colou?rs (?:k )?is (?:fixed|given)"),
+        (r"colou?r\w*", r"(?:own|its|their) (?:list|set|subset) of (?:allowed |admissible |available |permitted )?colou?rs"
+         r"|lists? of (?:allowed|admissible|available|permitted) colou?rs|admissible colou?rs?|forbidden colou?rs?"),
+        (r"colou?r\w*", r"differ(?:s|ing)? by at least|(?:distance|separation|span) between colou?rs|sum of (?:the |all )?colou?rs"
+         r"|hyper ?edges?|hypergraph|complement(?:ary)? graph|distance (?:at most )?(?:2|two)|(?:every|each|any) (?:cycle|path)"
+         r"|maximi[sz]\w* (?:the )?(?:total )?(?:number of )?(?:distinct )?colou?rs|(?:maximum|largest) (?:possible )?number of colou?rs"
+         r"|at most [a-z0-9]+ neighbou?rs"),
+        (r"colou?r\w*", r"colou?r class(?:es)? (?:sizes?|capacit(?:y|ies)|cardinalit(?:y|ies))|sizes? of (?:the |any |each )?(?:two )?colou?r classes"
+         r"|colou?r class(?:es)? (?:[a-z]+ ){0,3}(?:at most|no more than|differ)"
+         r"|(?:at most|no more than) [a-z0-9]+ (?:vertices|nodes) (?:per|of each|with the same|in each|in any) colou?r"
+         r"|(?:used by|assigned to) at most [a-z0-9]+ (?:vertices|nodes)"),
+    ),
     "bin_packing": ((r"bin packing|fewest bins|minimum number of bins",),
                     (r"bin capacit(?:y|ies)", r"item sizes?|piece sizes?")),
     "geometric_packing": (

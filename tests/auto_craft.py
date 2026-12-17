@@ -157,6 +157,21 @@ class Integration(unittest.TestCase):
                 self.assertNotIn("api_guides", context(statement, stage="floor"))
                 self.assertNotIn("api_guides", context(statement, packages=[]))
 
+    def test_graph_colouring_guide_at_exact_pin(self):
+        statement = ("Graph coloring: color every vertex so that adjacent vertices receive different colors. "
+                     "Minimize the number of colors used.")
+        schema = "An undirected graph with num_vertices and an edge list."
+        data = context(statement, schema=schema, packages=["lp-ip-craft==0.39.0"])
+        self.assertIn("graph_coloring", data["classification"]["features"])
+        [guide] = data["api_guides"]
+        self.assertEqual((guide["id"], guide["version"]), ("graph-colouring", "0.39.0"))
+        self.assertIn("mode='colouring'", guide["guidance"])
+        for packages in (["lp-ip-craft==0.38.0"], ["lp-ip-craft==0.37.0"], []):
+            self.assertNotIn("api_guides", context(statement, schema=schema, packages=packages))
+        selective = context("Selective graph coloring: choose one vertex from each cluster and color the chosen "
+                            "vertices. Minimize the number of colors.", schema=schema, packages=["lp-ip-craft==0.39.0"])
+        self.assertNotIn("api_guides", selective)
+
     def test_stable_vrpddp_primary_and_short_budget(self):
         statement = CASES[0][1]
         schema = "Depot, vehicles, distance matrix and routes serving customers."

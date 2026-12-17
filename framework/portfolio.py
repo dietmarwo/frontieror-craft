@@ -124,6 +124,9 @@ SELECTION = ('integer', 'binary', 'binary_selection', 'conflicts', 'independent_
              'multidimensional')
 PARTITION = ('integer', 'binary', 'duty_partition', 'exact_partition')
 ASSIGNMENT = ('integer', 'binary', 'bin_packing', 'generalized_assignment', 'multidimensional', 'conflicts')
+# A colouring statement can name a clique as a lower bound. With both features,
+# only an explicit objective direction chooses between colouring and clique.
+COLOURING = ('graph_coloring', 'clique', 'conflicts', 'integer', 'binary')
 RECOURSE = ('integer', 'binary', 'two_stage', 'continuous_recourse', 'stochastic', 'scenarios', 'divisible')
 GENERIC_EXCLUSIONS = frozenset(ROUTING_UNCERTAINTY + (
     'stochastic', 'unrecognized_uncertainty', 'travel_uncertainty', 'two_stage',
@@ -136,6 +139,7 @@ MINIMIZATION = frozenset((
     'divisible-delivery-pickup', 'fixed-fleet-cvrp', 'rich-routing', 'pyvrp-routing', 'fixed-job-shop', 'duty-partition',
     'parallel-completion', 'parallel-load', 'project-rcpsp', 'project-calendar', 'nurse-roster',
     'cardinality-qp', 'shift-roster', 'partition-repair', 'scenario-recourse', 'period-routing', 'darp-routing',
+    'graph-colouring',
 )) | {strategy.id for strategy in SCHEDULING_STRATEGIES if strategy.id != 'tree-profit'}
 
 
@@ -225,9 +229,14 @@ CAPABILITIES = (
     Capability('partition-repair', 'lp-ip-craft', ('exact_cover',), 'Opt-in exact partition repair',
                'Supply an explicit exact-cover pool. Keep a checked feasible partition and a fallback if repair stalls.',
                supports=PARTITION, pins=LP_PINS, requires_any=('duty_partition', 'exact_partition')),
+    Capability('graph-colouring', 'lp-ip-craft', ('graph', 'integer', 'assignment'), 'Minimum graph colouring',
+               'Give every vertex every colour with unit opening costs and the edges as conflicts. '
+               'Recount colours and recheck every edge after decoding.',
+               requires=('graph_coloring',), supports=COLOURING, pins=('0.39.0',)),
     Capability('binary-clique', 'lp-ip-craft', ('graph', 'integer'), 'Maximum weighted clique',
                'Supply allowed clique edges and nonnegative vertex weights for a maximization objective.',
-               requires=('clique',), supports=('clique', 'integer', 'binary', 'binary_selection'), pins=LP_PINS),
+               requires=('clique',), supports=('clique', 'integer', 'binary', 'binary_selection', 'graph_coloring'),
+               pins=LP_PINS),
     Capability('cardinality-qp', 'highspy', ('linear', 'integer'), 'Convex quadratic optimization on limited supports',
                'Fix excluded positions to zero, solve the convex continuous model and try one-for-one exchanges.',
                requires=('cardinality_qp', 'quadratic'), supports=('cardinality_qp', 'nonlinear', 'quadratic', 'divisible'),
@@ -307,6 +316,13 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
         floor += (' For plain 0-1 knapsack with nonnegative integer weights and integer capacity, '
                   'use exact descending-capacity dynamic programming with witness recovery when '
                   'items times (capacity + 1) is at most 500,000 and the floor deadline allows it.')
+    if (not uncertain and 'graph_coloring' in features and 'colouring_variant' not in features
+            and profile.get('objective') != 'maximize'
+            and ('clique' not in features or profile.get('objective') == 'minimize')):
+        floor += (' For pure graph colouring, use DSATUR: repeatedly colour the uncoloured vertex with the most '
+                  'distinct neighbour colours, ties by degree, with the smallest colour no neighbour uses. '
+                  'Update neighbour colour sets incrementally. On very large graphs or short limits, '
+                  'colour greedily in descending degree order instead.')
     python = dict(id='construct-and-improve', backend='python', method=method,
                   reason='A standalone construction can yield a complete witness before spending time on improvement.')
     optional = {}
@@ -326,6 +342,9 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
                 continue
             if ((option.id in MINIMIZATION and profile.get('objective') == 'maximize')
                     or (option.id in ('binary-clique', 'tree-profit') and profile.get('objective') == 'minimize')):
+                continue
+            if (option.id in ('graph-colouring', 'binary-clique') and features.issuperset(('clique', 'graph_coloring'))
+                    and profile.get('objective') not in ('minimize', 'maximize')):
                 continue
             if option.supports is None and features.intersection(GENERIC_EXCLUSIONS):
                 continue

@@ -200,6 +200,38 @@ class WheelSmoke(unittest.TestCase):
         self.assertNotEqual(heuristic.stop_reason, "proved")
         self.assertEqual(weighted.check(heuristic.selected_ids), heuristic.objective)
 
+    @unittest.skipUnless(version("lp-ip-craft") == "0.39.0", "colouring starts at 0.39.0")
+    def test_graph_colouring_guide_steps(self):
+        # The steps of the graph-colouring guide on string vertex IDs with duplicate edges.
+        import random
+        rng = random.Random(5)
+        names = [f"v{i}" for i in range(60)]
+        raw = [(rng.choice(names), rng.choice(names)) for _ in range(400)]
+        raw = [(a, b) for a, b in raw if a != b] + [("v0", "v1"), ("v1", "v0")]
+        index = {name: i for i, name in enumerate(names)}
+        edges = sorted({tuple(sorted((index[a], index[b]))) for a, b in raw})
+        n = len(names)
+        neighbours = [set() for _ in range(n)]
+        for a, b in edges:
+            neighbours[a].add(b)
+            neighbours[b].add(a)
+        floor = [None] * n
+        for vertex in sorted(range(n), key=lambda v: -len(neighbours[v])):
+            used = {floor[u] for u in neighbours[vertex]}
+            floor[vertex] = next(c for c in range(n) if c not in used)
+        model = lp.AssignmentModel(n, n, open_costs=[1] * n, conflicts=edges)
+        result = lp.solve_assignment(model, start=floor, mode="colouring",
+                                     limits=lp.AssignmentLimits(time_limit_seconds=0.5))
+        self.assertIsNotNone(result.assignment)
+        labels = {}
+        colours = {names[v]: labels.setdefault(c, len(labels)) for v, c in enumerate(result.assignment)}
+        self.assertTrue(all(colours[a] != colours[b] for a, b in raw))
+        self.assertEqual(len(labels), result.objective)
+        self.assertLessEqual(result.objective, len(set(floor)))
+        self.assertLessEqual(result.diagnostics["lower_bound"], result.objective)
+        if result.stop_reason == "proved":
+            self.assertEqual(result.diagnostics["lower_bound"], result.objective)
+
     def test_partition_opt_in_and_fallback(self):
         snapshot = lp.PartitionSnapshot("cover", 0, [10, 20], [71, 83, 95],
                                         [0, 1, 2, 4], [0, 1, 0, 1], [5, 8, 9], [71, 83])
