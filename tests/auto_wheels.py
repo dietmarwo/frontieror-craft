@@ -24,7 +24,7 @@ def box(objective, upper, *, sense="minimize"):
 
 
 class WheelSmoke(unittest.TestCase):
-    @unittest.skipUnless(version("vrp-craft") in ("0.6.0", "0.6.1"), "dial-a-ride API starts at vrp-craft 0.6.0")
+    @unittest.skipUnless(version("vrp-craft") in ("0.6.0", "0.6.1", "0.6.2"), "dial-a-ride API starts at vrp-craft 0.6.0")
     def test_darp_checked_warm_start(self):
         from vrp_craft import darp
 

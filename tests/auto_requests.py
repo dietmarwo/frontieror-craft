@@ -205,7 +205,7 @@ def test_api_guides():
     ]
     assert [guide["guidance"] for guide in latest] == [guide["guidance"] for guide in current]
     assert "api_guides" not in context(packages=["vrp-craft==0.5.1", "scheduling-craft==0.1.2"])
-    assert "api_guides" not in context(packages=["vrp-craft==0.6.2", "scheduling-craft==0.1.2"])
+    assert "api_guides" not in context(packages=["vrp-craft==0.6.3", "scheduling-craft==0.2.1"])
     # Release 0.6.1 of vrp-craft changes speed and proof handling only: its guide equals 0.6.0's.
     speed = context(packages=["lp-ip-craft==0.37.0", "vrp-craft==0.6.1", "scheduling-craft==0.1.0"])["api_guides"]
     assert [(guide["id"], guide["version"]) for guide in speed] == [
@@ -213,6 +213,13 @@ def test_api_guides():
         ("quadratic-selection", "0.37.0"),
     ]
     assert [guide["guidance"] for guide in speed] == [guide["guidance"] for guide in latest]
+    # Release 0.6.2 makes the iterated local search faster with identical answers at fixed work.
+    faster = context(packages=["lp-ip-craft==0.37.0", "vrp-craft==0.6.2", "scheduling-craft==0.1.0"])["api_guides"]
+    assert [(guide["id"], guide["version"]) for guide in faster] == [
+        ("divisible-delivery-pickup", "0.6.2"), ("parallel-load", "0.1.0"),
+        ("quadratic-selection", "0.37.0"),
+    ]
+    assert [guide["guidance"] for guide in faster] == [guide["guidance"] for guide in speed]
     # LP-IP-craft 0.39.0 keeps the 0.38.0 text and appends the note on its new stop reason.
     lp_old = context(packages=["lp-ip-craft==0.38.0"])["api_guides"]
     lp_new = context(packages=["lp-ip-craft==0.39.0"])["api_guides"]
@@ -224,6 +231,10 @@ def test_api_guides():
     time_only = context(packages=["scheduling-craft==0.1.1"])["api_guides"][0]
     assert "max_moves=None" in time_only["guidance"] and "max_moves=work" not in time_only["guidance"]
     assert "max_moves=None" not in current[1]["guidance"]
+    # scheduling-craft 0.2.0 keeps the time-only call of 0.1.1. This model has no native search.
+    searches = context(packages=["scheduling-craft==0.2.0"])["api_guides"][0]
+    assert (searches["id"], searches["version"]) == (time_only["id"], "0.2.0")
+    assert searches["guidance"] == time_only["guidance"]
     assert "api_guides" not in context(portfolio=PORTFOLIO)
 
 

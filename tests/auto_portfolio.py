@@ -37,7 +37,7 @@ class PortfolioTests(unittest.TestCase):
                 self.assertEqual(candidate_guides(plan, [bad_pin]), [])
         self.assertEqual(backends(select(problem, packages, 10)), ['python', 'pyvrp'])
         self.assertEqual(backends(select({**problem, 'objective': 'maximize'}, packages, 60)), ['python'])
-        for pin in ('0.6.1', '0.6.0', '0.5.0', '0.4.0'):
+        for pin in ('0.6.2', '0.6.1', '0.6.0', '0.5.0', '0.4.0'):
             both = [f'vrp-craft=={pin}', 'pyvrp==0.14.1']
             common = profile('routing', 'time_windows', 'route_duration', 'service_times')
             self.assertEqual(backends(select(common, both, 60)), ['pyvrp', 'vrp-craft', 'python'])
@@ -82,7 +82,7 @@ class PortfolioTests(unittest.TestCase):
 
     def test_tour_oracle_is_only_an_alternative_for_supported_outer_decisions(self):
         for feature in ('visit_groups', 'period_routing'):
-            for pin in ('0.5.0', '0.6.0', '0.6.1'):
+            for pin in ('0.5.0', '0.6.0', '0.6.1', '0.6.2'):
                 with self.subTest(feature=feature, pin=pin):
                     packages = [f'vrp-craft=={pin}']
                     problem = profile('routing', 'symmetric_costs', feature)
@@ -165,19 +165,22 @@ class PortfolioTests(unittest.TestCase):
         for pins in (['vrp-craft==0.4.0', 'scheduling-craft==0.1.0a4', 'lp-ip-craft==0.37.0'],
                      ['vrp-craft==0.5.0', 'scheduling-craft==0.1.0', 'lp-ip-craft==0.37.0'],
                      ['vrp-craft==0.6.0', 'scheduling-craft==0.1.0', 'lp-ip-craft==0.37.0'],
-                     ['vrp-craft==0.6.1', 'scheduling-craft==0.1.1', 'lp-ip-craft==0.39.0']):
+                     ['vrp-craft==0.6.1', 'scheduling-craft==0.1.1', 'lp-ip-craft==0.39.0'],
+                     ['vrp-craft==0.6.2', 'scheduling-craft==0.2.0', 'lp-ip-craft==0.39.0']):
             with self.subTest(pins=pins):
                 self.check_pinned_strategies(pins)
 
     def test_unknown_newer_pins_get_no_specialized_strategy(self):
         problem = profile('routing', 'required_edges', 'heterogeneous_fleet')
-        for unknown in ('vrp-craft==0.5.1', 'vrp-craft==0.6.2'):
+        for unknown in ('vrp-craft==0.5.1', 'vrp-craft==0.6.3'):
             plan = select(problem, [unknown], 60)
             self.assertEqual(backends(plan), ['python'])
-            self.assertTrue(any('vrp-craft==0.6.1' in risk for risk in plan['risks']))
+            self.assertTrue(any('vrp-craft==0.6.2' in risk for risk in plan['risks']))
         shop = profile('scheduling', 'integer', 'job_shop', 'weighted_tardiness')
-        self.assertEqual(backends(select(shop, ['scheduling-craft==0.1.1'], 60)), ['scheduling-craft', 'python'])
-        self.assertEqual(backends(select(shop, ['scheduling-craft==0.1.2'], 60)), ['python'])
+        for known in ('0.1.1', '0.2.0'):
+            self.assertEqual(backends(select(shop, [f'scheduling-craft=={known}'], 60)), ['scheduling-craft', 'python'])
+        for unknown in ('0.1.2', '0.2.1'):
+            self.assertEqual(backends(select(shop, [f'scheduling-craft=={unknown}'], 60)), ['python'])
 
     def check_pinned_strategies(self, pins):
         cases = (
