@@ -118,7 +118,7 @@ ROUTING_UNCERTAINTY = ('robust', 'robust_capacity', 'budgeted_uncertainty', 'dem
 ROUTING_CONTRADICTIONS = (('fixed_fleet', 'unlimited_fleet'), ('homogeneous_fleet', 'heterogeneous_fleet'),
                           ('single_depot', 'multiple_depots'), ('symmetric_costs', 'asymmetric_costs'))
 SCHEDULING_PINS = ('0.1.0', '0.1.1', '0.1.0a4', '0.1.0-alpha.4')
-LP_PINS = ('0.37.0', '0.38.0')
+LP_PINS = ('0.37.0', '0.38.0', '0.39.0')
 SELECTION_FAMILIES = ('knapsack', 'integer', 'graph', 'packing', 'assignment')
 SELECTION = ('integer', 'binary', 'binary_selection', 'conflicts', 'independent_set', 'set_packing',
              'multidimensional')
@@ -159,12 +159,12 @@ CAPABILITIES = (
                requires=('separate_pickup_delivery', 'unlimited_fleet'),
                supports=EUCLIDEAN + ('pickup_delivery', 'separate_pickup_delivery', 'unlimited_fleet', 'divisible',
                          'symmetric_costs', 'integer', 'single_depot', 'homogeneous_fleet'),
-               pins=('0.6.0', '0.5.0', '0.4.0', '0.3.0', '0.4.0a1', '0.4.0-alpha.1')),
+               pins=('0.6.1', '0.6.0', '0.5.0', '0.4.0', '0.3.0', '0.4.0a1', '0.4.0-alpha.1')),
     Capability('darp-routing', 'vrp-craft', ('routing',), 'Continuous-time dial-a-ride with homogeneous vehicles',
                'Improve a checked paired solution when travel is Euclidean and vehicle, route and ride limits '
                'fit the common depot and fleet model.',
                requires=('paired_pickup_delivery', 'time_windows', 'homogeneous_fleet', 'euclidean_travel'),
-               supports=DARP, pins=('0.6.0',), requires_any=('ride_time', 'route_duration')),
+               supports=DARP, pins=('0.6.1', '0.6.0'), requires_any=('ride_time', 'route_duration')),
     Capability('fixed-fleet-cvrp', 'vrp-craft', ('routing',), 'Fixed-fleet capacitated route search',
                'The dispatch solver fits a single depot, symmetric costs, a uniform fixed fleet and mandatory '
                'single-visit customers. Check that the instance satisfies all four requirements.',
@@ -172,7 +172,7 @@ CAPABILITIES = (
     Capability('rich-routing', 'vrp-craft', ('routing',), 'Rich routing with mode-aware insertion and exchange',
                'Use closed, single-trip routes to combine hard service-start windows, per-vehicle capacities '
                'or required road services. For robust capacity, match the route-load uncertainty definition.',
-               supports=ROUTING_RICH + ROUTING_UNCERTAINTY, pins=('0.6.0', '0.5.0', '0.4.0'),
+               supports=ROUTING_RICH + ROUTING_UNCERTAINTY, pins=('0.6.1', '0.6.0', '0.5.0', '0.4.0'),
                requires_any=('time_windows', 'required_edges', 'heterogeneous_fleet', 'robust_capacity')),
     Capability('rich-routing', 'vrp-craft', ('routing',), 'Rich routing with mode-aware insertion and exchange',
                'Use closed, single-trip routes with hard service-start windows, per-vehicle capacities '
@@ -181,7 +181,7 @@ CAPABILITIES = (
     Capability('tour-oracle', 'vrp-craft', ('routing',), 'Cached single-tour cost for a fixed subset',
                'Price an already selected subset using symmetric travel costs and a single depot. '
                'Check coverage and cache by subset only within a fixed cost and depot profile.',
-               supports=TOUR_ROUTING, pins=('0.6.0', '0.5.0'), requires_any=('period_routing', 'visit_groups')),
+               supports=TOUR_ROUTING, pins=('0.6.1', '0.6.0', '0.5.0'), requires_any=('period_routing', 'visit_groups')),
     Capability('fixed-job-shop', 'scheduling-craft', ('scheduling',), 'Fixed-machine weighted-tardiness job shop',
                'The declared build supports ordered operations on fixed resources with release '
                'dates and weighted tardiness. Match the objective and integer time representation.',

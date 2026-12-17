@@ -71,9 +71,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lp: ["0.37.0", "0.38.0"]
+        include:
+          # The Practice 15 pins with each LP-IP-craft release, then the next pin set.
+          - {lp: "0.37.0", vrp: "0.6.0", sched: "0.1.0"}
+          - {lp: "0.38.0", vrp: "0.6.0", sched: "0.1.0"}
+          - {lp: "0.39.0", vrp: "0.6.1", sched: "0.1.1"}
     env:
       LP_IP_CRAFT_VERSION: ${{ matrix.lp }}
+      VRP_CRAFT_VERSION: ${{ matrix.vrp }}
+      SCHEDULING_CRAFT_VERSION: ${{ matrix.sched }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -84,8 +90,11 @@ jobs:
       - name: Check declared solver versions and native calls
         run: |
           export CRAFT_REQUIREMENTS="$RUNNER_TEMP/craft.txt"
-          sed "s/^lp-ip-craft==.*/lp-ip-craft==$LP_IP_CRAFT_VERSION/" tests/requirements-craft.txt > "$CRAFT_REQUIREMENTS"
-          python -m pip install --only-binary=:all: -r "$CRAFT_REQUIREMENTS" "scheduling-craft[cp,mip]==0.1.0"
+          sed -e "s/^lp-ip-craft==.*/lp-ip-craft==$LP_IP_CRAFT_VERSION/" \
+              -e "s/^vrp-craft==.*/vrp-craft==$VRP_CRAFT_VERSION/" \
+              -e "s/^scheduling-craft==.*/scheduling-craft==$SCHEDULING_CRAFT_VERSION/" \
+              tests/requirements-craft.txt > "$CRAFT_REQUIREMENTS"
+          python -m pip install --only-binary=:all: -r "$CRAFT_REQUIREMENTS" "scheduling-craft[cp,mip]==$SCHEDULING_CRAFT_VERSION"
           python -m pip check
           python -B tests/auto_wheels.py
           python -B tests/auto_craft.py

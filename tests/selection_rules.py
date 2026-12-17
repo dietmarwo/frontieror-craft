@@ -35,6 +35,11 @@ class SelectionRules(unittest.TestCase):
         text = candidate_guides(select(p, pins, 60), pins)[0]["guidance"]
         for token in ("500 items", "30%", "as start", "better checked answer"):
             self.assertIn(token, text)
+        self.assertNotIn("'completed'", text)
+        pins[0] = "lp-ip-craft==0.39.0"
+        newer = candidate_guides(select(p, pins, 60), pins)[0]["guidance"]
+        for token in ("500 items", "30%", "as start", "better checked answer", "'completed'"):
+            self.assertIn(token, newer)
 
     def test_support_swap(self):
         import highspy as hp

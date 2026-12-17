@@ -96,13 +96,21 @@ Use a fresh work directory containing the imported tasks. The package declaratio
 
 ```sh
 python -B framework/auto.py --root "$work" plan \
-  --package lp-ip-craft==0.37.0 \
-  --package vrp-craft==0.6.0 \
-  --package scheduling-craft==0.1.0
+  --package lp-ip-craft==0.39.0 \
+  --package vrp-craft==0.6.1 \
+  --package scheduling-craft==0.1.1
 python -B framework/auto.py --root "$work" run
 ```
 
-The guides accept `vrp-craft` 0.6.0, 0.5.0 and 0.4.0, `scheduling-craft` 0.1.1, 0.1.0 and 0.1.0a4, and `lp-ip-craft` 0.38.0 and 0.37.0. The direct native MIP smoke test runs on both released LP-IP-craft wheels. The scheduling-craft 0.1.1 guide describes a withheld candidate and needs a matching release before use. Any other version gets no specialized strategy and no guide. Guides also cover image packages at exact pins: `routing-dimensions` for `ortools` 9.15.6755, and `period-routing` and `cardinality-qp` for `highspy` 1.15.1. The 38 scheduling models without an earlier guide have one from `scheduling-craft` 0.1.0 on; the four that need `numpy`, `scipy` and `highspy` get theirs only when all three are declared. With the newer pins, the delivery-and-pickup guide also describes the paired search `strategy='dual'`, and every scheduling guide says how to keep the default work cap from ending a search early. With `vrp-craft` 0.6.0 the guides of the earlier strategies are the same as with 0.5.0, and 0.6.0 also enables the dial-a-ride guide (`darp-routing`). Guidance of every earlier guide is unchanged for the older pins. The `pyvrp-routing` guide requires `pyvrp==0.14.1` and covers minimization for compatible point visits with vehicle capacities, time windows, service times, route duration, vehicle types, multiple depots, optional visit penalties and asymmetric costs.
+These are the newest pins with guides. To replay Practice 15, declare `lp-ip-craft==0.37.0`, `vrp-craft==0.6.0` and `scheduling-craft==0.1.0` instead; these are the lines of `tests/requirements-craft.txt`.
+
+The guides accept `vrp-craft` 0.6.1, 0.6.0, 0.5.0 and 0.4.0, `scheduling-craft` 0.1.1, 0.1.0 and 0.1.0a4, and `lp-ip-craft` 0.39.0, 0.38.0 and 0.37.0. The direct native MIP smoke test runs on all three LP-IP-craft wheels. With `vrp-craft` 0.6.1, which changes only speed and proof handling, every guide reads as with 0.6.0. With `lp-ip-craft` 0.39.0 the guides read as with 0.38.0. The selection, quadratic-selection, clique and assignment guides then add three notes:
+
+- the new stop reason `completed`, which is not a proof;
+- the sparse clique mode for graphs above 32,768 vertices;
+- the graph colouring mode for pure conflict colouring.
+
+The guides of `scheduling-craft` 0.1.1, released on 16 December, describe its time-only search. Any other version gets no specialized strategy and no guide. Guides also cover image packages at exact pins: `routing-dimensions` for `ortools` 9.15.6755, and `period-routing` and `cardinality-qp` for `highspy` 1.15.1. The 38 scheduling models without an earlier guide have one from `scheduling-craft` 0.1.0 on; the four that need `numpy`, `scipy` and `highspy` get theirs only when all three are declared. With the newer pins, the delivery-and-pickup guide also describes the paired search `strategy='dual'`, and every scheduling guide says how to keep the default work cap from ending a search early. With `vrp-craft` 0.6.0 the guides of the earlier strategies are the same as with 0.5.0, and 0.6.0 also enables the dial-a-ride guide (`darp-routing`). Guidance of every earlier guide is unchanged for the older pins. The `pyvrp-routing` guide requires `pyvrp==0.14.1` and covers minimization for compatible point visits with vehicle capacities, time windows, service times, route duration, vehicle types, multiple depots, optional visit penalties and asymmetric costs.
 
 The planner uses only the declared packages. It never inspects the local installation. Check the primary strategy and alternatives in `automation/SLUG/plan.json`. In the model workflow, the candidate's `chat.json` carries `api_guides` in the user message for matching strategies and exact versions, including alternatives. The guides explain how to translate inputs, check native results and bound search time. A repair receives the same API guidance. The floor uses the standard library and receives no API guide.
 
@@ -136,7 +144,7 @@ Keep exact pins for installation, guide selection and replay. Generated solvers 
 
 The reply and assembly checks reject common version comparisons, membership and prefix tests in solver source. They allow version logging and a test whether version metadata exists (`is None`), track rebinding of names in functions, loops, comprehensions and unpacking, and leave published checkers untouched. This syntactic check cannot establish which branch ran. Test every adapter with an eligible instance and a missing backend. Use a fresh workspace with the new framework hashes. Keep the previous checkout for historical replay.
 
-CI runs the three wheel tests above for each LP pin. The `open-source-wheels` job installs `ortools==9.15.6755` and `pyvrp==0.14.1` and runs `python -B tests/auto_open_source_wheels.py` for known-answer routing calls. For a local second environment set `CRAFT_REQUIREMENTS` to the path of a copy of `tests/requirements-craft.txt` with just the LP pin changed to 0.38.0. Install that same file with `python -m pip install --only-binary=:all: -r "$CRAFT_REQUIREMENTS"`, run `python -m pip check` and repeat the three tests with the variable exported.
+CI runs the three wheel tests above for three pin sets: the Practice 15 pins with LP-IP-craft 0.37.0 and with 0.38.0, and the newest set (`lp-ip-craft==0.39.0`, `vrp-craft==0.6.1`, `scheduling-craft==0.1.1`). The `open-source-wheels` job installs `ortools==9.15.6755` and `pyvrp==0.14.1` and runs `python -B tests/auto_open_source_wheels.py` for known-answer routing calls. For a local second environment set `CRAFT_REQUIREMENTS` to the path of a copy of `tests/requirements-craft.txt` with the pins changed, for example to the newest set. Install that same file with `python -m pip install --only-binary=:all: -r "$CRAFT_REQUIREMENTS"`, run `python -m pip check` and repeat the three tests with the variable exported.
 
 ### Sources and tests
 

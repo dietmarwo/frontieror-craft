@@ -24,7 +24,7 @@ def box(objective, upper, *, sense="minimize"):
 
 
 class WheelSmoke(unittest.TestCase):
-    @unittest.skipUnless(version("vrp-craft") == "0.6.0", "dial-a-ride API starts at vrp-craft 0.6.0")
+    @unittest.skipUnless(version("vrp-craft") in ("0.6.0", "0.6.1"), "dial-a-ride API starts at vrp-craft 0.6.0")
     def test_darp_checked_warm_start(self):
         from vrp_craft import darp
 
@@ -175,6 +175,30 @@ class WheelSmoke(unittest.TestCase):
         self.assertEqual(sorted(sum(weights[item] for item in items) for items in result.bins().values()),
                          [4, 4])
         self.assertEqual(result.objective, 2)
+
+    @unittest.skipUnless(version("lp-ip-craft") == "0.39.0", "colouring and sparse cliques start at 0.39.0")
+    def test_colouring_and_sparse_clique(self):
+        # The calls that the 0.39.0 binary-assignment and binary-clique guides describe.
+        n = 5
+        cycle = [(i, (i + 1) % n) for i in range(n)]
+        model = lp.AssignmentModel(n, n, open_costs=[1] * n, conflicts=cycle)
+        result = lp.solve_assignment(model, mode="colouring",
+                                     limits=lp.AssignmentLimits(time_limit_seconds=1.0))
+        self.assertEqual(result.objective, 3)
+        self.assertEqual(model.check(result.assignment), result.objective)
+        self.assertEqual(result.stop_reason, "proved")
+        self.assertEqual(result.diagnostics["lower_bound"], result.objective)
+        edges = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] + [(i, i + 1) for i in range(4, 39)]
+        clique = lp.SelectionModel([1.0] * 40, sense="maximize", clique_edges=edges, clique_mode="sparse")
+        found = lp.solve_selection(clique, limits=lp.SelectionLimits(time_limit_seconds=1.0))
+        self.assertEqual(sorted(found.selected_ids), [0, 1, 2, 3])
+        self.assertEqual((found.stop_reason, found.bound), ("proved", 4))
+        weighted = lp.SelectionModel([1.0] * 40, sense="maximize", clique_edges=edges, clique_mode="sparse",
+                                     quadratic=[(0, 1, 0.5)])
+        heuristic = lp.solve_selection(weighted, limits=lp.SelectionLimits(time_limit_seconds=0.3))
+        self.assertIsNone(heuristic.bound)
+        self.assertNotEqual(heuristic.stop_reason, "proved")
+        self.assertEqual(weighted.check(heuristic.selected_ids), heuristic.objective)
 
     def test_partition_opt_in_and_fallback(self):
         snapshot = lp.PartitionSnapshot("cover", 0, [10, 20], [71, 83, 95],
