@@ -345,7 +345,9 @@ class SchedulingGuideTests(unittest.TestCase):
                     pins[1] = pkg
                 elif external == "absent":
                     del pins[1]
-                return candidate_guides(selected, pins, seconds=seconds)[0]["guidance"]
+                # A version without a guide for this model gives no advice at all.
+                guides = candidate_guides(selected, pins, seconds=seconds)
+                return guides[0]["guidance"] if guides else ""
             with self.subTest(key=key):
                 self.assertIn(solver + " in a second process", advice(version="0.1.1"))
                 self.assertIn(scope, advice(version="0.1.1"))
@@ -353,7 +355,8 @@ class SchedulingGuideTests(unittest.TestCase):
                 for seconds in (10, 59):
                     self.assertNotIn(scope, advice(version="0.1.1", seconds=seconds))
                 if pkg == "highspy":
-                    self.assertNotIn(scope, advice(external="1.16.1"))
+                    for older in ("0.1.0", "0.1.0a4"):
+                        self.assertNotIn(scope, advice(version=older, external="1.16.1"))
                 for declaration in (None, "absent"):
                     self.assertNotIn(scope, advice(version="0.1.1", external=declaration))
                 self.assertNotIn(scope, advice(version="0.1.1", external="0.0.1"))

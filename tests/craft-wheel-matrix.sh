@@ -12,11 +12,14 @@ if [[ ${1:-} == base ]]; then
 fi
 
 case "${1:-}" in
+  # P rows: the historical pins with the HiGHS of the competition image.
+  P37) pins=requirements-craft.txt; highs=1.15.1 ;;
+  P38) pins=requirements-craft-h38.txt; highs=1.15.1 ;;
   H37) pins=requirements-craft.txt; highs=1.16.1 ;;
   H38) pins=requirements-craft-h38.txt; highs=1.16.1 ;;
   C15) pins=requirements-craft-current.txt; highs=1.15.1 ;;
   C16) pins=requirements-craft-current.txt; highs=1.16.1 ;;
-  *) echo "Usage: $0 {base|H37|H38|C15|C16}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {base|P37|P38|H37|H38|C15|C16}" >&2; exit 2 ;;
 esac
 export CRAFT_REQUIREMENTS="$root/tests/$pins"
 schedule_pin=$(sed -n 's/^scheduling-craft==//p' "$CRAFT_REQUIREMENTS")

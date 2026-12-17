@@ -46,9 +46,10 @@ class SelectionRules(unittest.TestCase):
         pins[1] = "highspy==1.16.1"
         upgraded = candidate_guides(select(p, pins, 60), pins)[0]["guidance"]
         self.assertEqual(upgraded, newer)
-        pins[0] = "lp-ip-craft==0.38.0"
-        historical = candidate_guides(select(p, pins, 60), pins)[0]["guidance"]
-        self.assertNotIn("500 items", historical)
+        for older in ("0.38.0", "0.37.0"):
+            pins[0] = "lp-ip-craft==" + older
+            historical = candidate_guides(select(p, pins, 60), pins)[0]["guidance"]
+            self.assertNotIn("500 items", historical)
 
     def test_support_swap(self):
         import highspy as hp
