@@ -7,9 +7,9 @@ from scheduling_strategies import MIP_PACKAGES, SCHEDULING_GUIDE_PINS, STRATEGIE
 
 # Each backend lists the exact pins its guides were checked against, newest first.
 # Guidance for an older pin stays byte-identical, so recorded requests replay.
-ROUTING = ("vrp-craft", ("0.6.0", "0.5.0", "0.4.0"))
+ROUTING = ("vrp-craft", ("0.6.1", "0.6.0", "0.5.0", "0.4.0"))
 SCHEDULING = ("scheduling-craft", ("0.1.1", "0.1.0", "0.1.0a4"))
-LINEAR = ("lp-ip-craft", ("0.38.0", "0.37.0"))
+LINEAR = ("lp-ip-craft", ("0.39.0", "0.38.0", "0.37.0"))
 
 COMMON = (
     "Keep floor dependency-free. Import inside improve, reserve time for mapping and validation, "
@@ -34,10 +34,15 @@ DUAL_SEARCH = (
         "stats['ils_workers'] for each search's mode, cost and iterations. Any other workers "
         "count for 'dual' raises ValueError. Keep the cheaper checked answer of floor and solver.")
 # Release 0.6.0 adds only opt-in experiments that did not beat strategy='dual', and every
-# 0.5.0 call behaves identically, so its guide carries the 0.5.0 text unchanged.
+# 0.5.0 call behaves identically, so its guide carries the 0.5.0 text unchanged. Release 0.6.1
+# changes speed and proof handling only, with the same calls and result keys as 0.6.0.
+COMPLETED_STOP = (
+    " A kernel search that ends on its own before any limit reports stop_reason 'completed', "
+    "which is not a proof. Only stop_reason 'proved' certifies optimality.")
 RELEASE_NOTES = {
     ("divisible-delivery-pickup", "0.5.0"): DUAL_SEARCH,
     ("divisible-delivery-pickup", "0.6.0"): DUAL_SEARCH,
+    ("divisible-delivery-pickup", "0.6.1"): DUAL_SEARCH,
     ("scheduling-craft", "0.1.1"): (
         " For a time-only search pass max_moves=None with finite positive seconds and a validation reserve. "
         "Use an explicit integer work limit for reproducible fixed-work tests."),
@@ -47,13 +52,30 @@ RELEASE_NOTES = {
         "time, and test result.stop_reason: 'work_limit' with time left means the cap was too "
         "low, so continue from result.solution with scheduling_craft.improve."),
 }
+# LP-IP-craft 0.39.0 adds sparse cliques, a graph colouring mode and a stop reason. These notes
+# follow the usage text of their guide.
+KERNEL_NOTES = {
+    ("binary-selection", "0.39.0"): COMPLETED_STOP,
+    ("quadratic-selection", "0.39.0"): COMPLETED_STOP,
+    ("binary-clique", "0.39.0"): (
+        " For more than 32,768 vertices, up to two million, pass clique_mode='sparse' to SelectionModel; "
+        "it stores adjacency lists. With quadratic edge weights in sparse mode the result has bound None "
+        "and claims no optimality." + COMPLETED_STOP),
+    ("binary-assignment", "0.39.0"): (
+        " For pure graph colouring, where every vertex takes one colour, any colour is allowed, adjacent "
+        "vertices differ and the number of colours used is minimized, use AssignmentModel(n, n, "
+        "open_costs=[1] * n, conflicts=edges) and solve_assignment(model, mode='colouring', "
+        "limits=AssignmentLimits(time_limit_seconds=remaining)). Its stop_reason is 'proved' only when "
+        "the colour count equals diagnostics['lower_bound']. Selective colouring, one vertex per cluster, "
+        "is outside this mode." + COMPLETED_STOP),
+}
 SELECTION = (
     " Use lp_ip_craft.solve_selection with SelectionLimits(time_limit_seconds=remaining, "
     "max_work=work) and start as selected IDs. Decode result.selected_ids and check through "
     "model.check. Row and edge indices are positions even when results use custom IDs."
 )
 GUIDES = {
-    "darp-routing": (("vrp-craft", ("0.6.0",)),
+    "darp-routing": (("vrp-craft", ("0.6.1", "0.6.0")),
         "Use vrp_craft.darp for a homogeneous fleet with colocated depots, Euclidean travel time and cost, "
         "and a common ride limit and route duration. Map pickup i to 1..n, its delivery to i+n, "
         "depots to 0 and 2n+1, and include signed integer loads, service durations and service-start windows. "
@@ -73,7 +95,7 @@ GUIDES = {
         "and keep the best complete checked plan. Optionally collect feasible routes and run bounded "
         "set partitioning within a period for fixed visits and quantities. Model stochastic demand, "
         "multi-plant production set-ups or maritime travel times explicitly before applying this deterministic pattern."),
-    "tour-oracle": (("vrp-craft", ("0.6.0", "0.5.0")),
+    "tour-oracle": (("vrp-craft", ("0.6.1", "0.6.0", "0.5.0")),
         "For a fixed subset and a single depot, build vrp_craft.Instance.from_matrix once using a symmetric "
         "integer matrix with the depot in position zero and integer IDs, demands and capacity. "
         "Use vrp_craft.solve(instance, exact_routes=1, iterations=20, threads=1) for short fixed-work calls; "
@@ -266,12 +288,13 @@ def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, fea
             if version == "0.1.1":
                 search = search.replace("max_moves=work", "max_moves=None")
             guidance += search + RELEASE_NOTES.get((backend, version), "")
-        if (identifier == "binary-selection" and version == "0.38.0"
+        if (identifier == "binary-selection" and version in ("0.38.0", "0.39.0")
                 and declared.get("highspy") == "1.15.1"):
             guidance += (" For one capacity row with conflicts and at most 500 items, give HiGHS up to "
                          "30% of the available search time first. Check its incumbent and pass selected "
                          "IDs as start to the kernel for the remaining budget. Keep the better checked answer.")
         if identifier in ("binary-selection", "binary-clique", "quadratic-selection"):
             guidance += SELECTION
+        guidance += KERNEL_NOTES.get((identifier, version), "")
         guides.append(dict(id=identifier, backend=backend, version=version, guidance=guidance + " " + COMMON))
     return guides
