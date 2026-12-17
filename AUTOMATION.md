@@ -112,7 +112,7 @@ The guides accept `vrp-craft` 0.6.1, 0.6.0, 0.5.0 and 0.4.0, `scheduling-craft` 
 
 Version 0.39.0 also adds the strategy `graph-colouring`. The classifier sets the feature `graph_coloring` when a statement names graph or vertex colouring, or says that adjacent vertices take different colours, and also asks for the fewest colours. Selective, partition, weighted, sum, bandwidth, equitable, list, edge, precoloured, acyclic, distance-2, hypergraph and minimum-conflict colouring, among others, set `colouring_variant` instead, which blocks the strategy. Its guide calls `solve_assignment(..., mode='colouring')` with the checked floor as start. With an older `lp-ip-craft` pin the plan keeps the Python floor and names the missing pin as a risk. For pure colouring that is not declared a maximization, the floor advice adds DSATUR at every pin. When a statement also names a maximum clique, only an explicit objective direction chooses between the colouring and clique strategies.
 
-The guides of `scheduling-craft` 0.1.1, released on 16 December, describe its time-only search. Any other version gets no specialized strategy and no guide. Guides also cover image packages at exact pins: `routing-dimensions` for `ortools` 9.15.6755, and `period-routing` and `cardinality-qp` for `highspy` 1.15.1. The 38 scheduling models without an earlier guide have one from `scheduling-craft` 0.1.0 on; the four that need `numpy`, `scipy` and `highspy` get theirs only when all three are declared. With the newer pins, the delivery-and-pickup guide also describes the paired search `strategy='dual'`, and every scheduling guide says how to keep the default work cap from ending a search early. With `vrp-craft` 0.6.0 the guides of the earlier strategies are the same as with 0.5.0, and 0.6.0 also enables the dial-a-ride guide (`darp-routing`). Guidance of every earlier guide is unchanged for the older pins. The `pyvrp-routing` guide requires `pyvrp==0.14.1` and covers minimization for compatible point visits with vehicle capacities, time windows, service times, route duration, vehicle types, multiple depots, optional visit penalties and asymmetric costs.
+The guides of `scheduling-craft` 0.1.1, released on 16 December, describe its time-only search. Any other version gets no specialized strategy and no guide. Guides also cover image packages at exact pins: `routing-dimensions` for `ortools` 9.15.6755, and `period-routing` and `cardinality-qp` for `highspy` 1.15.1 and 1.16.1. The 38 scheduling models without an earlier guide have one from `scheduling-craft` 0.1.0 on; the four that need `numpy`, `scipy` and `highspy` get theirs only when all three are declared. With the newer pins, the delivery-and-pickup guide also describes the paired search `strategy='dual'`, and every scheduling guide says how to keep the default work cap from ending a search early. With `vrp-craft` 0.6.0 the guides of the earlier strategies are the same as with 0.5.0, and 0.6.0 also enables the dial-a-ride guide (`darp-routing`). Guidance of every earlier guide is unchanged for the older pins. The `pyvrp-routing` guide requires `pyvrp==0.14.1` and covers minimization for compatible point visits with vehicle capacities, time windows, service times, route duration, vehicle types, multiple depots, optional visit penalties and asymmetric costs.
 
 The planner uses only the declared packages. It never inspects the local installation. Check the primary strategy and alternatives in `automation/SLUG/plan.json`. In the model workflow, the candidate's `chat.json` carries `api_guides` in the user message for matching strategies and exact versions, including alternatives. The guides explain how to translate inputs, check native results and bound search time. A repair receives the same API guidance. The floor uses the standard library and receives no API guide.
 
@@ -126,19 +126,25 @@ The planner uses only the declared packages. It never inspects the local install
 
 Recommendations are conditional. Compare units, objective direction and *every* constraint with the checker. Retain the checked floor if no backend matches or a call fails. Only the explicit contracts below produce built-in code. For other tasks, an offline model reply or the optional hosted provider still supplies the solver.
 
-To validate the packages in a separate Linux Python 3.12 environment, run the following from the repository root. Use that interpreter for local trials and replay too. The historical crew comparison has a different environment in `examples/requirements.txt`.
+Use the same wheel check locally and in CI. From the repository root, create a fresh Linux environment for each row and pass its interpreter to the script.
 
 ```sh
-python3.12 -m venv /tmp/frontieror-wheels
-. /tmp/frontieror-wheels/bin/activate
-python -m pip install --only-binary=:all: -r tests/requirements-craft.txt
-python -m pip check
-python -B tests/auto_craft.py
-python -B tests/auto_wheels.py
-python -B tests/auto_native_replay.py
+python3.12 -m venv /tmp/frontieror-c15
+PYTHON=/tmp/frontieror-c15/bin/python bash tests/craft-wheel-matrix.sh C15
 ```
 
-The first test follows synthetic task descriptions through classification and prompt creation without importing solvers. The second exercises the installed APIs on small known answers. The third records synthetic replies, checks a native improvement under the supervisor and verifies a rebuilt bundle. These tests do not submit a solution. If a submission uses the three packages, supply the exact pins separately in the portal's extra packages field. They are absent from the solver ZIP.
+| Row | LP-IP-craft / vrp-craft / scheduling-craft | HiGHS | Python in CI |
+|---|---|---|---|
+| P37 | 0.37.0 / 0.6.0 / 0.1.0 | 1.15.1 | 3.12 |
+| P38 | 0.38.0 / 0.6.0 / 0.1.0 | 1.15.1 | 3.12 |
+| H37 | 0.37.0 / 0.6.0 / 0.1.0 | 1.16.1 | 3.12 |
+| H38 | 0.38.0 / 0.6.0 / 0.1.0 | 1.16.1 | 3.12 |
+| C15 | 0.39.0 / 0.6.1 / 0.1.1 | 1.15.1 | 3.12 and 3.14 |
+| C16 | 0.39.0 / 0.6.1 / 0.1.1 | 1.16.1 | 3.12 and 3.14 |
+
+The matrix installs the selected pin file with the scheduling `cp,mip` extras and OR-Tools 9.15.6755. It logs the resolved packages and import paths, checks the installed APIs, and verifies synthetic supervised replay. P37 and P38 are the historical pins with the HiGHS of the competition image, the only HiGHS version their guides advise. H37 and H38 keep the version those pins resolved to in earlier CI runs. Every row also runs `tests/selection_rules.py`. Use `base` with an empty environment for the dependency-free smoke checks; CI runs it as the `craft-base` job. The separate crew comparison uses `examples/requirements.txt`. Keep the selected package pins with each experiment. These tests do not submit a solution. If a submission uses the Craft packages, supply the exact pins separately in the portal's extra packages field. They are absent from the solver ZIP.
+
+C16 qualifies HiGHS 1.16.1 for lot sizing, order windows, robust appointments, tree profit and unit commitment when the request declares scheduling-craft 0.1.1. Those alternatives need at least 60 seconds and a free second worker. C16 also qualifies bounded binary-selection starts with LP-IP-craft 0.39.0, period routing and fixed-support convex cardinality QPs. Keep C15 when the common-commitment HiGHS alternative is required. An installed version alone does not select advice. Declare the exact package pin in the request.
 
 ### Runtime capability checks
 
@@ -146,7 +152,7 @@ Keep exact pins for installation, guide selection and replay. Generated solvers 
 
 The reply and assembly checks reject common version comparisons, membership and prefix tests in solver source. They allow version logging and a test whether version metadata exists (`is None`), track rebinding of names in functions, loops, comprehensions and unpacking, and leave published checkers untouched. This syntactic check cannot establish which branch ran. Test every adapter with an eligible instance and a missing backend. Use a fresh workspace with the new framework hashes. Keep the previous checkout for historical replay.
 
-CI runs the three wheel tests above for three pin sets: the Practice 15 pins with LP-IP-craft 0.37.0 and with 0.38.0, and the newest set (`lp-ip-craft==0.39.0`, `vrp-craft==0.6.1`, `scheduling-craft==0.1.1`). The `open-source-wheels` job installs `ortools==9.15.6755` and `pyvrp==0.14.1` and runs `python -B tests/auto_open_source_wheels.py` for known-answer routing calls. For a local second environment set `CRAFT_REQUIREMENTS` to the path of a copy of `tests/requirements-craft.txt` with the pins changed, for example to the newest set. Install that same file with `python -m pip install --only-binary=:all: -r "$CRAFT_REQUIREMENTS"`, run `python -m pip check` and repeat the three tests with the variable exported.
+The separate `open-source-wheels` job installs OR-Tools 9.15.6755 and PyVRP 0.14.1 and runs `python -B tests/auto_open_source_wheels.py` for known-answer routing calls.
 
 ### Sources and tests
 

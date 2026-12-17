@@ -67,19 +67,7 @@ jobs:
       - name: Crew comparison against the independent optimum
         run: python -B examples/crew_compare.py > /dev/null
 
-  craft-wheels:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # The Practice 15 pins with each LP-IP-craft release, then the next pin set.
-          - {lp: "0.37.0", vrp: "0.6.0", sched: "0.1.0"}
-          - {lp: "0.38.0", vrp: "0.6.0", sched: "0.1.0"}
-          - {lp: "0.39.0", vrp: "0.6.1", sched: "0.1.1"}
-    env:
-      LP_IP_CRAFT_VERSION: ${{ matrix.lp }}
-      VRP_CRAFT_VERSION: ${{ matrix.vrp }}
-      SCHEDULING_CRAFT_VERSION: ${{ matrix.sched }}
+  craft-base:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -87,18 +75,30 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - run: bash tests/craft-wheel-matrix.sh base
+
+  craft-wheels:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {row: P37, python: '3.12'}
+          - {row: P38, python: '3.12'}
+          - {row: H37, python: '3.12'}
+          - {row: H38, python: '3.12'}
+          - {row: C15, python: '3.12'}
+          - {row: C16, python: '3.12'}
+          - {row: C15, python: '3.14'}
+          - {row: C16, python: '3.14'}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
       - name: Check declared solver versions and native calls
-        run: |
-          export CRAFT_REQUIREMENTS="$RUNNER_TEMP/craft.txt"
-          sed -e "s/^lp-ip-craft==.*/lp-ip-craft==$LP_IP_CRAFT_VERSION/" \
-              -e "s/^vrp-craft==.*/vrp-craft==$VRP_CRAFT_VERSION/" \
-              -e "s/^scheduling-craft==.*/scheduling-craft==$SCHEDULING_CRAFT_VERSION/" \
-              tests/requirements-craft.txt > "$CRAFT_REQUIREMENTS"
-          python -m pip install --only-binary=:all: -r "$CRAFT_REQUIREMENTS" "scheduling-craft[cp,mip]==$SCHEDULING_CRAFT_VERSION"
-          python -m pip check
-          python -B tests/auto_wheels.py
-          python -B tests/auto_craft.py
-          python -B tests/auto_native_replay.py
+        run: bash tests/craft-wheel-matrix.sh "${{ matrix.row }}"
 
   open-source-wheels:
     runs-on: ubuntu-latest
@@ -113,16 +113,3 @@ jobs:
           python -m pip install --only-binary=:all: ortools==9.15.6755 pyvrp==0.14.1
           python -m pip check
           python -B tests/auto_open_source_wheels.py
-
-  selection-rules:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - name: Check the declared HiGHS selection rules
-        run: |
-          python -m pip install --only-binary=:all: highspy==1.15.1
-          python -B tests/selection_rules.py

@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 from portfolio import package_declarations
-from scheduling_strategies import SECOND_PROCESS
+from scheduling_strategies import SECOND_PROCESS, second_process_pins
 
 
 SCHEDULING_PIN = "0.1.0"
@@ -35,8 +35,8 @@ def hypotheses(request, *, workers, runtime_guard=False):
         if (model not in SECOND_PROCESS or guide["backend"] != "scheduling-craft"
                 or guide["version"] != SCHEDULING_PIN):
             continue
-        package, pin, solver, scope = SECOND_PROCESS[model]
-        if declared.get(package) != pin:
+        package, _, solver, scope = SECOND_PROCESS[model]
+        if declared.get(package) not in second_process_pins(model, SCHEDULING_PIN):
             continue
         ideas[f"{model}-second-process"] = (
             f"For {scope}, try {solver} from {package} in a second process only if the formulation "

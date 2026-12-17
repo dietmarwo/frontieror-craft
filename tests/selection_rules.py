@@ -15,12 +15,14 @@ class SelectionRules(unittest.TestCase):
             ranked = select(profile, packages, 60)
             return [r["id"] for r in candidate_guides(ranked, packages)]
         self.assertIn("cardinality-qp", plan(label))
+        self.assertIn("cardinality-qp", plan(label, packages=("highspy==1.16.1",)))
         for bad in ("Binary variables, convex quadratic objective, at most k assets.",
                     "Continuous weights, convex quadratic objective.", label + " Nonconvex constraints.",
                     label + " Quadratic constraints."):
             self.assertNotIn("cardinality-qp", plan(bad))
         self.assertNotIn("cardinality-qp", plan(label, objective="maximize"))
-        self.assertNotIn("cardinality-qp", plan(label, packages=("highspy==1.14.0",)))
+        for declaration in ((), ("highspy",), ("highspy==1.14.0",)):
+            self.assertNotIn("cardinality-qp", plan(label, packages=declaration))
 
     def test_knapsack(self):
         p = dict(family="knapsack", confidence="high", features=["binary_selection"])
@@ -40,6 +42,14 @@ class SelectionRules(unittest.TestCase):
         newer = candidate_guides(select(p, pins, 60), pins)[0]["guidance"]
         for token in ("500 items", "30%", "as start", "better checked answer", "'completed'"):
             self.assertIn(token, newer)
+
+        pins[1] = "highspy==1.16.1"
+        upgraded = candidate_guides(select(p, pins, 60), pins)[0]["guidance"]
+        self.assertEqual(upgraded, newer)
+        for older in ("0.38.0", "0.37.0"):
+            pins[0] = "lp-ip-craft==" + older
+            historical = candidate_guides(select(p, pins, 60), pins)[0]["guidance"]
+            self.assertNotIn("500 items", historical)
 
     def test_support_swap(self):
         import highspy as hp

@@ -1,7 +1,8 @@
 """API guidance for exact declared versions, without importing the packages."""
 
-from portfolio import PYVRP_PINS, SHORT_LIMIT, package_declarations
-from scheduling_strategies import SECOND_PROCESS
+from portfolio import (CARDINALITY_QP_HIGHS_PINS, PERIOD_ROUTING_HIGHS_PINS, PYVRP_PINS,
+                       SHORT_LIMIT, package_declarations)
+from scheduling_strategies import SECOND_PROCESS, second_process_pins
 from scheduling_strategies import MIP_PACKAGES, SCHEDULING_GUIDE_PINS, STRATEGIES as SCHEDULING_STRATEGIES
 
 
@@ -10,6 +11,10 @@ from scheduling_strategies import MIP_PACKAGES, SCHEDULING_GUIDE_PINS, STRATEGIE
 ROUTING = ("vrp-craft", ("0.6.1", "0.6.0", "0.5.0", "0.4.0"))
 SCHEDULING = ("scheduling-craft", ("0.1.1", "0.1.0", "0.1.0a4"))
 LINEAR = ("lp-ip-craft", ("0.39.0", "0.38.0", "0.37.0"))
+BINARY_SELECTION_HIGHS_PINS = {
+    "0.38.0": ("1.15.1",),
+    "0.39.0": ("1.15.1", "1.16.1"),
+}
 
 COMMON = (
     "Keep floor dependency-free. Import inside improve, reserve time for mapping and validation, "
@@ -85,7 +90,7 @@ GUIDES = {
         "Enable master=True only when highspy is declared and time remains for a route-pool solve. "
         "Keep the floor on None. Validate with darp.validate_solution, map original IDs back and independently "
         "recompute pairing, precedence, load, windows, duration, distance and ride time from pickup end to delivery start."),
-    "period-routing": (("highspy", ("1.15.1",)),
+    "period-routing": (("highspy", PERIOD_ROUTING_HIGHS_PINS),
         "Build and check a floor serving every customer in each period where replenishment is needed, "
         "using dedicated routes where fleet and capacity permit and merging or moving visits where necessary. "
         "Use HiGHS for upper-level visit days and quantities, with inventory balance, production and "
@@ -209,7 +214,7 @@ GUIDES = {
         "Item weights must be independent of the chosen bin. Conflicts forbid sharing a bin. Pass a bin ID per item to solve_assignment(model, start=assignment, "
         "limits=AssignmentLimits(time_limit_seconds=remaining, max_work=work)). None requires "
         "an optional item in a complete assignment. Check result.assignment with model.check."),
-    "cardinality-qp": (("highspy", ("1.15.1",)),
+    "cardinality-qp": (("highspy", CARDINALITY_QP_HIGHS_PINS),
         "Confirm convex minimization and that fixing positions to zero respects their bounds. "
         "Maintain a feasible support of at most k positions. On that support use highspy.Highs.passHessian "
         "with one triangle of the positive semidefinite Hessian for 0.5*x^T Q x, preserving linear constraints. "
@@ -294,8 +299,8 @@ def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, fea
         # Only newly introduced guides or the new pin may gain advice.
         if (identifier in SECOND_PROCESS and seconds is not None and seconds >= 60
                 and (identifier in NEW_SCHEDULING_IDS or version == "0.1.1")):
-            package, tested, solver, scope = SECOND_PROCESS[identifier]
-            if declared.get(package) == tested:
+            package, _, solver, scope = SECOND_PROCESS[identifier]
+            if declared.get(package) in second_process_pins(identifier, version):
                 guidance += (f" For {scope}, consider {solver} in a second process if a worker is free. "
                              "Give each worker one thread and the same deadline with a validation reserve. "
                              "Use only a formulation preserving all constraints and keep the better checked schedule.")
@@ -304,8 +309,8 @@ def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, fea
             if version == "0.1.1":
                 search = search.replace("max_moves=work", "max_moves=None")
             guidance += search + RELEASE_NOTES.get((backend, version), "")
-        if (identifier == "binary-selection" and version in ("0.38.0", "0.39.0")
-                and declared.get("highspy") == "1.15.1"):
+        if (identifier == "binary-selection"
+                and declared.get("highspy") in BINARY_SELECTION_HIGHS_PINS.get(version, ())):
             guidance += (" For one capacity row with conflicts and at most 500 items, give HiGHS up to "
                          "30% of the available search time first. Check its incumbent and pass selected "
                          "IDs as start to the kernel for the remaining budget. Keep the better checked answer.")

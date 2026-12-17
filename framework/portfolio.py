@@ -6,6 +6,8 @@ import re
 from scheduling_strategies import MIP_PACKAGES, SCHEDULING_GUIDE_PINS, STRATEGIES as SCHEDULING_STRATEGIES
 
 PACKAGES = ('highspy', 'lp-ip-craft', 'numpy', 'ortools', 'pyvrp', 'scheduling-craft', 'scipy', 'vrp-craft')
+CARDINALITY_QP_HIGHS_PINS = ('1.15.1', '1.16.1')
+PERIOD_ROUTING_HIGHS_PINS = ('1.15.1', '1.16.1')
 SHORT_LIMIT = 10
 VERSION = re.compile(
     r'v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*'
@@ -240,7 +242,7 @@ CAPABILITIES = (
     Capability('cardinality-qp', 'highspy', ('linear', 'integer'), 'Convex quadratic optimization on limited supports',
                'Fix excluded positions to zero, solve the convex continuous model and try one-for-one exchanges.',
                requires=('cardinality_qp', 'quadratic'), supports=('cardinality_qp', 'nonlinear', 'quadratic', 'divisible'),
-               pins=('1.15.1',)),
+               pins=CARDINALITY_QP_HIGHS_PINS),
     Capability('quadratic-selection', 'lp-ip-craft', SELECTION_FAMILIES, 'Binary pairwise objective selection',
                'Use binary decisions with linear rows and enumerate each pairwise objective term once.',
                requires=('quadratic',), supports=SELECTION + ('quadratic',), pins=LP_PINS,
@@ -277,7 +279,7 @@ CAPABILITIES = (
                'Keep a complete feasible plan while refining estimated transportation costs.',
                requires=('period_routing',),
                supports=CVRP + EUCLIDEAN + ('integer', 'period_routing', 'unlimited_fleet', 'divisible', 'production_setups'),
-               pins=('1.15.1',)),
+               pins=PERIOD_ROUTING_HIGHS_PINS),
     Capability('scheduling-cp-sat', 'ortools', ('scheduling',), 'Finite-domain CP-SAT scheduling',
                'Model integer starts and assignments with explicit precedence, resource and setup constraints. '
                'Check the horizon and coefficient ranges before building the model.',
