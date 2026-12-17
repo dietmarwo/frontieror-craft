@@ -9,6 +9,7 @@ PACKAGES = ('highspy', 'lp-ip-craft', 'numpy', 'ortools', 'pyvrp', 'scheduling-c
 CARDINALITY_QP_HIGHS_PINS = ('1.15.1', '1.16.1')
 PERIOD_ROUTING_HIGHS_PINS = ('1.15.1', '1.16.1')
 SHORT_LIMIT = 10
+FIXED_CVRP_PINS = ('0.6.2', '0.6.1', '0.6.0', '0.5.0', '0.4.0', '0.3.0')
 VERSION = re.compile(
     r'v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*'
     r'(?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?[0-9]*)?'
@@ -45,9 +46,14 @@ PYTHON = {
     'scheduling': ('Dispatch and precedence-preserving neighborhood search',
                    'Dispatch ready jobs onto eligible resources while enforcing precedence and availability. '
                    'Recompute resource use after repairing conflicts.'),
+    'network_design': ('Connect required terminals and repair capacity deficits',
+                       'Build an eligible network from paths joining required terminals. Track selected arc IDs, '
+                       'fixed charges and shared capacities. Reroute unmet demand before opening more links, '
+                       'then try closing or replacing links and recheck every required connection and flow.'),
     'network_flow': ('Sparse augmenting paths and residual optimization',
                      'Route supply along admissible paths while enforcing conservation and capacities. For coupled '
-                     'or unsplittable demands, construct and repair full commodity allocations.'),
+                     'or unsplittable demands, reserve residual capacity by commodity and reroute a bounded group of commodities '
+                     'together when a path blocks another. Check each commodity balance and shared arc usage.'),
     'facility_location': ('Feasible opening and reassignment search',
                           'Open facilities and assign customers with capacity and eligibility checks. Repair '
                           'unassigned customers before attempting closing or exchange moves.'),
@@ -56,10 +62,12 @@ PYTHON = {
                     'complete cover, using limited backtracking to repair dead ends.'),
     'assignment': ('Augmenting paths and feasible exchanges',
                    'Construct a full matching with augmenting paths on admissible pairs. For side constraints '
-                   'check the entire assignment and repair conflicts before publication.'),
+                   'track quotas, eligibility and agent-specific loads. Use swaps or short reassignment chains, and '
+                   'validate the whole assignment after each repair.'),
     'packing': ('Best-fit placement and bounded repacking',
                 'Place the hardest items first using actual residual capacities or geometry. Repack a small group '
-                'when a required item cannot be placed.'),
+                'when a required item cannot be placed. In geometric cases, enumerate admissible orientations and verify '
+                'boundary containment and pairwise non-overlap in original units.'),
     'knapsack': ('Greedy construction and bounded exchanges or dynamic programming',
                  'Insert admissible items in a value-aware order and check every capacity and selection rule. '
                  'Keep the empty selection only if the contract permits it.'),
@@ -97,7 +105,10 @@ class Capability:
 
 CVRP = ('capacitated_vehicle_routing', 'fixed_fleet', 'homogeneous_fleet', 'single_depot', 'symmetric_costs')
 EUCLIDEAN = ('euclidean_travel',)
-JOB_SHOP = ('job_shop', 'weighted_tardiness', 'integer', 'precedence', 'release_dates')
+# Due dates are intrinsic to weighted tardiness. The machine descriptor also matches
+# 'one machine' per operation. The classifier keeps both terms for scheduling models.
+JOB_SHOP = ('job_shop', 'weighted_tardiness', 'integer', 'precedence', 'release_dates',
+            'job_due_dates', 'identical_job_machines')
 POINT_ROUTING = CVRP + EUCLIDEAN + ('integer', 'time_windows', 'heterogeneous_fleet', 'pickup_delivery', 'paired_pickup_delivery', 'ride_time', 'precedence',
                        'service_times', 'route_duration', 'multiple_depots', 'open_routes', 'prizes',
                        'asymmetric_costs', 'route_queue_policy', 'individual_ride_limits')
@@ -105,9 +116,9 @@ TOUR_ROUTING = CVRP + EUCLIDEAN + ('integer', 'period_routing', 'visit_groups', 
 DARP = CVRP + EUCLIDEAN + ('integer', 'time_windows', 'paired_pickup_delivery', 'pickup_delivery',
                            'ride_time', 'route_duration', 'service_times', 'precedence')
 SCHEDULE = JOB_SHOP + ('time_windows', 'setup_times', 'machine_eligibility', 'nonidentical_machines',
-                       'optional_jobs', 'makespan', 'load_balance')
+                       'optional_jobs', 'makespan', 'load_balance', 'machine_downtime')
 MIP_FAMILIES = ('assignment', 'exact_cover', 'facility_location', 'integer', 'inventory', 'knapsack', 'linear',
-                'network_flow', 'packing')
+                'network_design', 'network_flow', 'packing')
 
 ROUTING_RICH = CVRP + EUCLIDEAN + ('integer', 'time_windows', 'heterogeneous_fleet', 'required_edges', 'service_times',
                        'route_duration', 'multiple_depots', 'asymmetric_costs')
@@ -132,13 +143,13 @@ COLOURING = ('graph_coloring', 'clique', 'conflicts', 'integer', 'binary')
 RECOURSE = ('integer', 'binary', 'two_stage', 'continuous_recourse', 'stochastic', 'scenarios', 'divisible')
 GENERIC_EXCLUSIONS = frozenset(ROUTING_UNCERTAINTY + (
     'stochastic', 'unrecognized_uncertainty', 'travel_uncertainty', 'two_stage',
-    'continuous_recourse', 'integer_recourse', 'budgeted_rows', 'nonlinear', 'quadratic', 'geometric_packing', 'clique',
+    'continuous_recourse', 'integer_recourse', 'budgeted_rows', 'nonlinear', 'quadratic', 'geometric_packing', 'clique', 'colouring_variant',
 ))
 
 # The specialized APIs below have a fixed objective direction. A transform
 # would require an independent, problem-specific check before recommending it.
 MINIMIZATION = frozenset((
-    'divisible-delivery-pickup', 'fixed-fleet-cvrp', 'rich-routing', 'pyvrp-routing', 'fixed-job-shop', 'duty-partition',
+    'divisible-delivery-pickup', 'fixed-fleet-cvrp', 'rich-routing', 'pyvrp-routing', 'routing-dimensions', 'fixed-job-shop', 'duty-partition',
     'parallel-completion', 'parallel-load', 'project-rcpsp', 'project-calendar', 'nurse-roster',
     'cardinality-qp', 'shift-roster', 'partition-repair', 'scenario-recourse', 'period-routing', 'darp-routing',
     'graph-colouring',
@@ -174,7 +185,7 @@ CAPABILITIES = (
     Capability('fixed-fleet-cvrp', 'vrp-craft', ('routing',), 'Fixed-fleet capacitated route search',
                'The dispatch solver fits a single depot, symmetric costs, a uniform fixed fleet and mandatory '
                'single-visit customers. Check that the instance satisfies all four requirements.',
-               requires=CVRP, supports=CVRP + EUCLIDEAN + ('integer',)),
+               requires=CVRP, supports=CVRP + EUCLIDEAN + ('integer',), pins=FIXED_CVRP_PINS),
     Capability('rich-routing', 'vrp-craft', ('routing',), 'Rich routing with mode-aware insertion and exchange',
                'Use closed, single-trip routes to combine hard service-start windows, per-vehicle capacities '
                'or required road services. For robust capacity, match the route-load uncertainty definition.',
@@ -201,12 +212,12 @@ CAPABILITIES = (
     Capability('parallel-completion', 'scheduling-craft', ('scheduling',), 'Parallel weighted completion',
                'Minimize the weighted sum of completion times using each job’s machine-specific duration.',
                requires=('parallel_machines', 'weighted_completion'),
-               supports=('parallel_machines', 'weighted_completion', 'nonidentical_machines', 'integer'),
+               supports=('parallel_machines', 'weighted_completion', 'identical_job_machines', 'nonidentical_machines', 'integer'),
                pins=SCHEDULING_PINS),
     Capability('parallel-load', 'scheduling-craft', ('scheduling',), 'Normalized load deviation on identical parallel machines',
                'Assign each job to one identical machine and minimize the Euclidean load deviation divided by mean load.',
                requires=('parallel_machines', 'load_deviation'),
-               supports=('parallel_machines', 'load_balance', 'load_deviation', 'integer'),
+               supports=('parallel_machines', 'load_balance', 'load_deviation', 'identical_job_machines', 'integer'),
                pins=SCHEDULING_PINS),
     Capability('project-rcpsp', 'scheduling-craft', ('scheduling',), 'Resource-constrained project scheduling',
                'Map job modes, precedence and renewable and nonrenewable capacities. Verify the project '
@@ -223,10 +234,11 @@ CAPABILITIES = (
                          'precedence', 'renewable_resources', 'integer'), pins=SCHEDULING_PINS),
     Capability('nurse-roster', 'scheduling-craft', ('scheduling',), 'Skill and shift nurse rostering',
                'Map shift and skill coverage, nurse contracts and penalties to their corresponding fields.',
-               requires=('nurse_roster',), supports=('nurse_roster', 'shift_roster', 'integer'), pins=SCHEDULING_PINS),
+               requires=('nurse_roster',), supports=('nurse_roster', 'shift_roster', 'roster_coverage_mode', 'integer'),
+               pins=SCHEDULING_PINS),
     Capability('shift-roster', 'scheduling-craft', ('scheduling',), 'Shift coverage and request penalties',
                'Match staffing deviation penalties, individual bounds and forbidden shift successions.',
-               requires=('shift_roster',), supports=('shift_roster', 'integer'), pins=SCHEDULING_PINS),
+               requires=('shift_roster',), supports=('shift_roster', 'roster_coverage_mode', 'integer'), pins=SCHEDULING_PINS),
     *NEW_SCHEDULING_CAPABILITIES,
     Capability('partition-repair', 'lp-ip-craft', ('exact_cover',), 'Opt-in exact partition repair',
                'Supply an explicit exact-cover pool. Keep a checked feasible partition and a fallback if repair stalls.',
@@ -300,6 +312,72 @@ CAPABILITIES = (
 )
 
 
+
+def translation(family):
+    """State the checks required of a generated adapter in the original contract."""
+    guide = {
+        'routing': 'Preserve depots, customer and request IDs, visit order, fleet limits, physical time and load units. '
+                   'Verify window boundaries and rounding, then recompute load and time at every stop.',
+        'scheduling': 'Preserve job, operation and resource IDs, physical time, calendars and initial machine states. '
+                      'Decode every start, resource and mode, then check precedence, setup, coverage and resource usage.',
+        'network_design': 'Decode selected arc IDs and per-commodity usage. Check connectivity, shared capacity and fixed charges.',
+        'network_flow': 'Keep original arc IDs even for parallel arcs. Decode each commodity and verify node balances and shared capacity.',
+        'assignment': 'Decode original item and agent IDs. Check coverage, eligibility, quotas and original resource consumption.',
+        'packing': 'Decode original item and container IDs and any coordinates or orientation. Check capacity and all geometric constraints.',
+    }
+    return [
+        'Write the mapping for every original decision and constraint. Preserve IDs, indexing, units, '
+        'time conventions, calendars, initial state and every objective term.',
+        *([guide[family]] if family in guide else []),
+        'Decode and independently check the complete solution in original units before publication. '
+        'Recompute the objective from the decoded decisions.',
+        'If any rule or objective term is omitted or relaxed, use the result only to propose moves or solve '
+        'a subproblem. Repair omitted rules and publish only a complete checked original solution.',
+    ]
+
+
+def assess(option, family, features, objective, declared, uncertain, contradictions):
+    """Explain the contract of one candidate, including every failed guard."""
+    expected = ('minimize' if option.id in MINIMIZATION else
+                'maximize' if option.id in ('binary-clique', 'tree-profit') else None)
+    missing = sorted(set(option.requires) - features)
+    missing_any = list(option.requires_any) if option.requires_any and not features.intersection(option.requires_any) else []
+    unsupported = sorted(features - set(option.supports) if option.supports is not None
+                         else features.intersection(GENERIC_EXCLUSIONS))
+    dependencies = sorted(({option.backend} | set(option.requires_packages)) - declared.keys())
+    pin = declared.get(option.backend)
+    pin_mismatch = option.backend in declared and option.pins and (
+        pin is None or pin.lower().removeprefix('v') not in option.pins)
+    robust_features = features.intersection(ROUTING_UNCERTAINTY)
+    robust_modes = features.intersection(('budgeted_uncertainty', 'demand_scenarios'))
+    robust_mismatch = option.id == 'rich-routing' and robust_features and (
+        'robust_capacity' not in features or len(robust_modes) != 1
+        or ('scenarios' in features and 'demand_scenarios' not in robust_modes))
+    ambiguous_colour = (option.id in ('graph-colouring', 'binary-clique')
+                        and features.issuperset(('clique', 'graph_coloring'))
+                        and objective not in ('minimize', 'maximize'))
+    blockers = [reason for blocked, reason in (
+        (uncertain, 'classifier_uncertain'),
+        (family not in option.families, 'family_mismatch'),
+        (contradictions, 'contradictory_features'),
+        (missing, 'missing_required_features'),
+        (missing_any, 'missing_any_required_feature'),
+        (unsupported, 'unsupported_constraints'),
+        (dependencies, 'missing_dependencies'),
+        (pin_mismatch, 'pin_mismatch'),
+        (expected and objective in ('minimize', 'maximize') and objective != expected, 'objective_mismatch'),
+        (ambiguous_colour, 'ambiguous_colour_objective'),
+        (robust_mismatch, 'unmatched_uncertainty_model'),
+    ) if blocked]
+    return dict(id=option.id, backend=option.backend, families=list(option.families),
+                objective=objective, required_objective=expected, model_reason=option.reason, required_features=list(option.requires),
+                requires_any_features=list(option.requires_any), missing_features=missing,
+                missing_any_features=missing_any, contradictions=contradictions,
+                unsupported_constraints=unsupported, missing_dependencies=dependencies,
+                accepted_pins=list(option.pins), declared_pin=pin, blockers=blockers,
+                status='blocked' if blockers else 'compatible')
+
+
 def select(profile: dict, packages: list[str], seconds: float) -> dict:
     """Return an ordered portfolio with a dependency-free fallback and floor."""
     if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
@@ -309,7 +387,6 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
     family = profile.get('family', 'unknown')
     features = set(profile.get('features', ()))
     uncertain = family not in PYTHON or family == 'unknown' or profile.get('confidence') not in ('high', 'medium')
-    conflicting_routing = family == 'routing' and any(features.issuperset(pair) for pair in ROUTING_CONTRADICTIONS)
     short = seconds <= SHORT_LIMIT
 
     method, floor = PYTHON['unknown' if uncertain else family]
@@ -330,39 +407,32 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
     optional = {}
     missing_pins = {}
     risks = ['Confirm the full decision and objective contract against the independent checker.']
+    contradictions = [
+        list(pair) for pair in (*ROUTING_CONTRADICTIONS, ('separate_pickup_delivery', 'paired_pickup_delivery'))
+        if family == 'routing' and features.issuperset(pair)
+    ]
     if uncertain:
         risks.append('The task family is uncertain. Review the formulation before selecting a specialized backend.')
-    elif conflicting_routing:
-        risks.append('Resolve conflicting fleet, depot or travel-cost evidence against the checker.')
-    else:
-        for option in CAPABILITIES:
-            if (option.backend not in declared or family not in option.families
-                    or not declared.keys() >= set(option.requires_packages)
-                    or not features.issuperset(option.requires)
-                    or (option.requires_any and not features.intersection(option.requires_any))
-                    or (option.supports is not None and not features.issubset(option.supports))):
-                continue
-            if ((option.id in MINIMIZATION and profile.get('objective') == 'maximize')
-                    or (option.id in ('binary-clique', 'tree-profit') and profile.get('objective') == 'minimize')):
-                continue
-            if (option.id in ('graph-colouring', 'binary-clique') and features.issuperset(('clique', 'graph_coloring'))
-                    and profile.get('objective') not in ('minimize', 'maximize')):
-                continue
-            if option.supports is None and features.intersection(GENERIC_EXCLUSIONS):
-                continue
-            if option.id == 'rich-routing' and features.intersection(ROUTING_UNCERTAINTY):
-                uncertainty = features.intersection(('budgeted_uncertainty', 'demand_scenarios'))
-                if 'robust_capacity' not in features or len(uncertainty) != 1:
-                    continue
-                if 'scenarios' in features and 'demand_scenarios' not in uncertainty:
-                    continue
-            pin = declared[option.backend]
-            if option.pins and (pin is None or pin.lower().removeprefix('v') not in option.pins):
+    if contradictions:
+        risks.append('Resolve conflicting fleet, depot, service or travel-cost evidence against the checker.')
+    audit = []
+    for option in CAPABILITIES:
+        match = assess(option, family, features, profile.get('objective'), declared, uncertain, contradictions)
+        audit.append(match)
+        if match['status'] != 'compatible':
+            if match['blockers'] == ['pin_mismatch'] and option.backend not in optional:
+                versions = ', '.join(f'{option.backend}=={pin}' for pin in option.pins)
+                requirement = f'one of {versions}' if len(option.pins) > 1 else versions
                 missing_pins.setdefault(option.backend,
-                                        f'The {option.method.lower()} adapter requires {option.backend}=={option.pins[0]}.')
-                continue
-            optional.setdefault(option.backend, dict(id=option.id, backend=option.backend, method=option.method,
-                                                     reason=option.reason))
+                                        f'The {option.method.lower()} adapter requires {requirement}.')
+            continue
+        if option.backend in optional:
+            match['status'] = 'superseded'
+            match['selected_instead'] = optional[option.backend]['id']
+            continue
+        optional[option.backend] = dict(id=option.id, backend=option.backend, method=option.method,
+                                        reason=option.reason, translation=translation(family))
+    python['translation'] = translation('unknown' if uncertain else family)
 
     # The paired point-routing comparison only covers time windows. Change
     # the relative order of these two compatible guides in that class.
@@ -392,5 +462,19 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
     trailing = [option for option in optional.values() if option['id'] == 'tour-oracle']
     ranked = ([*leading, python, *trailing] if not short and profile.get('confidence') == 'high'
               else [python, *optional.values()])
+    fallback_reason = (
+        'The classifier could not establish one model family.' if uncertain else
+        'Resolve contradictory model requirements before specializing.' if contradictions else
+        'No standalone optional optimizer matched all detected constraints and declarations.' if not leading else
+        'Publish a checked construction before optional search within this deadline.' if short else
+        'Publish a checked construction while confirming the inferred formulation.' if profile.get('confidence') != 'high' else
+        'Retain a checked construction if translation, optimization or validation fails.'
+    )
+    for match in audit:
+        if match['status'] == 'compatible':
+            match['status'] = 'primary' if ranked[0]['id'] == match['id'] else 'alternative'
+        elif match['status'] == 'blocked':
+            match['fallback_reason'] = fallback_reason
     return dict(primary=ranked[0], alternatives=ranked[1:], floor=floor, risks=risks,
-                budget=budget, packages=declared)
+                budget=budget, packages=declared, fallback_reason=fallback_reason,
+                match_audit=audit)

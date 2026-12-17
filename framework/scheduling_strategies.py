@@ -441,3 +441,25 @@ def second_process_pins(identifier, scheduling_version):
     if scheduling_version in ("0.1.1", "0.2.0"):
         return tested + CURRENT_SECOND_PROCESS_PINS.get(identifier, ())
     return tested
+
+
+def external_strategy(identifier, version):
+    """Return eligible pins and formulation scope, independent of allocation."""
+    package, _, solver, scope = SECOND_PROCESS[identifier]
+    basis = "The paired comparison used scheduling-craft 0.1.1."
+    detail = ""
+    if identifier == "lot-sizing":
+        detail = (
+            " For multi-machine lots with a known construction or repair weakness, use a sequential "
+            "construction or repair that preserves machine eligibility, setup carryover, minimum "
+            "runs and stock balances. Verify any proposed setup path with continuous quantities."
+        )
+    elif identifier == "robust-appointments":
+        detail = " A sequential repair must retain all coupled continuous witnesses."
+    elif identifier == "crew-roster":
+        detail = " The current native search can take about 31 seconds on a larger tie case."
+    elif identifier == "quay-calls":
+        detail = " Estimate model and search memory before building a quay alternative."
+    elif identifier == "common-commitment":
+        detail = " The HiGHS 1.16.1 timing comparison remains unresolved."
+    return package, second_process_pins(identifier, version), solver, scope, basis, detail

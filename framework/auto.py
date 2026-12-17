@@ -9,7 +9,9 @@ import sys
 import tempfile
 
 from automation import fixed, plain_tree, process
+import deployment
 import flow
+import local_checker
 import portfolio
 import providers
 import round as workflow
@@ -26,6 +28,9 @@ def settings_for(root, packages=None, attempts=None, readonly=False):
     count = saved["attempts"] if attempts is None else attempts
     require(type(count) is int and 1 <= count <= 5, "Expected one to five attempts per stage")
     settings = {"packages": sorted(declared), "attempts": count}
+    key = deployment.bind(root, {**saved, **settings})
+    if key is not None:
+        settings["deployment_sha256"] = key
     fixed(path, settings, readonly)
     return settings
 
@@ -58,6 +63,33 @@ def record(root, settings, slug, request_id, path, model):
     save(target, {"request_id": request_id, "model": model, "source": path.read_bytes().decode("utf8")})
     fixed(folder / "received.json", {"reply_sha256": flow.sha(target)})
     return {"status": "recorded", "request_id": request_id, "model": model}
+
+
+def checker_record(root, slug, request_id=None, source=None, author=None):
+    """Prepare or record an isolated checker reply before generating solvers."""
+    require(slug.isidentifier() and not (root / "inputs").is_symlink(), "Invalid checker slug")
+    base = root / "inputs" / slug
+    plain_tree(base)
+    request = local_checker.request(flow.read(base / "task.json"))
+    fixed(base / local_checker.REQUEST, request)
+    if source is None:
+        return {"request_id": request["request_id"], "request": str(base / local_checker.REQUEST)}
+    require(request_id == request["request_id"], "Checker reply does not match the isolated request")
+    require(isinstance(author, str) and author.strip() and author.isprintable(), "Record checker author")
+    target = base / local_checker.CHECKER
+    receipt = base / local_checker.RECORD
+    require(not (root / "automation" / slug / "plan.json").exists(), "Solver generation already started")
+    require(not receipt.exists(), "A checker answer is already recorded")
+    program = source.read_bytes()
+    compile(program, str(source), "exec")
+    if target.exists():
+        require(target.read_bytes() == program, "Incomplete checker record has different source")
+    else:
+        with target.open("xb") as stream:
+            stream.write(program)
+    fixed(receipt, {"author": author, "source": local_checker.MODE,
+                    "request_id": request_id, "checker_sha256": flow.sha(target)})
+    return local_checker.provenance(base, flow.read(base / "task.json"))
 
 
 def archive_record(output):
@@ -143,6 +175,12 @@ def main(argv=None):
     cmd.add_argument("request_id")
     cmd.add_argument("source", type=Path)
     cmd.add_argument("--model", required=True)
+    modes.add_parser("checker-request").add_argument("slug")
+    cmd = modes.add_parser("checker-record")
+    cmd.add_argument("slug")
+    cmd.add_argument("request_id")
+    cmd.add_argument("source", type=Path)
+    cmd.add_argument("--author", required=True)
     modes.add_parser("build").add_argument("output", type=Path)
     modes.add_parser("verify")
     args = parser.parse_args(argv)
@@ -160,6 +198,10 @@ def main(argv=None):
         if args.action == "build":
             print(json.dumps(build(root, args.output.absolute()), indent=2))
             return 0
+        if args.action in ("checker-request", "checker-record"):
+            print(json.dumps(checker_record(root, args.slug, getattr(args, "request_id", None),
+                                            getattr(args, "source", None), getattr(args, "author", None)), indent=2))
+            return 0
         settings = settings_for(root, getattr(args, "package", None), getattr(args, "attempts", None))
         if args.action == "record":
             print(json.dumps(record(root, settings, args.slug, args.request_id, args.source, args.model)))
@@ -171,7 +213,7 @@ def main(argv=None):
         statuses = {r["status"] for r in report.values()}
         if "failed" in statuses:
             return 1
-        return 2 if "awaiting_reply" in statuses else 0
+        return 2 if statuses.intersection({"awaiting_reply", "awaiting_instances", "awaiting_checker"}) else 0
 
 
 if __name__ == "__main__":

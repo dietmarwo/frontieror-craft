@@ -145,6 +145,14 @@ class ClassifierTests(unittest.TestCase):
         self.assertIn("pickup_delivery", paired["features"])
 
 
+    def test_unrestricted_machine_choice_is_not_eligibility(self):
+        unrestricted = classify({"statement": "Jobs are assigned to parallel machines with machine-dependent "
+                                              "processing times; each job may run on any of the machines."}, [], "")
+        self.assertNotIn("machine_eligibility", unrestricted["features"])
+        flexible = classify({"statement": "Flexible job shop scheduling to minimize makespan; operations have "
+                                          "alternative machines."}, [], "")
+        self.assertIn("machine_eligibility", flexible["features"])
+
     def test_specialized_structures(self):
         cases = [
             ("routing", "Design vehicle routes from one depot. Enforce robust vehicle capacity with an "

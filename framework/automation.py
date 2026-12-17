@@ -7,6 +7,7 @@ import choose
 import classify
 import emit
 import flow
+import local_checker
 import portfolio
 import requests_auto
 import round as workflow
@@ -17,7 +18,7 @@ def framework():
     directory = Path(__file__).parent
     modules = ("auto", "automation", "providers", "classify", "portfolio", "requests_auto",
                "craft_guides", "scheduling_strategies", "scheduling_features",
-               "emit", "choose")
+               "emit", "choose", "worker_policy", "deployment", "period_routing")
     return workflow.framework_hashes() | {
         name + ".py": flow.sha(directory / (name + ".py")) for name in modules
     }
@@ -46,8 +47,13 @@ def read_problem(root, slug):
     task = flow.read(base / "task.json")
     require(isinstance(task, dict), "Expected task object")
     checker = task.get("checker")
-    # A task without a checker can be profiled, but cannot be promoted.
-    flow.validate_task(slug, task if checker is not None else dict(task, checker="absent"))
+    local = local_checker.enabled(task)
+    if local:
+        public, synthetic = task.get("public_instances"), task.get("synthetic_instances")
+        require(isinstance(public, list) and isinstance(synthetic, list) and
+                public + synthetic == task["instances"], "Invalid organizer and synthetic case inventory")
+    if not local or task["instances"]:
+        flow.validate_task(slug, task if checker is not None else dict(task, checker="absent"))
     require(task.get("objective") in ("minimize", "maximize"), "Invalid objective sense")
     names = task["instances"]
     require(len(set(names + ["task.json", checker])) == len(names) + 2, "Input name collision")
@@ -70,10 +76,10 @@ def read_problem(root, slug):
 
 def describe(root, slug, packages):
     task, instances, checker = read_problem(root, slug)
-    seconds = min(task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"])
+    seconds = min((task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"]), default=None)
     profile = classify.classify(task, instances, checker)
-    strategies = portfolio.select(profile, packages, seconds)
-    sources = emit.generate(task, instances)
+    strategies = portfolio.select(profile, packages, seconds) if seconds is not None else None
+    sources = emit.generate(task, instances) if not local_checker.enabled(task) else {}
     decision = {
         "version": 1, "slug": slug, "files": workflow.input_files(root, slug),
         "framework": framework(), "profile": profile, "portfolio": strategies,
@@ -129,15 +135,28 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
     """Advance one task as far as the recorded answers allow. Never request a second winner."""
     folder = root / "automation" / slug
     decision, task, checker, instances, sources = describe(root, slug, settings["packages"])
-    fixed(folder / "plan.json", decision, readonly)
     summary = {"family": decision["profile"]["family"],
                "confidence": decision["profile"]["confidence"],
-               "strategy": decision["portfolio"]["primary"]["id"],
+               "strategy": decision["portfolio"]["primary"]["id"] if instances else None,
                "generator": decision["generator"]}
+    if local_checker.enabled(task):
+        summary.update(checker_source=local_checker.MODE, public_cases=len(task["public_instances"]),
+                       synthetic_cases=len(task["synthetic_instances"]))
+        if not instances:
+            return dict(summary, status="planned" if plan_only else "awaiting_instances")
+        base = root / "inputs" / slug
+        receipt = base / local_checker.RECORD
+        if not receipt.exists():
+            return dict(summary, status="planned" if plan_only else "awaiting_checker")
+        local_checker.provenance(base, task)
+    binding = {k: settings[k] for k in ("deployment_sha256",) if k in settings}
+    decision.update(binding)
+    fixed(folder / "plan.json", decision, readonly)
     if plan_only:
         return dict(summary, status="planned")
     require(not recording or not sources, "Local generators do not accept external replies")
-    require(checker.strip(), "Automatic selection requires an independent checker")
+    if not local_checker.enabled(task):
+        require(checker.strip(), "Automatic selection requires an independent checker")
     require(not sources or not task.get("checker_assets"), "Local contracts need a standalone checker")
     selection = folder / "selected.json"
     if selection.exists():
@@ -158,6 +177,14 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                                           decision["portfolio"], settings["packages"],
                                           decision["files"], decision["framework"],
                                           stage, attempt, floor, failures)
+            if binding:
+                image = flow.read(root / "automation/deployment.json")["config"]["image"]
+                request["messages"][0]["content"] += (
+                    f" Target algorithm image {image}. Maintain compatibility with the Python 3.12 operator."
+                )
+                request.pop("request_id")
+                request.update(binding)
+                request["request_id"] = flow.digest(request)
             fixed(here / "request.json", request, readonly)
             key = request["request_id"]
             fixed(here / "chat.json", {"request_id": key, "messages": request["messages"]}, readonly)
@@ -190,7 +217,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
     require(winner in passed, "No complete checked alternative")
     selected = passed[winner]
     source = folder / selected / "source.py"
-    fixed(selection, {**choice, "floor_only": floor_only, "selected": selected,
+    fixed(selection, {**binding, **choice, "floor_only": floor_only, "selected": selected,
                       "source_sha256": flow.sha(source), "passing": passed}, readonly)
     return dict(summary, status="selected", winner=winner, selected=selected,
                 source_sha256=flow.sha(source))

@@ -30,6 +30,8 @@ def draft(root, slug, previous, ideas, packages, out):
         context.update(hypothesis=hypothesis,
                        experiment='Change only this strategy. Preserve the feasible floor, '
                                   'the instance contract and the resource budget. Never use case IDs.')
+        if "worker_policy" in context:
+            context["experiment"] += " Follow the worker policy when implementing the hypothesis."
         req['messages'][1]['content'] = json.dumps(context, sort_keys=True)
         req.pop('request_id')
         req['alternative'] = name

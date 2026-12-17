@@ -58,6 +58,27 @@ def context(statement, *, schema="", seconds=60, packages=PINS, stage="candidate
 
 
 class Integration(unittest.TestCase):
+    def test_new_request_requires_original_contract_validation(self):
+        for stage in ('floor', 'candidate'):
+            data = context('Vehicle routing with an unlimited fleet and time windows.', stage=stage)
+            self.assertIn('self-contained feasibility check', data['instruction'])
+            self.assertIn('fallback_reason', data['portfolio'])
+            self.assertIn('translation', data['portfolio']['primary'])
+            self.assertEqual('worker_policy' in data, stage == 'candidate')
+
+    def test_local_independent_requests_omit_checker_source(self):
+        task = dict(statement='Assign jobs to eligible workers.', instances=['x.json'],
+                    seconds=60, objective='minimize', checker_mode='local-independent')
+        profile = classify.classify(task, [{}], '')
+        strategies = portfolio.select(profile, [], 60)
+        checker = 'PRIVATE_CHECKER_SENTINEL'
+        request = requests_auto.build(task, checker, [{}], profile, strategies, [], {}, {}, 'floor', 1)
+        data = json.loads(request['messages'][1]['content'])
+        self.assertNotIn(checker, json.dumps(request))
+        self.assertNotIn('published_checker', data)
+        self.assertIn('validate(instance, answer)', data['validation_instruction'])
+        self.assertIn('independently', data['validation_instruction'])
+
     def test_point_windows_and_unsupported_variants(self):
         pins = ["vrp-craft==0.6.0", "pyvrp==0.14.1"]
         statement = "Capacitated vehicle routing with time windows and service times. "

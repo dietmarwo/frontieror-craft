@@ -316,7 +316,7 @@ class SchedulingGuideTests(unittest.TestCase):
                 text = statement + restriction
                 profile, options = portfolio(text, packages, seconds)
                 self.assertEqual(scheduling_ids(options), {"flexible-job-shop"})
-                guide, = candidate_guides(options, packages, seconds=seconds, features=profile["features"])
+                guide, = candidate_guides(options, packages, seconds=seconds, features=profile["features"], legacy=True)
                 self.assertEqual("flexible_cp.solve" in guide["guidance"], expect_cp)
                 self.assertIn("short time class" if seconds <= 10 else "longer time class", guide["guidance"])
 
@@ -346,7 +346,7 @@ class SchedulingGuideTests(unittest.TestCase):
                 elif external == "absent":
                     del pins[1]
                 # A version without a guide for this model gives no advice at all.
-                guides = candidate_guides(selected, pins, seconds=seconds)
+                guides = candidate_guides(selected, pins, seconds=seconds, legacy=True)
                 return guides[0]["guidance"] if guides else ""
             for current in ("0.1.1", "0.2.0"):
                 with self.subTest(key=key, version=current):
@@ -412,12 +412,58 @@ class SchedulingGuideTests(unittest.TestCase):
                     content = json.loads(request["messages"][1]["content"])
                     guide, = (g for g in content["api_guides"] if g["id"] == model)
                     expect = pin == "1.15.1" or model != "common-commitment"
-                    self.assertEqual(solver + " in a second process" in guide["guidance"], expect)
+                    self.assertNotIn(solver + " in a second process", guide["guidance"])
+                    self.assertEqual(content["worker_policy"]["active_processes"], 1)
+                    self.assertEqual(solver + " is eligible for a bounded sequential phase" in guide["guidance"],
+                                     expect and profile["confidence"] == "high")
                     for seconds in (10, 59, 300):
-                        scoped = next(g for g in candidate_guides(ranked, packages, seconds=seconds)
+                        scoped = next(g for g in candidate_guides(ranked, packages, seconds=seconds, confidence="high")
                                       if g["id"] == model)
-                        self.assertEqual(solver + " in a second process" in scoped["guidance"],
+                        self.assertEqual(solver + " is eligible for a bounded sequential phase" in scoped["guidance"],
                                          expect and seconds == 300)
+
+    def test_worker_policy_limits_and_sequential_scope(self):
+        from worker_policy import policy
+
+        for seconds, cutoff in [(10, 6.60), (30, 24.50), (60, 51.35), (300, 284.00)]:
+            allocation = policy(seconds)
+            self.assertEqual(allocation["active_processes"], 1)
+            self.assertEqual(allocation["native_workers"], 1)
+            self.assertEqual(allocation["latest_search_cutoff_from_start_s"], cutoff)
+        self.assertIn("separate processes", policy(60)["instruction"])
+
+        model = dict(primary=dict(id="lot-sizing", backend="scheduling-craft"), alternatives=[])
+        pins = ["scheduling-craft==0.2.0", "highspy==1.16.1", "numpy", "scipy"]
+        for seconds, confidence, reason in [
+            (10, "high", "10-second class"),
+            (59, "high", "comparison starts at 60 seconds"),
+            (60, "medium", "model match is uncertain"),
+            (60, "high", "construction or repair"),
+        ]:
+            with self.subTest(seconds=seconds, confidence=confidence):
+                guide, = candidate_guides(model, pins, seconds=seconds, confidence=confidence)
+                self.assertIn(reason, guide["guidance"])
+                self.assertNotIn("in a second process", guide["guidance"])
+
+        routing = dict(primary=dict(id="divisible-delivery-pickup", backend="vrp-craft"), alternatives=[])
+        guide, = candidate_guides(routing, ["vrp-craft==0.6.2"], seconds=300, confidence="high")
+        self.assertIn("strategy='separate' with workers=1", guide["guidance"])
+        self.assertIn("Do not use strategy='dual'", guide["guidance"])
+        self.assertNotIn("Use it when two CPUs are free", guide["guidance"])
+        legacy, = candidate_guides(routing, ["vrp-craft==0.6.2"], seconds=300, confidence="high", legacy=True)
+        self.assertIn("Use it when two CPUs are free", legacy["guidance"])
+        # The HiGHS-first phase runs in the same process before the kernel. It was
+        # measured at 10 seconds, so the 10-second class keeps it.
+        selection = dict(primary=dict(id="binary-selection", backend="lp-ip-craft"), alternatives=[])
+        for seconds in (10, 60):
+            guide, = candidate_guides(selection, ["lp-ip-craft==0.38.0", "highspy==1.15.1"],
+                                      seconds=seconds, confidence="high")
+            self.assertIn("HiGHS is eligible for a bounded sequential phase", guide["guidance"])
+            self.assertIn("Give HiGHS up to 30%", guide["guidance"])
+            self.assertNotIn("omits a second solver", guide["guidance"])
+        guide, = candidate_guides(selection, ["lp-ip-craft==0.38.0", "highspy==1.15.1"],
+                                  seconds=10, confidence="medium")
+        self.assertIn("HiGHS omitted because the model match is uncertain", guide["guidance"])
 
     def test_reject_ambiguous_external_package_declarations(self):
         for packages in (["unknown==1.0"], ["highspy==1.15.1", "highspy==1.16.1"]):
