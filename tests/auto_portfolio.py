@@ -91,6 +91,12 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(design['family'], 'network_design')
         plan = select(design, [], 60)
         self.assertIn('shared capacities', plan['floor'])
+        capacitated = classify({
+            'statement': 'Capacitated network design: select arcs to open with fixed charges, '
+                         'route multicommodity flow within shared capacities.',
+        }, [], '')
+        self.assertEqual((capacitated['family'], capacitated['confidence']), ('network_design', 'medium'))
+        self.assertIn('highspy', backends(select(capacitated, ['highspy==1.16.1'], 60)))
 
     def test_pyvrp_exact_pin_guides_and_budget(self):
         packages = ['pyvrp==0.14.1', 'vrp-craft==0.6.0']

@@ -283,6 +283,9 @@ STRUCTURAL_FEATURES = {
 
 SOURCE_WEIGHTS = {"statement": 4, "input_schema": 3, "output_schema": 3, "instances": 2, "checker": 1}
 GENERIC = {"integer", "linear"}
+# A network design model routes flow on the links it selects. Its flow
+# evidence supports the design family instead of competing with it.
+SUBSUMED = {"network_design": {"network_flow"}}
 METADATA = {
     "source", "sources", "provenance", "citation", "citations", "references", "reference",
     "reference value", "reference values", "reference objective", "reference solution", "reference score",
@@ -535,7 +538,8 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     if contenders:
         score = scores[family]
         runner_up = next((scores[other] for other in contenders[1:]
-                          if family not in GENERIC or other not in GENERIC), 0)
+                          if (family not in GENERIC or other not in GENERIC)
+                          and other not in SUBSUMED.get(family, ())), 0)
         support = {row["source"] for row in evidence if row["family"] == family}
         if score - runner_up >= 5 and score >= 1.25 * runner_up:
             confidence = "high" if len(support) >= 2 and score >= 17 else "medium"
