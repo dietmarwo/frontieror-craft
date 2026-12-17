@@ -33,9 +33,14 @@ def policy(seconds):
     }
 
 
-def alternative(declared, seconds, confidence, package, pins, solver, scope, basis, detail="", *, min_seconds=60):
-    """Explain whether an external phase may be used after checking the floor."""
-    if seconds is None or seconds <= 10:
+def alternative(declared, seconds, confidence, package, pins, solver, scope, basis, detail="", *, min_seconds=60,
+                in_process=False):
+    """Explain whether an external phase may be used after checking the floor.
+
+    An in-process phase runs before the kernel in the same search process, so the
+    rule that omits a second solver in the 10-second class does not apply to it.
+    """
+    if seconds is None or (seconds <= 10 and not in_process):
         return f" {solver} omitted. " + policy(seconds)["second_process_reason"]
     if seconds < min_seconds:
         return f" {solver} omitted because the comparison starts at {min_seconds} seconds."
@@ -48,5 +53,5 @@ def alternative(declared, seconds, confidence, package, pins, solver, scope, bas
         "Use it only if the formulation preserves every active constraint, objective and unit, "
         "and the remaining time covers model construction, solving, decoding and validation. "
         "Keep the better checked answer. "
-        + policy(seconds)["second_process_reason"] + detail
+        + ("" if in_process else policy(seconds)["second_process_reason"]) + detail
     )

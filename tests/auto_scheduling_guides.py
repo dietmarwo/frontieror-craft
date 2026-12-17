@@ -447,8 +447,23 @@ class SchedulingGuideTests(unittest.TestCase):
 
         routing = dict(primary=dict(id="divisible-delivery-pickup", backend="vrp-craft"), alternatives=[])
         guide, = candidate_guides(routing, ["vrp-craft==0.6.2"], seconds=300, confidence="high")
-        self.assertIn("strategy='classic' with workers=1", guide["guidance"])
+        self.assertIn("strategy='separate' with workers=1", guide["guidance"])
+        self.assertIn("Do not use strategy='dual'", guide["guidance"])
         self.assertNotIn("Use it when two CPUs are free", guide["guidance"])
+        legacy, = candidate_guides(routing, ["vrp-craft==0.6.2"], seconds=300, confidence="high", legacy=True)
+        self.assertIn("Use it when two CPUs are free", legacy["guidance"])
+        # The HiGHS-first phase runs in the same process before the kernel. It was
+        # measured at 10 seconds, so the 10-second class keeps it.
+        selection = dict(primary=dict(id="binary-selection", backend="lp-ip-craft"), alternatives=[])
+        for seconds in (10, 60):
+            guide, = candidate_guides(selection, ["lp-ip-craft==0.38.0", "highspy==1.15.1"],
+                                      seconds=seconds, confidence="high")
+            self.assertIn("HiGHS is eligible for a bounded sequential phase", guide["guidance"])
+            self.assertIn("Give HiGHS up to 30%", guide["guidance"])
+            self.assertNotIn("omits a second solver", guide["guidance"])
+        guide, = candidate_guides(selection, ["lp-ip-craft==0.38.0", "highspy==1.15.1"],
+                                  seconds=10, confidence="medium")
+        self.assertIn("HiGHS omitted because the model match is uncertain", guide["guidance"])
 
     def test_reject_ambiguous_external_package_declarations(self):
         for packages in (["unknown==1.0"], ["highspy==1.15.1", "highspy==1.16.1"]):

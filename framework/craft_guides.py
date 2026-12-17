@@ -41,6 +41,15 @@ DUAL_SEARCH = (
         "difference above 0.4 of vehicle capacity). Pass a dict as stats and read "
         "stats['ils_workers'] for each search's mode, cost and iterations. Any other workers "
         "count for 'dual' raises ValueError. Keep the cheaper checked answer of floor and solver.")
+# One native worker, as the worker policy requires. On the portal one 'separate' search
+# beat 'dual' (testing upload T4), and locally it matched 'dual' with half the CPU.
+SINGLE_WORKER_SEARCH = (
+        " With one native worker use strategy='separate' with workers=1, an iterated local search "
+        "that treats each customer's delivery and pickup as separate visits. Keep the default "
+        "strategy='classic' when deliveries and pickups differ strongly per customer (mean absolute "
+        "difference above 0.4 of vehicle capacity). Do not use strategy='dual', which needs two "
+        "native workers. Pass a dict as stats and read stats['ils_workers'] for the search's mode, "
+        "cost and iterations. Keep the cheaper checked answer of floor and solver.")
 # Release 0.6.0 adds only opt-in experiments that did not beat strategy='dual', and every
 # 0.5.0 call behaves identically, so its guide carries the 0.5.0 text unchanged. Release 0.6.1
 # changes speed and proof handling only, with the same calls and result keys as 0.6.0. Release
@@ -298,7 +307,7 @@ def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, fea
         if legacy or release_note != DUAL_SEARCH:
             guidance += release_note
         else:
-            guidance += (" Keep strategy='classic' with workers=1. The dual strategy uses two native workers.")
+            guidance += SINGLE_WORKER_SEARCH
         if identifier in ("partition-repair", "scenario-recourse", "budgeted-robust"):
             guidance += (" For a direct solve use lp_ip_craft.solve(model, backend='native', "
                          "backend_options=lp_ip_craft.NativeOptions(time_limit_seconds=remaining)). "
@@ -350,7 +359,8 @@ def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, fea
                     declared, seconds, confidence, "highspy", pins, "HiGHS",
                     "one capacity row with conflicts and at most 500 items",
                     "Give HiGHS up to 30% of the available search time first. Check its incumbent and "
-                    "pass selected IDs as start to the kernel for the remaining budget.", min_seconds=0)
+                    "pass selected IDs as start to the kernel for the remaining budget.", min_seconds=0,
+                    in_process=True)
             elif declared.get("highspy") in pins:
                 guidance += (" For one capacity row with conflicts and at most 500 items, give HiGHS up to "
                              "30% of the available search time first. Check its incumbent and pass selected "
