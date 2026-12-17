@@ -191,6 +191,62 @@ class ClassifierTests(unittest.TestCase):
         del task["output_schema"]
         self.assertTrue(features.isdisjoint(classify(task, [], "")["features"]))
 
+    def test_graph_colouring_and_variants(self):
+        output = {"type": "object", "properties": {"colors": {
+            "type": "array", "items": {"type": "integer"}, "description": "Color index of each vertex."}}}
+        instance = {"num_vertices": 5, "edges": [[0, 1], [1, 2], [2, 3], [3, 4], [4, 0]]}
+        pure = (
+            "Graph coloring: assign a color to every vertex so that adjacent vertices receive different colors. "
+            "Minimize the number of colors used.",
+            "Find a proper vertex coloring of the graph that uses as few colors as possible.",
+            "Color each vertex such that no two adjacent vertices share the same color. "
+            "The objective is to minimize the number of distinct colors.",
+            "Vertex colouring problem: the two endpoints of every edge must receive different colours. "
+            "Minimise the number of colours.",
+            "Minimum graph coloring of a conflict graph whose vertices are exams. Use the fewest colors.",
+        )
+        for statement in pure:
+            with self.subTest(statement=statement):
+                full = classify({"statement": statement, "output_schema": output}, [instance], "")
+                self.assertEqual((full["family"], full["confidence"]), ("graph", "high"))
+                self.assertIn("graph_coloring", full["features"])
+                self.assertNotIn("colouring_variant", full["features"])
+                alone = classify({"statement": statement}, [], "")
+                self.assertEqual((alone["family"], alone["confidence"]), ("graph", "medium"))
+                self.assertIn("graph_coloring", alone["features"])
+        variants = (
+            "Selective graph coloring: the vertices are partitioned into clusters. Choose exactly one vertex from "
+            "each cluster and color the chosen vertices. Minimize the number of colors.",
+            "Partition coloring: select one vertex per partition and minimize the number of colors.",
+            "Weighted vertex coloring: the weight of a color class is its largest vertex weight. "
+            "Minimize the sum of the color class weights.",
+            "Each vertex has a weight. Color the graph so that adjacent vertices receive different colors. "
+            "Minimize the number of colors.",
+            "Minimum sum coloring: find a proper coloring minimizing the sum of the colors.",
+            "Bandwidth coloring: colors of adjacent vertices must differ by at least the edge distance.",
+            "Equitable graph coloring: the sizes of the color classes differ by at most one. "
+            "Minimize the number of colors.",
+            "List coloring: each vertex has a list of allowed colors. Minimize the number of colors used.",
+            "Edge coloring: edges sharing an endpoint get different colors. Minimize the number of colors.",
+            "Extend the precoloring to a proper vertex coloring with the fewest colors.",
+            "Given k colors, color the vertices of the graph to minimize the number of monochromatic edges.",
+        )
+        for statement in variants:
+            with self.subTest(statement=statement):
+                features = classify({"statement": statement, "output_schema": output}, [instance], "")["features"]
+                self.assertIn("colouring_variant", features)
+        unrelated = (
+            "Find a maximum weight clique in the graph.",
+            "Find a shortest path through the graph. Edges are colored for display only.",
+            "Assign jobs to machines to minimize makespan. No graph coloring is involved.",
+            "Graph coloring is not required. Minimize the number of colors used for display.",
+        )
+        for statement in unrelated:
+            with self.subTest(statement=statement):
+                self.assertNotIn("graph_coloring", classify({"statement": statement}, [], "")["features"])
+        bound = classify({"statement": pure[0] + " A maximum clique gives a lower bound."}, [], "")
+        self.assertTrue({"graph_coloring", "clique"}.issubset(bound["features"]))
+
     def test_specialized_near_misses(self):
         cases = [
             ("Vehicle routes face uncertain travel times. These scenarios have no demand deviations.", {},

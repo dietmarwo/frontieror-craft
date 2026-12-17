@@ -227,6 +227,46 @@ class PortfolioTests(unittest.TestCase):
                 mixed = select(profile(family, *features, conflicting), pins, 60)
                 self.assertNotIn(strategy, [option['id'] for option in ranked(mixed)])
 
+    def test_graph_colouring_requires_0_39_0_and_minimization(self):
+        new = ['lp-ip-craft==0.39.0']
+        problem = profile('graph', 'graph_coloring', 'conflicts')
+        plan = select(problem, new, 60)
+        self.assertEqual(backends(plan), ['lp-ip-craft', 'python'])
+        self.assertEqual(plan['primary']['id'], 'graph-colouring')
+        self.assertIn('DSATUR', plan['floor'])
+        [guide] = candidate_guides(plan, new)
+        self.assertEqual((guide['id'], guide['version']), ('graph-colouring', '0.39.0'))
+        for phrase in ('AssignmentModel(n, n, open_costs=[1] * n, conflicts=edges)', "mode='colouring'",
+                       'start=colours', "diagnostics['lower_bound']", 'recheck every edge', 'Selective',
+                       "'completed'", 'Retain the floor'):
+            self.assertIn(phrase, guide['guidance'])
+        self.assertEqual(backends(select(problem, new, 10)), ['python', 'lp-ip-craft'])
+        for family in ('integer', 'assignment'):
+            self.assertEqual(select(profile(family, 'graph_coloring'), new, 60)['primary']['id'], 'graph-colouring')
+        for old in ('lp-ip-craft==0.38.0', 'lp-ip-craft==0.37.0'):
+            with self.subTest(pin=old):
+                legacy = select(problem, [old], 60)
+                self.assertEqual(backends(legacy), ['python'])
+                self.assertIn('The minimum graph colouring adapter requires lp-ip-craft==0.39.0.', legacy['risks'])
+                self.assertIn('DSATUR', legacy['floor'])
+                self.assertEqual(candidate_guides(plan, [old]), [])
+        self.assertEqual(backends(select({**problem, 'objective': 'maximize'}, new, 60)), ['python'])
+        for blocked in (profile('graph', 'graph_coloring', 'colouring_variant'),
+                        profile('graph', 'graph_coloring', 'binary_selection'),
+                        profile('packing', 'graph_coloring'),
+                        profile('graph', 'graph_coloring', confidence='low')):
+            with self.subTest(problem=blocked):
+                self.assertNotIn('graph-colouring', [option['id'] for option in ranked(select(blocked, new, 60))])
+        self.assertNotIn('DSATUR', select(profile('graph', 'graph_coloring', 'colouring_variant'), new, 60)['floor'])
+        self.assertNotIn('DSATUR', select(profile('graph', 'clique'), new, 60)['floor'])
+        # A clique named as a bound leaves the direction to an explicit objective.
+        both = profile('graph', 'graph_coloring', 'clique')
+        self.assertEqual(backends(select(both, new, 60)), ['python'])
+        self.assertEqual(select({**both, 'objective': 'minimize'}, new, 60)['primary']['id'], 'graph-colouring')
+        for pins in (new, ['lp-ip-craft==0.38.0']):
+            self.assertEqual(select({**both, 'objective': 'maximize'}, pins, 60)['primary']['id'], 'binary-clique')
+        self.assertEqual(select(profile('graph', 'clique'), new, 60)['primary']['id'], 'binary-clique')
+
     def test_specialized_eligibility_requires_the_model_and_objective(self):
         packages = ['vrp-craft==0.4.0', 'scheduling-craft==0.1.0a4', 'lp-ip-craft==0.37.0', 'highspy']
         near_misses = (
