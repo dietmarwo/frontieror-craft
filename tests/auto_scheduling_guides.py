@@ -425,7 +425,7 @@ class SchedulingGuideTests(unittest.TestCase):
     def test_worker_policy_limits_and_sequential_scope(self):
         from worker_policy import policy
 
-        for seconds, cutoff in [(10, 6.60), (60, 51.35), (300, 284.00)]:
+        for seconds, cutoff in [(10, 6.60), (30, 24.50), (60, 51.35), (300, 284.00)]:
             allocation = policy(seconds)
             self.assertEqual(allocation["active_processes"], 1)
             self.assertEqual(allocation["native_workers"], 1)

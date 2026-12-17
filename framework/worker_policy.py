@@ -1,6 +1,12 @@
 """Resource policy for newly generated solver workflows."""
+from supervisor import elapsed_targets, finish_allowance
 
-SEARCH_CUTOFFS = {10: 6.60, 60: 51.35, 300: 284.00}
+
+def search_cutoff(seconds):
+    """The supervisor's initial search deadline, measured from the parent start."""
+    if seconds is None or seconds <= 0:
+        return None
+    return round(elapsed_targets(seconds)[0] - finish_allowance(seconds, 0.0), 2)
 
 
 def policy(seconds):
@@ -15,7 +21,7 @@ def policy(seconds):
         "active_processes": 1,
         "native_workers": 1,
         "second_process_reason": reason,
-        "latest_search_cutoff_from_start_s": SEARCH_CUTOFFS.get(seconds),
+        "latest_search_cutoff_from_start_s": search_cutoff(seconds),
         "instruction": (
             "Publish a checked answer early. Use the supervisor's actual search deadline and call "
             "remaining_time() before every phase, including imports, translation, worker startup, "
