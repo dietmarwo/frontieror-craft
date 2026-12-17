@@ -54,6 +54,27 @@ class PortfolioTests(unittest.TestCase):
         self.assertIn(['separate_pickup_delivery', 'paired_pickup_delivery'],
                       plan['match_audit'][0]['contradictions'])
 
+    def test_retained_scheduling_terms_keep_compatible_models(self):
+        # The classifier keeps scheduling evidence without a complete specialist
+        # match. Descriptors these models already cover must not block them.
+        pins = ['scheduling-craft==0.2.0', 'ortools==9.15.6755']
+        cases = {
+            'Job shop scheduling where jobs have due dates; minimize total weighted tardiness.': 'fixed-job-shop',
+            'Job shop scheduling where each operation must be processed on one machine; '
+            'minimize total weighted tardiness with release dates.': 'fixed-job-shop',
+            'Assign jobs to identical parallel machines to minimize weighted completion times.': 'parallel-completion',
+            'Nurse rostering assigns nurses to shifts to meet minimum staffing levels.': 'nurse-roster',
+            'Shift rostering: assign employees to shifts meeting minimum staffing levels each day.': 'shift-roster',
+        }
+        for statement, expected in cases.items():
+            with self.subTest(statement=statement):
+                problem = classify({'statement': statement, 'objective': 'minimize'}, [], '')
+                self.assertIn(expected, [item['id'] for item in ranked(select(problem, pins, 60))])
+        # Terms outside a model's contract still block it.
+        personal = classify({'statement': 'Nurse rostering with personal work rules; coverage is delegated '
+                                          'to an outside contractor.', 'objective': 'minimize'}, [], '')
+        self.assertNotIn('nurse-roster', [item['id'] for item in ranked(select(personal, pins, 60))])
+
     def test_classified_variants_and_network_design_floor(self):
         flexible = classify({
             'statement': 'Flexible job shop scheduling with weighted tardiness and machine downtime.',

@@ -105,7 +105,10 @@ class Capability:
 
 CVRP = ('capacitated_vehicle_routing', 'fixed_fleet', 'homogeneous_fleet', 'single_depot', 'symmetric_costs')
 EUCLIDEAN = ('euclidean_travel',)
-JOB_SHOP = ('job_shop', 'weighted_tardiness', 'integer', 'precedence', 'release_dates')
+# Due dates are intrinsic to weighted tardiness. The machine descriptor also matches
+# 'one machine' per operation. The classifier keeps both terms for scheduling models.
+JOB_SHOP = ('job_shop', 'weighted_tardiness', 'integer', 'precedence', 'release_dates',
+            'job_due_dates', 'identical_job_machines')
 POINT_ROUTING = CVRP + EUCLIDEAN + ('integer', 'time_windows', 'heterogeneous_fleet', 'pickup_delivery', 'paired_pickup_delivery', 'ride_time', 'precedence',
                        'service_times', 'route_duration', 'multiple_depots', 'open_routes', 'prizes',
                        'asymmetric_costs', 'route_queue_policy', 'individual_ride_limits')
@@ -209,7 +212,7 @@ CAPABILITIES = (
     Capability('parallel-completion', 'scheduling-craft', ('scheduling',), 'Parallel weighted completion',
                'Minimize the weighted sum of completion times using each job’s machine-specific duration.',
                requires=('parallel_machines', 'weighted_completion'),
-               supports=('parallel_machines', 'weighted_completion', 'nonidentical_machines', 'integer'),
+               supports=('parallel_machines', 'weighted_completion', 'identical_job_machines', 'nonidentical_machines', 'integer'),
                pins=SCHEDULING_PINS),
     Capability('parallel-load', 'scheduling-craft', ('scheduling',), 'Normalized load deviation on identical parallel machines',
                'Assign each job to one identical machine and minimize the Euclidean load deviation divided by mean load.',
@@ -231,10 +234,11 @@ CAPABILITIES = (
                          'precedence', 'renewable_resources', 'integer'), pins=SCHEDULING_PINS),
     Capability('nurse-roster', 'scheduling-craft', ('scheduling',), 'Skill and shift nurse rostering',
                'Map shift and skill coverage, nurse contracts and penalties to their corresponding fields.',
-               requires=('nurse_roster',), supports=('nurse_roster', 'shift_roster', 'integer'), pins=SCHEDULING_PINS),
+               requires=('nurse_roster',), supports=('nurse_roster', 'shift_roster', 'roster_coverage_mode', 'integer'),
+               pins=SCHEDULING_PINS),
     Capability('shift-roster', 'scheduling-craft', ('scheduling',), 'Shift coverage and request penalties',
                'Match staffing deviation penalties, individual bounds and forbidden shift successions.',
-               requires=('shift_roster',), supports=('shift_roster', 'integer'), pins=SCHEDULING_PINS),
+               requires=('shift_roster',), supports=('shift_roster', 'roster_coverage_mode', 'integer'), pins=SCHEDULING_PINS),
     *NEW_SCHEDULING_CAPABILITIES,
     Capability('partition-repair', 'lp-ip-craft', ('exact_cover',), 'Opt-in exact partition repair',
                'Supply an explicit exact-cover pool. Keep a checked feasible partition and a fallback if repair stalls.',
