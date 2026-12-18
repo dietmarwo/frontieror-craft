@@ -263,6 +263,122 @@ def run_limited(args, cwd, seconds, label):
     return elapsed, tail, stray
 
 
+VALIDATOR_ENFORCEMENT = "linux-rlimit-as-and-sampled-group-rss"
+
+# Install inherited hard limits in a fresh interpreter before any validator code.
+_VALIDATOR_LIMITS = """
+import os
+import resource
+import sys
+
+try:
+    memory, file_size = map(int, sys.argv[1:3])
+    resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (file_size, file_size))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.execv(sys.executable, [sys.executable, *sys.argv[3:]])
+except (ValueError, OSError) as error:
+    sys.stderr.write(str(error))
+    sys.exit(125)
+"""
+
+
+def _group_memory(pgid):
+    """Sample live process-group membership and summed RSS in bytes."""
+    count, resident = 0, 0
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if fields[0] not in ("Z", "X") and int(fields[2]) == pgid:
+            count += 1
+            resident += max(0, int(fields[21])) * os.sysconf("SC_PAGE_SIZE")
+    return count, resident
+
+
+def run_validator(args, cwd, policy):
+    """Enforce inherited per-process limits and monitor aggregate group RSS."""
+    start = time.monotonic()
+    result = {"enforcement": "unavailable", "peak_group_rss_bytes": None,
+              "exit_reason": "enforcement unavailable", "exit_code": None,
+              "cleanup_complete": None, "diagnostic": ""}
+    proc = None
+    try:
+        if (sys.platform != "linux" or not hasattr(os, "killpg")
+                or policy.get("enforcement") != VALIDATOR_ENFORCEMENT):
+            return result
+        import resource
+
+        if not all(hasattr(resource, key) for key in ("RLIMIT_AS", "RLIMIT_FSIZE", "RLIMIT_CORE")):
+            return result
+        if _group_memory(os.getpgrp())[0] < 1:
+            return result
+        cap = policy["memory_bytes"]
+        command = [sys.executable, "-B", "-c", _VALIDATOR_LIMITS, str(cap),
+                   str(policy["report_bytes"] + 1), *map(str, args)]
+        with tempfile.TemporaryFile() as err:
+            env = child_env()
+            for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+                env[name] = "1"
+            proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=err, start_new_session=True)
+            result.update(enforcement=VALIDATOR_ENFORCEMENT, peak_group_rss_bytes=0)
+            try:
+                while True:
+                    code = proc.poll()
+                    live, rss = _group_memory(proc.pid)
+                    result["peak_group_rss_bytes"] = max(result["peak_group_rss_bytes"], rss)
+                    if rss > cap:
+                        result["exit_reason"] = "group memory limit exceeded"
+                        break
+                    if time.monotonic() - start >= policy["timeout_s"]:
+                        result["exit_reason"] = "timeout"
+                        break
+                    if code is not None:
+                        result["exit_reason"] = "orphaned processes" if live else "completed"
+                        break
+                    time.sleep(0.005)
+            finally:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                result["exit_code"] = proc.wait(timeout=1)
+                cleanup_end = time.monotonic() + 0.25
+                while _group_memory(proc.pid)[0] and time.monotonic() < cleanup_end:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.005)
+                result["cleanup_complete"] = _group_memory(proc.pid)[0] == 0
+            if not result["cleanup_complete"]:
+                result["exit_reason"] = "incomplete process cleanup"
+            err.seek(max(0, err.seek(0, os.SEEK_END) - 4 * DIAGNOSTIC_CHARS))
+            result["diagnostic"] = err.read(4 * DIAGNOSTIC_CHARS).decode(errors="replace")[-DIAGNOSTIC_CHARS:]
+            if result["exit_reason"] == "completed":
+                code = result["exit_code"]
+                if code == 125:
+                    result.update(enforcement="unavailable", exit_reason="enforcement unavailable")
+                elif code != 0:
+                    diagnostic = result["diagnostic"]
+                    if "MemoryError" in diagnostic or "Cannot allocate memory" in diagnostic:
+                        result["exit_reason"] = "validator allocation failed under memory limit"
+                    elif code == -signal.SIGXFSZ or "File too large" in diagnostic:
+                        result["exit_reason"] = "validator file size limit exceeded"
+                    else:
+                        result["exit_reason"] = "validator failed"
+    except (OSError, ValueError, ImportError, subprocess.SubprocessError) as error:
+        result["exit_reason"] = "resource enforcement or cleanup failed"
+        result["diagnostic"] = str(error)[:DIAGNOSTIC_CHARS]
+    finally:
+        result["elapsed_s"] = time.monotonic() - start
+    return result
+
+
 def execute(root, target):
     """Build the archive, run every solver from the extracted copy and keep the archive only if all pass."""
     runs, staged = [], []

@@ -1,6 +1,7 @@
 """Rank optimization families from public task semantics, without executing a checker."""
 
 import ast
+import json
 import re
 from collections import deque
 
@@ -329,6 +330,151 @@ def fragments(value, strings):
     return result - {""}
 
 
+SCHEMA_TEXT_LIMIT = 60_000
+SCHEMA_DEPTH = 6
+SCHEMA_NODES = 500
+SCHEMA_KEYS = 100
+SCHEMA_IGNORED_FIELDS = METADATA | {"objective", "task id", "problem id", "instance id",
+                                    "answer", "reference answer"}
+ENTITIES = {"jobs", "tasks", "activities", "operations", "projects"}
+NUMBER = {"number", "integer"}
+INDEX = {"integer", "string"}
+RESOURCE_FIELDS = {"resources", "renewable resources", "resource capacities"}
+DURATION_FIELDS = {"duration", "durations", "processing time"}
+PREDECESSOR_FIELDS = {"predecessors", "predecessor ids", "preceding tasks"}
+DEMAND_FIELDS = {"demands", "resource demands", "resource requirements"}
+START_FIELDS = {"start", "start time", "start times"}
+MACHINE_FIELDS = {"machine", "machine id", "assigned machine", "machine choice"}
+
+
+def schema_documents(*values):
+    """Decode bounded JSON documents and retain their prose representations."""
+    documents = []
+    for value in values:
+        if isinstance(value, str) and value[:SCHEMA_TEXT_LIMIT].lstrip().startswith(("{", "[")):
+            if len(value) > SCHEMA_TEXT_LIMIT:
+                continue
+            try:
+                value = json.loads(value)
+            except (ValueError, RecursionError):
+                continue
+        if isinstance(value, (dict, str)):
+            documents.append(value)
+    return documents
+
+
+def schema_fields(document):
+    """Collect properties outside alternative branches and reference targets.
+
+    Paths contain [] at array item boundaries and * at keyed map boundaries.
+    Identity checks are ancestry-local so shared declarations can still occur
+    at two different paths. Unsupported branches cannot contribute evidence.
+    """
+    fields = {}
+    terms = set()
+    pending = deque([(document, (), False, frozenset(), 0)])
+    for _ in range(SCHEMA_NODES):
+        if not pending:
+            break
+        node, path, required, ancestors, depth = pending.popleft()
+        if not isinstance(node, dict) or id(node) in ancestors:
+            continue
+        ancestors = ancestors | {id(node)}
+        description = node.get("description")
+        units = node.get("units", node.get("unit"))
+        description = description[:1000] if isinstance(description, str) else ""
+        units = units[:80] if isinstance(units, str) else ""
+        kind = node.get("type")
+        kind = kind if isinstance(kind, str) else ""
+        parent_types = {
+            "object" if isinstance(node.get("properties"), dict) else "",
+            "array" if isinstance(node.get("items"), dict) else "",
+        }
+        if not kind and len(parent_types - {""}) == 1:
+            kind = next(iter(parent_types - {""}))
+        fields[path] = {"type": kind, "required": required, "units": units,
+                        "description": description}
+        terms.update(fragments(description, strings=True))
+        if depth == SCHEMA_DEPTH or "$ref" in node:
+            continue
+        properties = node.get("properties")
+        if isinstance(properties, dict):
+            required_keys = node.get("required")
+            required_keys = ({key for key in required_keys[:SCHEMA_KEYS] if isinstance(key, str)}
+                             if isinstance(required_keys, list) else set())
+            for key in sorted(key for key in properties if isinstance(key, str))[:SCHEMA_KEYS]:
+                label = normalize(key[:100])
+                child = properties[key]
+                if label and label not in SCHEMA_IGNORED_FIELDS and isinstance(child, dict):
+                    terms.add(label)
+                    pending.append((child, (*path, label), key in required_keys, ancestors, depth + 1))
+        if kind == "array" and isinstance(node.get("items"), dict):
+            pending.append((node["items"], (*path, "[]"), required, ancestors, depth + 1))
+        if kind == "object" and isinstance(node.get("additionalProperties"), dict):
+            pending.append((node["additionalProperties"], (*path, "*"), required, ancestors, depth + 1))
+    return fields, terms
+
+
+def scheduling_schema_signal(fields, source, statement):
+    """Find a typed scheduling relationship within one schema document."""
+    def usable(path, types):
+        field = fields.get(path)
+        if field is None or field["type"] not in types:
+            return False
+        role = path[:-1] if path[-1] in {"[]", "*"} else path
+        role_term = re.escape(role[-1])
+        if role[-1] in PREDECESSOR_FIELDS:
+            role_term += r"|predecessors?|precedence(?: constraints?)?"
+        term = re.compile(r"\b(?:" + role_term + r")\b")
+        for sample in (statement, normalize(field["description"]), normalize(fields[role]["description"])):
+            if term.search(sample) and not present(term, sample):
+                return False
+        return True
+
+    def children(path, labels, types, suffix=()):
+        return [(*path, label, *suffix) for label in sorted(labels)
+                if usable((*path, label, *suffix), types)]
+
+    def evidence(signal, paths):
+        return signal, [{"path": list(path), **{k: fields[path][k]
+                                                for k in ("type", "required", "units")}} for path in paths]
+
+    for item in fields:
+        if len(item) < 2 or item[-2] not in ENTITIES or item[-1] not in {"[]", "*"}:
+            continue
+        if source == "output_schema":
+            starts = children(item, START_FIELDS, NUMBER)
+            machines = children(item, MACHINE_FIELDS, INDEX)
+            if starts and machines:
+                return evidence("job-indexed start times and machine choices", [starts[0], machines[0]])
+            continue
+
+        durations = children(item, DURATION_FIELDS, NUMBER)
+        predecessors = children(item, PREDECESSOR_FIELDS, INDEX, ("[]",))
+        if durations and predecessors:
+            return evidence("task durations and predecessors", [durations[0], predecessors[0]])
+        resources = children(item[:-2], RESOURCE_FIELDS, NUMBER, ("*",))
+        for label in sorted(RESOURCE_FIELDS):
+            resource = (*item[:-2], label, "[]")
+            capacities = children(resource, {"capacity"}, NUMBER)
+            names = children(resource, {"name", "resource", "resource id"}, INDEX)
+            if capacities and names:
+                resources = [*capacities, *names]
+                break
+        demands = children(item, DEMAND_FIELDS, NUMBER, ("*",))
+        if durations and demands and resources:
+            return evidence("task durations and named resource demands", [durations[0], demands[0], *resources])
+        mode_demands = children((*item, "modes", "[]"), DEMAND_FIELDS, NUMBER, ("*",))
+        if mode_demands and resources:
+            return evidence("project modes and resource capacities", [mode_demands[0], *resources])
+        processing = children(item, {"processing times by machine", "machine processing times",
+                                     "processing times"}, NUMBER, ("*",))
+        assignments = children(item, MACHINE_FIELDS, INDEX)
+        if processing and assignments:
+            return evidence("machine-indexed processing times and assignments", [processing[0], assignments[0]])
+    return None
+
+
 def checker_terms(source):
     """Keep identifiers and field accesses, excluding comments and other strings."""
     try:
@@ -443,10 +589,33 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     instance_keys = set()
     for instance in instances:
         instance_keys.update(fragments(instance, strings=False))
-    sources = {
-        field: fragments(task.get(field), strings=True)
-        for field in ("statement", "input_schema", "output_schema")
-    }
+    statement_terms = fragments(task.get("statement"), strings=True)
+    sources = {"statement": statement_terms}
+    structured_signals = {}
+    structured_sources = set()
+    for source in ("input_schema", "output_schema"):
+        values = [task.get(source)]
+        if source == "output_schema":
+            values.append(task.get("output_json_schema"))
+        terms = set()
+        for document in schema_documents(*values):
+            if isinstance(document, dict):
+                structured_sources.add(source)
+                fields, schema_terms = schema_fields(document)
+                terms.update(schema_terms)
+                # Flat field dictionaries also occur in older starter data.
+                # Preserve their constraint terms, without treating the keys
+                # as typed relationships that corroborate scheduling.
+                if not document.keys() & {"properties", "type", "items", "$ref", "$defs", "definitions",
+                                          "allOf", "anyOf", "oneOf", "not", "if", "then", "else"}:
+                    terms.update(fragments(document, strings=True))
+                if source not in structured_signals:
+                    signal = scheduling_schema_signal(fields, source, " | ".join(sorted(statement_terms)))
+                    if signal:
+                        structured_signals[source] = signal
+            else:
+                terms.update(fragments(document, strings=True))
+        sources[source] = terms - statement_terms
     sources.update(instances=instance_keys, checker=checker_terms(checker))
     content = {source: " | ".join(sorted(terms)) for source, terms in sources.items()}
 
@@ -455,6 +624,8 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     for family, rules in FAMILY_RULES.items():
         score = 0
         for source, sample in content.items():
+            if family == "scheduling" and source in structured_sources:
+                continue
             for signal, strength, terms in rules:
                 if all(present(term, sample) for term in terms):
                     weight = strength * SOURCE_WEIGHTS[source]
@@ -470,7 +641,7 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     matching = [strategy for strategy in SCHEDULING_STRATEGIES if set(strategy.requires).issubset(features)]
     if matching:
         for source, sample in content.items():
-            if source == "checker":
+            if source == "checker" or source in structured_sources:
                 continue
             signals = detected_features(SCHEDULING_DISCRIMINATORS, sample)
             matched_families = set()
@@ -495,6 +666,24 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     if (present(SAME_VEHICLE, feature_text)
             or ("pickup_delivery" in features and present(PAIRED_REQUESTS, feature_text))):
         features = sorted(set(features) | {"paired_pickup_delivery"})
+    # The schema can corroborate a scheduling interpretation from the
+    # statement, but does not establish objectives or specialist features.
+    structural_support = any(row["family"] == "scheduling" and row["source"] == "statement"
+                             for row in evidence)
+    if structural_support:
+        for source, (signal, paths) in structured_signals.items():
+            weight = 3 * SOURCE_WEIGHTS[source]
+            evidence.append({"family": "scheduling", "source": source, "signal": signal,
+                             "weight": weight, "schema_fields": paths})
+            scores["scheduling"] += weight
+    schema_family_scores = {}
+    if structural_support and structured_signals:
+        for row in evidence:
+            if row["source"] in {"input_schema", "output_schema"} and row["family"] not in GENERIC | {"scheduling"}:
+                key = (row["source"], row["family"])
+                schema_family_scores[key] = schema_family_scores.get(key, 0) + row["weight"]
+    schema_conflicts = sorted({competing for (_, competing), weight in schema_family_scores.items()
+                               if weight >= 3 * SOURCE_WEIGHTS["input_schema"]})
     # Commodity flows and shortest paths can be inputs to a location model.
     # Prefer an explicit site-selection witness when no decisions on arcs
     # are requested. Preserve the conflicting evidence and lower confidence.
@@ -534,20 +723,42 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     # for scheduling even when no specialist's required set is complete.
     if not matching and family != "scheduling":
         features = sorted(set(features) - SCHEDULING_FEATURES.keys())
-    confidence = "low"
-    if contenders:
-        score = scores[family]
-        runner_up = next((scores[other] for other in contenders[1:]
-                          if (family not in GENERIC or other not in GENERIC)
-                          and other not in SUBSUMED.get(family, ())), 0)
-        support = {row["source"] for row in evidence if row["family"] == family}
-        if score - runner_up >= 5 and score >= 1.25 * runner_up:
-            confidence = "high" if len(support) >= 2 and score >= 17 else "medium"
+    score = scores.get(family, 0)
+    runner = next((other for other in contenders[1:]
+                   if (family not in GENERIC or other not in GENERIC)
+                   and other not in SUBSUMED.get(family, ())), None)
+    runner_score = scores[runner] if runner else 0
+    support = sorted({row["source"] for row in evidence if row["family"] == family})
+    margin = score - runner_score
+    failed = []
+    if not contenders:
+        failed.append("no_qualified_family")
+    if margin < 5:
+        failed.append("margin_below_5")
+    if score < 1.25 * runner_score:
+        failed.append("score_ratio_below_1_25")
+    confidence = "low" if failed else "medium"
+    if score < 17:
+        failed.append("score_below_17")
+    if len(support) < 2:
+        failed.append("fewer_than_two_supporting_sources")
+    if schema_conflicts:
+        failed.append("conflicting_schema_families")
+    if not failed:
+        confidence = "high"
     return {
         **({"objective": task["objective"]} if task.get("objective") in ("minimize", "maximize") else {}),
         "family": family,
         "features": features,
         "confidence": confidence,
+        "confidence_explanation": {
+            "score": score,
+            "runner_up": {"family": runner, "score": runner_score} if runner else None,
+            "margin": margin,
+            "supporting_sources": support,
+            "failed_conditions": failed,
+            "schema_conflicts": schema_conflicts,
+        },
         "alternatives": [{"family": other, "score": scores[other]} for other in ranked if other != family],
         "evidence": evidence,
         "scores": scores,

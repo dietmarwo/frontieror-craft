@@ -35,15 +35,16 @@ jobs:
         run: |
           python -B tests/auto_classify.py
           python -B tests/auto_scheduling_guides.py
+          python -B tests/test_scheduling_compatibility.py
           python -B tests/auto_portfolio.py
           python -B tests/capability_checks.py
           python -B tests/auto_requests.py
+          python -B tests/test_guide_policy.py
           python -B tests/auto_craft.py
           python -B tests/auto_emit.py
           python -B tests/auto_fixtures.py
           python -B tests/auto_choose.py
           python -B tests/auto_workflow.py
-          python -B tests/auto_batch.py
           python -B tests/test_qualification.py
       - name: Checkerless intake and independent local checker
         run: |

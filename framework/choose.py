@@ -85,7 +85,7 @@ def evaluate(root: Path, slug: str, source: Path) -> list[dict]:
     return rows
 
 
-def _review(rows, expected, local=False):
+def _review(rows, expected, local=False, *, resources=None):
     """Index complete evidence by phase, instance and limit."""
     checked = {}
     if not isinstance(rows, list):
@@ -106,16 +106,12 @@ def _review(rows, expected, local=False):
             raise ValueError(f"missing independent checker pass for {label}")
         if local:
             audit = row.get("local_checker_audit", {})
-            provenance = audit.get("provenance") if isinstance(audit, dict) else None
-            if (not isinstance(provenance, dict) or audit.get("schema_valid") is not True
-                    or audit.get("solver_feasible") is not True
-                    or audit.get("independent_feasible") is not True or audit.get("discrepancies") != []
-                    or not provenance.get("checker_sha256")
-                    or any(audit.get(key) != row.get("objective") for key in (
-                        "claimed_objective", "solver_objective", "independent_objective"))):
+            if (not local_checker.finite_number(row.get("objective"))
+                    or not local_checker.accepted(audit, resources)
+                    or audit["claimed_objective"] != row.get("objective")):
                 raise ValueError(f"incomplete local audit evidence for {label}")
         value = row.get("objective")
-        if not _number(value):
+        if not local and not _number(value):
             raise ValueError(f"invalid objective for {label}")
         if "elapsed_s" in row and (not _number(row["elapsed_s"]) or not 0 <= row["elapsed_s"] < limit):
             raise ValueError(f"invalid elapsed time or timeout for {label}")
@@ -135,13 +131,15 @@ def _ratio(value, reference, sense):
         return 2.0
 
 
-def choose(task: dict, alternatives: dict[str, list[dict]]) -> dict:
+def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None) -> dict:
     """Choose by full-run quality after every floor and full case passes."""
     reasons, scores = [], {}
     decision = {"winner": None, "reasons": reasons, "eligible": [], "method": None, "scores": scores}
     try:
         workflow.require(task.get("checker") or local_checker.enabled(task), "An independent checker is required")
         cases = _cases(task)
+        if local_checker.enabled(task):
+            resources = local_checker.resource_policy(local_checker.DEFAULT_RESOURCES if resources is None else resources)
     except TRIAL_ERRORS as error:
         reasons.append(str(error))
         return decision
@@ -151,7 +149,7 @@ def choose(task: dict, alternatives: dict[str, list[dict]]) -> dict:
     for alternative in ALTERNATIVES:
         if alternative in alternatives:
             try:
-                checked[alternative] = _review(alternatives[alternative], expected, local_checker.enabled(task))
+                checked[alternative] = _review(alternatives[alternative], expected, local_checker.enabled(task), resources=resources)
             except ValueError as error:
                 reasons.append(f"{alternative}: {error}")
     decision["eligible"] = list(checked)

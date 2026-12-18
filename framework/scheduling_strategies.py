@@ -463,3 +463,45 @@ def external_strategy(identifier, version):
     elif identifier == "common-commitment":
         detail = " The HiGHS 1.16.1 timing comparison remains unresolved."
     return package, second_process_pins(identifier, version), solver, scope, basis, detail
+
+
+# Recorded with the selected strategy, so older plans replay their own text.
+MAPPING_GUIDANCE = {
+    "calendar_all_deadline": (
+        "With sink_deadline_only=False, require start[i] + duration[i] <= deadline for every activity."
+    ),
+    "calendar_sink_deadline": (
+        "With sink_deadline_only=True, apply deadline only to the last activity. Preserve explicit "
+        "lags into the sink and verify any activity finishing after it against the original rules."
+    ),
+    "cp_completion_deadline": (
+        "Define bounded integer starts and ends in exact original ticks. Enforce end = start + duration "
+        "and end <= deadline, including equality. Resource occupancy is [start, end); preserve all "
+        "original release and due-date constraints and recheck deadlines after decoding."
+    ),
+    "cp_completion_sum": (
+        "Minimize the sum of one end time per original mandatory job, using the end of its final "
+        "operation or the required maximum over its operations. Preserve original indexing, check the "
+        "sum's finite integer bounds and recompute it from the decoded required jobs."
+    ),
+    "cp_integer_overtime": (
+        "Choose integer extra[r,p] between zero and the supplied limit for each original resource and "
+        "period. Over each half-open period, cap occupancy by base capacity plus chosen extra. Convert "
+        "time and tariff units exactly and verify that coefficients and bounded linear sums fit CP-SAT's "
+        "integer range. Reconstruct total cost as sum(tariff[r,p] * extra[r,p]) in original units."
+    ),
+}
+CALENDAR_MAPPING = (
+    "Validate zero-duration source and sink at the first and last zero-based activity indices. "
+    "Fix the source at zero. Use exact integer ticks and inclusive resource periods "
+    "start[i]+1 through start[i]+duration[i]. Resource period sets must be expressed in "
+    "1..deadline and charges are capacity consumption summed across each set. Recompute sink "
+    "start as makespan and verify every signed lag and resource budget."
+)
+
+
+def mapping_guidance(mappings):
+    guidance = [MAPPING_GUIDANCE[mapping] for mapping in mappings]
+    if any(mapping.startswith("calendar_") for mapping in mappings):
+        guidance.append(CALENDAR_MAPPING)
+    return guidance

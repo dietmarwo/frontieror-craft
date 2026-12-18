@@ -7,6 +7,7 @@ import choose
 import classify
 import emit
 import flow
+import guide_policy
 import local_checker
 import portfolio
 import requests_auto
@@ -18,7 +19,8 @@ def framework():
     directory = Path(__file__).parent
     modules = ("auto", "automation", "providers", "classify", "portfolio", "requests_auto",
                "craft_guides", "scheduling_strategies", "scheduling_features",
-               "emit", "choose", "worker_policy", "deployment", "period_routing")
+               "emit", "choose", "worker_policy", "deployment", "period_routing",
+               "guide_policy", "qualification", "race_requests")
     return workflow.framework_hashes() | {
         name + ".py": flow.sha(directory / (name + ".py")) for name in modules
     }
@@ -79,9 +81,11 @@ def describe(root, slug, packages):
     seconds = min((task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"]), default=None)
     profile = classify.classify(task, instances, checker)
     strategies = portfolio.select(profile, packages, seconds) if seconds is not None else None
+    if strategies is not None:
+        guide_policy.resolve(strategies)
     sources = emit.generate(task, instances) if not local_checker.enabled(task) else {}
     decision = {
-        "version": 1, "slug": slug, "files": workflow.input_files(root, slug),
+        "version": 1, guide_policy.FIELD: guide_policy.CURRENT, "slug": slug, "files": workflow.input_files(root, slug),
         "framework": framework(), "profile": profile, "portfolio": strategies,
         "packages": packages, "minimum_seconds": seconds,
         "generator": task.get("auto_contract") if sources else "model",
@@ -151,7 +155,13 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
         local_checker.provenance(base, task)
     binding = {k: settings[k] for k in ("deployment_sha256",) if k in settings}
     decision.update(binding)
-    fixed(folder / "plan.json", decision, readonly)
+    plan = folder / "plan.json"
+    if plan.exists():
+        saved = flow.read(plan)
+        if saved["portfolio"] is not None:
+            guide_policy.resolve(saved["portfolio"])
+        guide_policy.require_current(saved)
+    fixed(plan, decision, readonly)
     if plan_only:
         return dict(summary, status="planned")
     require(not recording or not sources, "Local generators do not accept external replies")
@@ -162,8 +172,11 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
     if selection.exists():
         # Completed selections cannot change on resume, even if more replies arrive.
         readonly = True
-        floor_only = flow.read(selection)["floor_only"]
+        saved = flow.read(selection)
+        guide_policy.require_current(saved)
+        floor_only = saved["floor_only"]
     alternatives = {}
+    resources = local_checker.configured_resources(root) if local_checker.enabled(task) else None
     passed = {}
     floor = None
     for stage in ("floor", "candidate"):
@@ -185,7 +198,10 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                 request.pop("request_id")
                 request.update(binding)
                 request["request_id"] = flow.digest(request)
-            fixed(here / "request.json", request, readonly)
+            request_path = here / "request.json"
+            if request_path.exists():
+                guide_policy.verify_request(flow.read(request_path))
+            fixed(request_path, request, readonly)
             key = request["request_id"]
             fixed(here / "chat.json", {"request_id": key, "messages": request["messages"]}, readonly)
             reply = here / "reply.json"
@@ -203,7 +219,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
             record = trial(root, slug, here, request, readonly or recording)
             rows = record["tests"]
             alternatives[stage] = rows
-            if choose.choose(task, {stage: rows})["winner"] == stage:
+            if choose.choose(task, {stage: rows}, resources=resources)["winner"] == stage:
                 passed[stage] = here.name
                 if stage == "floor":
                     floor = (here / "source.py").read_bytes().decode("utf8")
@@ -212,12 +228,12 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
         if stage == "floor" and not passed:
             return dict(summary, status="failed", errors=failures)
     require(workflow.input_files(root, slug) == decision["files"], "Inputs changed during evaluation")
-    choice = choose.choose(task, alternatives)
+    choice = choose.choose(task, alternatives, resources=resources)
     winner = choice["winner"]
     require(winner in passed, "No complete checked alternative")
     selected = passed[winner]
     source = folder / selected / "source.py"
-    fixed(selection, {**binding, **choice, "floor_only": floor_only, "selected": selected,
+    fixed(selection, {**binding, **choice, guide_policy.FIELD: guide_policy.CURRENT, "floor_only": floor_only, "selected": selected,
                       "source_sha256": flow.sha(source), "passing": passed}, readonly)
     return dict(summary, status="selected", winner=winner, selected=selected,
                 source_sha256=flow.sha(source))

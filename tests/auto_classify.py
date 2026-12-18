@@ -293,6 +293,78 @@ class ClassifierTests(unittest.TestCase):
         bound = classify({"statement": pure[0] + " A maximum clique gives a lower bound."}, [], "")
         self.assertTrue({"graph_coloring", "clique"}.issubset(bound["features"]))
 
+    def test_structured_scheduling_evidence(self):
+        statement = "Assign jobs to machines and minimize makespan."
+        baseline = classify({"statement": statement}, [], "")
+        self.assertEqual(baseline["confidence"], "medium")
+        self.assertEqual(baseline["confidence_explanation"]["supporting_sources"], ["statement"])
+
+        duration = {"type": "integer", "units": "minutes"}
+        predecessors = {"type": "array", "items": {"type": "integer"}}
+        tasks = {"type": "array", "items": {"type": "object",
+                 "required": ["duration", "predecessors"],
+                 "properties": {"duration": duration, "predecessors": predecessors}}}
+        inputs = {"type": "object", "properties": {"tasks": tasks}}
+        profile = classify({"statement": statement, "input_schema": json.dumps(inputs)}, [], "")
+        self.assertEqual((profile["family"], profile["confidence"]), ("scheduling", "high"))
+        explanation = profile["confidence_explanation"]
+        self.assertEqual(explanation["supporting_sources"], ["input_schema", "statement"])
+        self.assertEqual(explanation["failed_conditions"], [])
+        relation, = [row for row in profile["evidence"] if "schema_fields" in row]
+        self.assertEqual(relation["weight"], 9)
+        self.assertEqual(relation["schema_fields"][0],
+                         {"path": ["tasks", "[]", "duration"], "type": "integer",
+                          "required": True, "units": "minutes"})
+
+        output = {"properties": {"jobs": {"items": {"properties": {
+            "startTime": {"type": "integer"}, "machineId": {"type": "integer"}}}}}}
+        profile = classify({"statement": statement, "output_schema": output,
+                            "output_json_schema": json.dumps(output)}, [], "")
+        self.assertEqual(profile["confidence"], "high")
+        self.assertEqual(profile["confidence_explanation"]["supporting_sources"], ["output_schema", "statement"])
+        self.assertEqual(len([row for row in profile["evidence"] if "schema_fields" in row]), 1)
+
+        for paired_input in (
+            {"properties": {"jobs": {"items": {"properties": {
+                "processingTimes": {"type": "object", "additionalProperties": duration},
+                "assignedMachine": {"type": "integer"}}}}}},
+            {"properties": {"projects": {"items": {"properties": {
+                "modes": {"items": {"properties": {
+                    "demands": {"type": "object", "additionalProperties": {"type": "integer"}}}}}}}},
+                "resourceCapacities": {"type": "object", "additionalProperties": {"type": "integer"}}}},
+        ):
+            with self.subTest(paired_input=paired_input):
+                profile = classify({"statement": statement, "input_schema": paired_input}, [], "")
+                self.assertEqual(profile["confidence"], "high")
+
+    def test_schema_near_misses_do_not_promote(self):
+        statement = "Assign jobs to machines and minimize makespan."
+        dur = {"type": "integer"}
+        pred = {"type": "array", "items": {"type": "integer"}}
+        separate = {"properties": {"tasks": {"items": {"anyOf": [
+            {"properties": {"duration": dur}}, {"properties": {"predecessors": pred}}
+        ]}}}}
+        cyclic = {"properties": {}}
+        cyclic["properties"]["tasks"] = {"items": cyclic}
+        generic = {"properties": {"jobs": {"type": "array", "items": {"type": "integer"}},
+                                   "startTime": dur, "machineId": dur}}
+        examples = {"properties": {"tasks": {"items": {"type": "object",
+            "examples": [{"duration": 3, "predecessors": [2]}], "description": statement}}}}
+        negated = {"properties": {"tasks": {"items": {"properties": {
+            "duration": dur, "predecessors": {**pred, "description": "Predecessors are not used."}}}}}}
+        for schema in (separate, cyclic, generic, examples, negated, statement):
+            for source in ("input_schema", "output_json_schema"):
+                profile = classify({"statement": statement, source: schema}, [], "")
+                self.assertEqual(profile["confidence"], "medium")
+                self.assertFalse(any("schema_fields" in row for row in profile["evidence"]))
+
+        valid = {"properties": {"tasks": {"items": {"properties": {"duration": dur, "predecessors": pred}}}}}
+        profile = classify({"statement": statement, "input_schema": valid,
+                            "output_schema": {"description": "Vehicle routing with tours by vehicle."}}, [], "")
+        self.assertNotEqual(profile["confidence"], "high")
+        self.assertEqual(profile["confidence_explanation"]["schema_conflicts"], ["routing"])
+        self.assertIn("conflicting_schema_families", profile["confidence_explanation"]["failed_conditions"])
+
     def test_specialized_near_misses(self):
         cases = [
             ("Vehicle routes face uncertain travel times. These scenarios have no demand deviations.", {},

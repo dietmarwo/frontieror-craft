@@ -11,6 +11,7 @@ import tempfile
 from automation import fixed, plain_tree, process
 import deployment
 import flow
+import guide_policy
 import local_checker
 import portfolio
 import providers
@@ -111,7 +112,7 @@ def verify(output):
     frozen = output / "frozen"
     decisions = batch(frozen, settings_for(frozen, readonly=True), readonly=True)
     for slug, record in decisions.items():
-        require(record["status"] == "selected", f"{slug}: invalid selection")
+        require(record["status"] == "selected", f"{slug}: invalid selection: {record.get('error', record['status'])}")
         require(flow.sha(frozen / "generation" / (slug + ".py")) == record["source_sha256"],
                 f"{slug}: generation differs from the selected answer")
     return {"status": "verified", "problems": len(decisions),
@@ -144,6 +145,7 @@ def build(root, output):
             shutil.copyfile(trial / "request.json", request)
             save(frozen / "runs" / slug / "selected.json", {
                 "model": result["model"], "tests": result["tests"],
+                guide_policy.FIELD: guide_policy.CURRENT,
                 "spend_usd": providers.spending(folder, state["generator"] != "model"),
                 "selected_source": (trial / "source.py").relative_to(frozen).as_posix(),
                 "algorithm_sha256": flow.sha(source),

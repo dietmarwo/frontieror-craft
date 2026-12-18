@@ -102,6 +102,8 @@ def freeze(root, model):
             task = json.loads(bytes_at(root, base / "task.json"))
             require(request.get("task") == task, f"{slug}: request task differs")
             _, checker = task_paths(task)
+            if local_checker.enabled(task):
+                manifest[local_checker.RESOURCE_FIELD] = local_checker.configured_resources(root)
             selected_path = root / "runs" / slug / "selected.json"
             selected = flow.read(selected_path) if selected_path.is_file() else {}
             response = json.loads(bytes_at(root, response_path)) if (root / response_path).is_file() else {}
@@ -141,6 +143,10 @@ def verify_record(root, manifest):
     require(list(manifest["problems"]) == slugs(root), "Problem coverage changed")
     for slug, record in manifest["problems"].items():
         stored = {k: v for k, v in record["files"].items() if k.startswith(f"inputs/{slug}/")}
+        task = flow.read(root / "inputs" / slug / "task.json")
+        if local_checker.enabled(task):
+            require(manifest.get(local_checker.RESOURCE_FIELD) == local_checker.configured_resources(root),
+                    "Local checker resource policy changed")
         require(input_files(root, slug) == stored, f"{slug}: input inventory changed")
         for path, value in record["files"].items():
             require(digest(bytes_at(root, path)) == value, f"{slug}: changed {path}")
@@ -224,7 +230,7 @@ def runtime_report(log, limit, elapsed, *, legacy=False):
             "soft_s": soft, "hard_s": hard, "exit_s": elapsed, "margin_s": limit - elapsed}
 
 
-def case(work, slug, name, seconds, checker, cause="full"):
+def case(work, slug, name, seconds, checker, cause="full", *, resources=None):
     base = work / "inputs" / slug
     algorithm = work / "algorithms" / slug / "solve.py"
     label = f"{slug}/{name}/{seconds:g}s/{cause}"
@@ -249,7 +255,8 @@ def case(work, slug, name, seconds, checker, cause="full"):
         task = {} if checker else flow.read(base / "task.json")
         audit = None
         if local_checker.enabled(task):
-            audit = local_checker.audit(base, task, algorithm, inp, out, answer, tmp, label)
+            resources = local_checker.configured_resources(work) if resources is None else resources
+            audit = local_checker.audit(base, task, algorithm, inp, out, answer, tmp, label, resources)
         objective = answer.get("objective_value") if isinstance(answer, dict) else None
         require(audit is not None or (isinstance(objective, (int, float)) and not isinstance(objective, bool) and math.isfinite(objective)),
                 f"{label}: invalid objective")
@@ -266,8 +273,8 @@ def case(work, slug, name, seconds, checker, cause="full"):
         if audit is not None:
             row["instance_source"] = "synthetic" if name in task["synthetic_instances"] else "organizer"
             row["local_checker_audit"] = audit
-            row["independent_checker"] = not audit["discrepancies"]
-            if audit["discrepancies"]:
+            row["independent_checker"] = local_checker.accepted(audit, resources)
+            if not row["independent_checker"]:
                 row["error"] = f"{label}: independent checker discrepancy"
         if cause != "floor":
             with algorithm.open("rb") as source:
@@ -294,7 +301,7 @@ def preflight(work):
             official = task.get("limits", {}).get(name, task["seconds"])
             for limit in sorted({10, official}):
                 try:
-                    values.append(case(work, slug, name, limit, checker))
+                    values.append(case(work, slug, name, limit, checker, resources=lock.get(local_checker.RESOURCE_FIELD)))
                 except (ValueError, OSError, KeyError, SyntaxError) as error:
                     values.append({"instance": name, "limit": limit, "error": str(error)})
         rows[slug] = values
@@ -484,6 +491,7 @@ def score(task, results):
 def check_source(root, slug, path, floor=False):
     task = flow.read(root / "inputs" / slug / "task.json")
     names, checker = task_paths(task)
+    resources = local_checker.configured_resources(root) if local_checker.enabled(task) else None
     with tempfile.TemporaryDirectory() as temporary:
         tmp = Path(temporary)
         shutil.copytree(root / "inputs" / slug, tmp / "inputs" / slug)
@@ -496,7 +504,8 @@ def check_source(root, slug, path, floor=False):
             official = task.get("limits", {}).get(name, task["seconds"])
             for limit in ([min(1, .1 * official)] if floor else sorted({official, 10})):
                 try:
-                    results.append(case(tmp, slug, name, limit, checker, "floor" if floor else "candidate"))
+                    results.append(case(tmp, slug, name, limit, checker, "floor" if floor else "candidate",
+                                        resources=resources))
                 except (OSError, ValueError, KeyError) as error:
                     results.append({"instance": name, "limit": limit, "error": str(error)})
         save(path.parent / "tests.json", results)

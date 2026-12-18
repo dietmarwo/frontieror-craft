@@ -4,6 +4,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import flow
+import guide_policy
+import local_checker
 import portfolio
 from round import input_files, require
 
@@ -45,13 +47,16 @@ def profile(report, image, image_pins, revision):
             "Every declared image pin must match an explicit resolution")
     pins = sorted(f"{k}=={v}" for k, v in direct.items())
     portfolio.package_declarations(pins)
-    return {"version": 1, "image": image, "python": env["python_full_version"],
+    return {"version": 1, guide_policy.FIELD: guide_policy.CURRENT, "image": image, "python": env["python_full_version"],
             "base_revision": revision, "framework": framework_files(),
             "packages": pins, "image_packages": sorted(f"{k}=={v}" for k, v in provided.items()),
-            "extras": [p for p in pins if p.partition("==")[0] not in provided], "wheels": wheels}
+            "extras": [p for p in pins if p.partition("==")[0] not in provided], "wheels": wheels,
+            local_checker.RESOURCE_FIELD: local_checker.resource_policy(local_checker.DEFAULT_RESOURCES)}
 
 
 def validate(config):
+    guide_policy.require_current(config)
+    local_checker.resource_policy(config.get(local_checker.RESOURCE_FIELD, local_checker.DEFAULT_RESOURCES))
     require(config["version"] == 1 and config["framework"] == framework_files(),
             "Framework differs from the recorded configuration")
     require(config["image"] in ("python-3.12", "python-3.14") and

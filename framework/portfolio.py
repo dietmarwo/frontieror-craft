@@ -1,9 +1,13 @@
 """Rank offline strategy recommendations for an explicitly declared target."""
 from dataclasses import dataclass
 import math
+
+import guide_policy
 import re
 
-from scheduling_strategies import MIP_PACKAGES, SCHEDULING_GUIDE_PINS, STRATEGIES as SCHEDULING_STRATEGIES
+from scheduling_features import SCHEDULING_MAPPING_EVIDENCE
+from scheduling_strategies import (MIP_PACKAGES, SCHEDULING_GUIDE_PINS,
+                                   STRATEGIES as SCHEDULING_STRATEGIES, mapping_guidance)
 
 PACKAGES = ('highspy', 'lp-ip-craft', 'numpy', 'ortools', 'pyvrp', 'scheduling-craft', 'scipy', 'vrp-craft')
 CARDINALITY_QP_HIGHS_PINS = ('1.15.1', '1.16.1')
@@ -231,7 +235,7 @@ CAPABILITIES = (
                'sink represents the objective and validate the deadline convention.',
                requires=('project_scheduling', 'period_resource_budget', 'makespan'),
                supports=('project_scheduling', 'period_resource_budget', 'resource_calendar', 'makespan',
-                         'precedence', 'renewable_resources', 'integer'), pins=SCHEDULING_PINS),
+                         'precedence', 'renewable_resources', 'integer', 'signed_start_lags'), pins=SCHEDULING_PINS),
     Capability('nurse-roster', 'scheduling-craft', ('scheduling',), 'Skill and shift nurse rostering',
                'Map shift and skill coverage, nurse contracts and penalties to their corresponding fields.',
                requires=('nurse_roster',), supports=('nurse_roster', 'shift_roster', 'roster_coverage_mode', 'integer'),
@@ -336,18 +340,81 @@ def translation(family):
     ]
 
 
+def scheduling_mappings(identifier, features, objective):
+    """Return the proven exceptions to each candidate's scheduling constraints."""
+    accepted = {}
+    unresolved = {}
+    all_deadline = 'integer_completion_deadline' in features
+    sink_deadline = 'integer_sink_deadline' in features
+    sink_scope = sink_deadline or 'sink_deadline_scope' in features
+    if identifier == 'project-calendar' and 'hard_horizon' in features:
+        if all_deadline and not sink_scope and 'zero_duration_sink' in features:
+            accepted['hard_horizon'] = 'calendar_all_deadline'
+        elif sink_deadline and not all_deadline:
+            accepted['hard_horizon'] = 'calendar_sink_deadline'
+        else:
+            unresolved['hard_horizon'] = (
+                'Require one exact integer deadline convention and a zero-duration sink.'
+            )
+    if identifier in ('project-calendar', 'project-rcpsp'):
+        if 'total_completion' in features:
+            unresolved['total_completion'] = (
+                'The project API minimizes sink start.' if identifier == 'project-calendar'
+                else 'The project API minimizes total project delay with a makespan tie-break.'
+            )
+        if 'overtime_costs' in features:
+            unresolved['overtime_costs'] = 'The project API has no priced extra-capacity decision.'
+    if identifier == 'project-rcpsp' and 'hard_horizon' in features:
+        unresolved['hard_horizon'] = 'MultimodeRCPSP has no external deadline field.'
+    if identifier == 'scheduling-cp-sat':
+        if 'hard_horizon' in features:
+            if all_deadline and not sink_scope:
+                accepted['hard_horizon'] = 'cp_completion_deadline'
+            else:
+                unresolved['hard_horizon'] = 'Require an explicit inclusive completion bound for all activities in integer ticks.'
+        # A referenced metric is not sufficient evidence of an objective.
+        competing = features.intersection({
+            'makespan', 'weighted_completion', 'weighted_tardiness', 'load_balance',
+            'unsupported_scheduling_objective',
+        })
+        if 'total_completion' in features:
+            if ('required_completion_sum' in features and objective != 'maximize'
+                    and not features.intersection({'optional_jobs', 'optional_completion_jobs', 'overtime_costs'})
+                    and not competing):
+                accepted['total_completion'] = 'cp_completion_sum'
+            else:
+                unresolved['total_completion'] = (
+                    'Require explicit minimization of unweighted completion times for mandatory jobs '
+                    'and an unambiguous objective. No absent-job contribution is inferred.'
+                )
+        if 'overtime_costs' in features:
+            if ('bounded_integer_overtime' in features and objective != 'maximize'
+                    and not features.intersection({
+                        'unbounded_overtime', 'divisible', 'work_intensity', 'total_completion',
+                    }) and not competing):
+                accepted['overtime_costs'] = 'cp_integer_overtime'
+            else:
+                unresolved['overtime_costs'] = (
+                    'Require optional integer capacity with finite bounds and an explicit '
+                    'resource-period index, linear tariff, units and minimization objective.'
+                )
+    return accepted, unresolved
+
+
 def assess(option, family, features, objective, declared, uncertain, contradictions):
     """Explain the contract of one candidate, including every failed guard."""
     expected = ('minimize' if option.id in MINIMIZATION else
                 'maximize' if option.id in ('binary-clique', 'tree-profit') else None)
     missing = sorted(set(option.requires) - features)
     missing_any = list(option.requires_any) if option.requires_any and not features.intersection(option.requires_any) else []
-    unsupported = sorted(features - set(option.supports) if option.supports is not None
-                         else features.intersection(GENERIC_EXCLUSIONS))
-    dependencies = sorted(({option.backend} | set(option.requires_packages)) - declared.keys())
     pin = declared.get(option.backend)
-    pin_mismatch = option.backend in declared and option.pins and (
-        pin is None or pin.lower().removeprefix('v') not in option.pins)
+    mapped, unresolved = scheduling_mappings(option.id, features, objective)
+    unsupported = sorted(features - set(option.supports) - SCHEDULING_MAPPING_EVIDENCE.keys() - mapped.keys()
+                         if option.supports is not None else features.intersection(GENERIC_EXCLUSIONS))
+    dependencies = sorted(({option.backend} | set(option.requires_packages)) - declared.keys())
+    accepted_pins = ('0.2.0',) if mapped.get('hard_horizon') == 'calendar_sink_deadline' else option.pins
+    pin_mismatch = option.backend in declared and accepted_pins and (
+        pin is None or pin.lower().removeprefix('v') not in accepted_pins)
     robust_features = features.intersection(ROUTING_UNCERTAINTY)
     robust_modes = features.intersection(('budgeted_uncertainty', 'demand_scenarios'))
     robust_mismatch = option.id == 'rich-routing' and robust_features and (
@@ -374,8 +441,10 @@ def assess(option, family, features, objective, declared, uncertain, contradicti
                 requires_any_features=list(option.requires_any), missing_features=missing,
                 missing_any_features=missing_any, contradictions=contradictions,
                 unsupported_constraints=unsupported, missing_dependencies=dependencies,
-                accepted_pins=list(option.pins), declared_pin=pin, blockers=blockers,
-                status='blocked' if blockers else 'compatible')
+                accepted_pins=list(accepted_pins), declared_pin=pin, blockers=blockers,
+                status='blocked' if blockers else 'compatible',
+                **({'constraint_mappings': mapped} if mapped else {}),
+                **({'unresolved_constraints': unresolved} if unresolved else {}))
 
 
 def select(profile: dict, packages: list[str], seconds: float) -> dict:
@@ -421,7 +490,7 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
         audit.append(match)
         if match['status'] != 'compatible':
             if match['blockers'] == ['pin_mismatch'] and option.backend not in optional:
-                versions = ', '.join(f'{option.backend}=={pin}' for pin in option.pins)
+                versions = ', '.join(f'{option.backend}=={pin}' for pin in match['accepted_pins'])
                 requirement = f'one of {versions}' if len(option.pins) > 1 else versions
                 missing_pins.setdefault(option.backend,
                                         f'The {option.method.lower()} adapter requires {requirement}.')
@@ -431,7 +500,9 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
             match['selected_instead'] = optional[option.backend]['id']
             continue
         optional[option.backend] = dict(id=option.id, backend=option.backend, method=option.method,
-                                        reason=option.reason, translation=translation(family))
+                                        reason=option.reason,
+                                        translation=translation(family) + mapping_guidance(
+                                            match.get('constraint_mappings', {}).values()))
     python['translation'] = translation('unknown' if uncertain else family)
 
     # The paired point-routing comparison only covers time windows. Change
@@ -477,4 +548,4 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
             match['fallback_reason'] = fallback_reason
     return dict(primary=ranked[0], alternatives=ranked[1:], floor=floor, risks=risks,
                 budget=budget, packages=declared, fallback_reason=fallback_reason,
-                match_audit=audit)
+                match_audit=audit, guide_policy_version=guide_policy.CURRENT)

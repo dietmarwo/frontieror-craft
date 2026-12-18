@@ -7,6 +7,7 @@ import json
 import re
 import sys
 
+import guide_policy
 from portfolio import package_declarations
 from worker_policy import policy
 
@@ -147,7 +148,8 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         classification["evidence"] = [
             _fields(item, ("family", "source", "signal", "weight")) for item in evidence[:12]
         ]
-    legacy = "match_audit" not in portfolio
+    version = guide_policy.resolve(portfolio)
+    legacy = version == guide_policy.PRE_PR19
     if not legacy:
         classification.update(_fields(profile, ("objective",)))
     strategy_fields = ("id", "backend", "reason", "method", "translation")
@@ -190,7 +192,7 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
             strategies, packages,
             seconds=seconds,
             confidence=classification.get("confidence"),
-            legacy=legacy,
+            policy_version=version,
             features=classification.get("features", ()),
         )
         if guides:
@@ -242,6 +244,8 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
             {"role": "user", "content": json.dumps(context, sort_keys=True, ensure_ascii=False)},
         ],
     }
+    if version == guide_policy.CURRENT:
+        request[guide_policy.FIELD] = version
     request["request_id"] = flow.digest(request)
     return request
 
@@ -276,6 +280,7 @@ def parse_reply(request: dict, reply: dict) -> tuple[str, str]:
     request_id = request.get("request_id")
     if request_id != flow.digest({key: value for key, value in request.items() if key != "request_id"}):
         raise ValueError("Modified request")
+    guide_policy.verify_request(request)
     if not isinstance(reply, dict) or set(reply) != {"request_id", "model", "source"}:
         raise ValueError("Expected a reply object with request_id, model and source")
     if reply["request_id"] != request_id:

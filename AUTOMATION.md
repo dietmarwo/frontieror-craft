@@ -115,6 +115,16 @@ See `examples/period_routing.py` for the standalone construction and pricing exa
 
 ## How decisions are made
 
+### Guide policy and replay
+
+New plans, deployment profiles and requests carry `guide_policy_version` set to
+`p1.6`. Keep that field and the match audit intact. Old, unversioned portfolios
+use PR 19 behavior when they contain `match_audit` and the earlier behavior
+otherwise. Reconstruct a historical request with its recorded inputs and source
+hashes. A different checkout, version or resource policy requires a fresh
+workspace. Run `python -B tests/test_qualification.py` for an offline, synthetic
+15-task round through the handoff and a separate receipt.
+
 ### Input contract
 
 Each `inputs/SLUG/task.json` uses a Python identifier for `slug`, a nonempty list of JSON object filenames in `instances`, a `checker` filename, `objective` set to `minimize` or `maximize`, and positive `seconds`. Include `statement`, `input_schema` and `output_schema` for useful generation. Optional `limits` and `references` are maps keyed by instance filename. Checker sidecar paths go in `checker_assets`. Without an explicit local checker mode, a missing checker permits classification only. Put any checker assets inside the task directory. Avoid links and reserve the runner's output filenames.
@@ -127,9 +137,36 @@ Run `auto.py --root ROUND checker-request SLUG` and give the request to a separa
 
 The solver supplies its own `validate(instance, answer)` for runtime use. Trial and replay evidence includes schema validity, both feasibility decisions, both recomputed objectives and the independent checker provenance. A discrepancy disqualifies a revision and keeps the accepted floor eligible. The recorded checker runs only in local evaluation. The candidate archive contains the assembled solver.
 
+In a checkerless round both local validators run separately on Linux. The
+deployment profile's `local_checker_resources` defaults to a 512 MiB address
+space limit per process, a 64 KiB report and 60 seconds per validator. The
+runner samples total process-group RSS against the same memory allowance.
+Brief aggregate spikes can escape sampling. This is resource control, not a
+sandbox for untrusted code. Set positive integer `memory_bytes`, `report_bytes`
+and `timeout_s` in the profile before preparation if necessary. Leave
+`enforcement` unchanged. Unavailable enforcement or incomplete cleanup blocks
+the revision. Keep room for the parent and schema checks.
+
+Claimed, solver and independent objectives must agree exactly. Evidence includes
+the numeric types and exact pairwise differences. Booleans and nonfinite values
+are invalid. Selection rechecks the comparison and the policy, so a failed
+improvement can leave a checked floor in place.
+
 ### Family and backend
 
 Rules look for related terms in statements, schemas, instance keys and checker identifiers. Multiple terms in one rule must co-occur in an evidence source. The result includes alternative scores and confidence. Specialized domain evidence takes precedence over generic integer and linear terminology. An explicit site-selection output can outweigh background traffic-flow vocabulary. Scores are rule weights, not probabilities. A novel task may receive `unknown` or low confidence. Mixed tasks need review even when confidence is high.
+
+Read `confidence_explanation` for the score, runner-up, supporting sources
+and unmet conditions. A typed relationship such as start time and machine ID
+on the same job can corroborate a scheduling statement. The two output schema
+representations share one vote. Ambiguous schema branches do not establish
+relationships. High confidence alone cannot qualify a backend.
+
+Read the scheduling match audit before selecting a deadline convention.
+CP-SAT can model a common integer completion bound, a mandatory completion
+sum, or bounded optional integer capacity at a stated unit price when supported.
+CalendarProject needs a zero-duration sink and distinguishes an all-activity
+deadline from a sink-only one. MultimodeRCPSP has no external deadline field.
 
 | Family | Starting approach |
 |---|---|
