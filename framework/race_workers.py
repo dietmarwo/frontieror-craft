@@ -1,4 +1,4 @@
-"""Run offline race trials in disjoint pairs of Linux logical CPUs."""
+"""Run offline race trials on disjoint sets of Linux logical CPUs."""
 
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
@@ -76,7 +76,7 @@ def _failure(cpus, error, elapsed_s=None, peak_process_kib=None, independent_che
                 peak_process_kib=peak_process_kib, independent_checker=independent_checker, log=log)
 
 
-def _launch(job, cpus):
+def _launch(job, cpus, search_threads=None):
     try:
         slug, limit = job["slug"], job["limit"]
         flow.check(flow.plain_name(slug), "invalid job slug")
@@ -95,7 +95,7 @@ def _launch(job, cpus):
             for name in ("instance", "checker"):
                 shutil.copyfile(paths[name], inputs / paths[name].name)
             env = flow.child_env()
-            env.update({name: str(len(cpus)) for name in THREAD_POOLS})
+            env.update({name: str(search_threads or len(cpus)) for name in THREAD_POOLS})
             env["OMP_MAX_ACTIVE_LEVELS"] = "1"
             env["TMPDIR"] = folder
             env["FLOW_PASS_ENV"] = ",".join((os.environ.get("FLOW_PASS_ENV", ""),
@@ -114,14 +114,16 @@ def _launch(job, cpus):
         return _failure(cpus, f"trial setup failed: {error}")
 
 
-def run_jobs(jobs, threads=8, job_mib=1024):
+def run_jobs(jobs, threads=8, job_mib=1024, *, cpus_per_job=2, single_search_thread=False):
     """Yield each original job and verdict as trials complete. No job is dropped."""
-    flow.check(type(threads) is int and threads >= 2, "threads must be an integer of at least two")
+    flow.check(type(cpus_per_job) is int and cpus_per_job in (1, 2), "cpus_per_job must be one or two")
+    flow.check(type(single_search_thread) is bool, "single_search_thread must be a boolean")
+    flow.check(type(threads) is int and threads >= cpus_per_job, "threads must cover at least one trial")
     flow.check(type(job_mib) is int and job_mib > 0, "job_mib must be a positive integer")
     flow.check(hasattr(os, "sched_getaffinity"), "race workers require Linux CPU affinity")
     cpus = sorted(os.sched_getaffinity(0))[:min(8, threads)]
-    idle = list(zip(cpus[::2], cpus[1::2]))
-    flow.check(idle, "race workers require at least two available CPUs")
+    idle = [tuple(cpus[i:i + cpus_per_job]) for i in range(0, len(cpus) - cpus_per_job + 1, cpus_per_job)]
+    flow.check(idle, "race workers require enough available CPUs for one trial")
     remaining = iter(jobs)
     pending = next(remaining, None)
     active = 0
@@ -132,9 +134,9 @@ def run_jobs(jobs, threads=8, job_mib=1024):
                 needed = MEMORY_RESERVE + (active + 1) * job_mib * MIB
                 if _available_memory() < needed:
                     break
-                pair = idle.pop(0)
-                submitted = pool.submit(_launch, pending, pair)
-                submitted.add_done_callback(lambda result, job=pending, cpus=pair: completed.put((job, cpus, result)))
+                slot = idle.pop(0)
+                submitted = pool.submit(_launch, pending, slot, 1 if single_search_thread else None)
+                submitted.add_done_callback(lambda result, job=pending, cpus=slot: completed.put((job, cpus, result)))
                 active += 1
                 pending = next(remaining, None)
             if not active:
@@ -142,9 +144,9 @@ def run_jobs(jobs, threads=8, job_mib=1024):
                     yield pending, _failure([], "insufficient available memory for a trial")
                     pending = next(remaining, None)
                 return
-            job, pair, future = completed.get()
+            job, slot, future = completed.get()
             active -= 1
-            idle.append(pair)
+            idle.append(slot)
             yield job, future.result()
 
 
