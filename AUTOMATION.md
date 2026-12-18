@@ -335,3 +335,15 @@ The [scheduling audit](evidence/scheduling-advice.txt) traces the external
 solver recommendation into an executed shift-roster example. The optional
 [second-process experiment](CANDIDATES.md#try-a-second-scheduling-process-offline)
 leaves older scheduled model guidance intact.
+
+### Freeze routing test inputs
+
+Use the helpers in `examples/race_vrpddp_panels.py` to derive reproducible seeds,
+construct synthetic service matrices and check the solver branch. Record the
+namespace, generator revision, dimensions, stratum, replicate and rejected draws
+before scoring. The canonical hash ignores labels and sorts customer records by
+ID while retaining physical matrix order. Compare it against earlier panels and
+all previously accepted inputs. Keep an untouched stage for final confirmation.
+Run `python -B tests/test_vrpddp_panels.py` to check seed extraction, canonical
+identity and matrix transformations. Generated input and result files belong
+outside the repository.
