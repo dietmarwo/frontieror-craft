@@ -71,8 +71,8 @@ class SchedulingCompatibility(unittest.TestCase):
             "completion_deadline": ("hard_horizon", "cp_completion_deadline"),
             "sum_completion": ("total_completion", "cp_completion_sum"),
             "bounded_overtime": ("overtime_costs", "cp_integer_overtime"),
-            "calendar_all": ("hard_horizon", "calendar_all_deadline"),
-            "calendar_sink": ("hard_horizon", "calendar_sink_deadline"),
+            "calendar_all": ("hard_deadline", "calendar_all_deadline"),
+            "calendar_sink": ("hard_deadline", "calendar_sink_deadline"),
         }
         from scheduling_strategies import MAPPING_GUIDANCE
         for name, (descriptor, mapping) in expected.items():
@@ -100,10 +100,10 @@ class SchedulingCompatibility(unittest.TestCase):
             "planning_horizon": "hard_horizon",
             "sum_optional": "total_completion",
             "mandatory_overtime": "overtime_costs",
-            "calendar_sink_duration": "hard_horizon",
+            "calendar_sink_duration": "hard_deadline",
             "calendar_total": "total_completion",
             "calendar_overtime": "overtime_costs",
-            "rcpsp_deadline": "hard_horizon",
+            "rcpsp_deadline": "hard_deadline",
             "rcpsp_total": "total_completion",
             "rcpsp_overtime": "overtime_costs",
         }
@@ -113,6 +113,29 @@ class SchedulingCompatibility(unittest.TestCase):
                 self.assertEqual(match["blockers"], ["unsupported_constraints"])
                 self.assertIn(descriptor, match["unsupported_constraints"])
         self.assertEqual(decision(*CASES["rcpsp_delay"])["match"]["status"], "alternative")
+
+    def test_qualified_near_misses(self):
+        tardiness = "Schedule jobs on identical parallel machines to minimize total weighted tardiness. "
+        cases = (
+            (CP + "All jobs must finish by the horizon in integer time ticks. "
+             "Late completion after the horizon is allowed at a cost.", "scheduling-cp-sat"),
+            (CP + "All operations must finish by the horizon in integer time ticks, "
+             "except maintenance jobs which may run later.", "scheduling-cp-sat"),
+            (CP + "Minimize the total completion time weighted by job priority. All jobs must be scheduled.",
+             "scheduling-cp-sat"),
+            (CP + "Minimize the sum of all job completion times, each multiplied by the job weight. "
+             "All jobs are mandatory.", "scheduling-cp-sat"),
+            (CP + "Minimize the total completion time plus total tardiness. All jobs must be scheduled.",
+             "scheduling-cp-sat"),
+            (CP + "Minimize overtime costs by choosing optional integer extra capacity for each resource and "
+             "period, with a finite integer limit and a fixed integer tariff per extra capacity unit for the "
+             "first five units, doubling beyond that.", "scheduling-cp-sat"),
+            (tardiness + "Each job should finish by the deadline; otherwise it is tardy.", "weighted-tardiness"),
+            (tardiness + "Each job also has its own hard deadline.", "weighted-tardiness"),
+        )
+        for statement, capability in cases:
+            with self.subTest(statement=statement):
+                self.assertEqual(decision(statement, capability)["match"]["status"], "blocked")
 
     def test_backend_pin_integer_and_objective_guards(self):
         self.assertEqual(decision(*CASES["calendar_sink"], packages=[])["match"]["blockers"],

@@ -346,15 +346,26 @@ def scheduling_mappings(identifier, features, objective):
     all_deadline = 'integer_completion_deadline' in features
     sink_deadline = 'integer_sink_deadline' in features
     sink_scope = sink_deadline or 'sink_deadline_scope' in features
-    if identifier == 'project-calendar' and 'hard_horizon' in features:
-        if all_deadline and not sink_scope and 'zero_duration_sink' in features:
-            accepted['hard_horizon'] = 'calendar_all_deadline'
-        elif sink_deadline and not all_deadline:
-            accepted['hard_horizon'] = 'calendar_sink_deadline'
-        else:
-            unresolved['hard_horizon'] = (
-                'Require one exact integer deadline convention and a zero-duration sink.'
-            )
+    exception = 'deadline_exception' in features
+    for descriptor in ('hard_horizon', 'hard_deadline'):
+        if descriptor not in features:
+            continue
+        if identifier == 'project-calendar':
+            if all_deadline and not sink_scope and not exception and 'zero_duration_sink' in features:
+                accepted[descriptor] = 'calendar_all_deadline'
+            elif sink_deadline and not all_deadline and not exception:
+                accepted[descriptor] = 'calendar_sink_deadline'
+            else:
+                unresolved[descriptor] = (
+                    'Require one exact integer deadline convention and a zero-duration sink.'
+                )
+        elif identifier == 'project-rcpsp':
+            unresolved[descriptor] = 'MultimodeRCPSP has no external deadline field.'
+        elif identifier == 'scheduling-cp-sat':
+            if all_deadline and not sink_scope and not exception:
+                accepted[descriptor] = 'cp_completion_deadline'
+            else:
+                unresolved[descriptor] = 'Require an explicit inclusive completion bound for all activities in integer ticks.'
     if identifier in ('project-calendar', 'project-rcpsp'):
         if 'total_completion' in features:
             unresolved['total_completion'] = (
@@ -363,14 +374,7 @@ def scheduling_mappings(identifier, features, objective):
             )
         if 'overtime_costs' in features:
             unresolved['overtime_costs'] = 'The project API has no priced extra-capacity decision.'
-    if identifier == 'project-rcpsp' and 'hard_horizon' in features:
-        unresolved['hard_horizon'] = 'MultimodeRCPSP has no external deadline field.'
     if identifier == 'scheduling-cp-sat':
-        if 'hard_horizon' in features:
-            if all_deadline and not sink_scope:
-                accepted['hard_horizon'] = 'cp_completion_deadline'
-            else:
-                unresolved['hard_horizon'] = 'Require an explicit inclusive completion bound for all activities in integer ticks.'
         # A referenced metric is not sufficient evidence of an objective.
         competing = features.intersection({
             'makespan', 'weighted_completion', 'weighted_tardiness', 'load_balance',
@@ -378,7 +382,8 @@ def scheduling_mappings(identifier, features, objective):
         })
         if 'total_completion' in features:
             if ('required_completion_sum' in features and objective != 'maximize'
-                    and not features.intersection({'optional_jobs', 'optional_completion_jobs', 'overtime_costs'})
+                    and not features.intersection({'optional_jobs', 'optional_completion_jobs', 'overtime_costs',
+                                                   'qualified_completion_sum'})
                     and not competing):
                 accepted['total_completion'] = 'cp_completion_sum'
             else:
@@ -390,6 +395,7 @@ def scheduling_mappings(identifier, features, objective):
             if ('bounded_integer_overtime' in features and objective != 'maximize'
                     and not features.intersection({
                         'unbounded_overtime', 'divisible', 'work_intensity', 'total_completion',
+                        'nonlinear_overtime_tariff',
                     }) and not competing):
                 accepted['overtime_costs'] = 'cp_integer_overtime'
             else:
@@ -411,7 +417,7 @@ def assess(option, family, features, objective, declared, uncertain, contradicti
     unsupported = sorted(features - set(option.supports) - SCHEDULING_MAPPING_EVIDENCE.keys() - mapped.keys()
                          if option.supports is not None else features.intersection(GENERIC_EXCLUSIONS))
     dependencies = sorted(({option.backend} | set(option.requires_packages)) - declared.keys())
-    accepted_pins = ('0.2.0',) if mapped.get('hard_horizon') == 'calendar_sink_deadline' else option.pins
+    accepted_pins = ('0.2.0',) if 'calendar_sink_deadline' in mapped.values() else option.pins
     pin_mismatch = option.backend in declared and accepted_pins and (
         pin is None or pin.lower().removeprefix('v') not in accepted_pins)
     robust_features = features.intersection(ROUTING_UNCERTAINTY)

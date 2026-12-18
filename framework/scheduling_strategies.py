@@ -501,6 +501,7 @@ CALENDAR_MAPPING = (
 
 
 def mapping_guidance(mappings):
+    mappings = list(dict.fromkeys(mappings))
     guidance = [MAPPING_GUIDANCE[mapping] for mapping in mappings]
     if any(mapping.startswith("calendar_") for mapping in mappings):
         guidance.append(CALENDAR_MAPPING)
