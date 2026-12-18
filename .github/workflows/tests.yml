@@ -45,6 +45,7 @@ jobs:
           python -B tests/auto_fixtures.py
           python -B tests/auto_choose.py
           python -B tests/auto_workflow.py
+          python -B tests/auto_batch.py
           python -B tests/test_qualification.py
       - name: Checkerless intake and independent local checker
         run: |

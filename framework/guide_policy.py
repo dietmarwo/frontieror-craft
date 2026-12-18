@@ -8,7 +8,7 @@ PR19 = "pr19"
 
 def require_current(record):
     if FIELD not in record:
-        raise ValueError("Missing guide_policy_version")
+        raise ValueError("Missing guide_policy_version: the record predates p1.6, so prepare a fresh workspace")
     if record[FIELD] != CURRENT:
         raise ValueError(f"Unsupported guide_policy_version: {record[FIELD]!r}")
 
