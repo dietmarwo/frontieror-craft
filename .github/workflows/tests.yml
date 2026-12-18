@@ -27,6 +27,9 @@ jobs:
           python -B tests/runtime_policy.py
           python -B tests/test_phase_trace.py
           python -B tests/test_vrpddp_panels.py
+          python -B tests/test_vrpddp_fragments.py
+          python -B tests/test_vrpddp_exchanges.py
+          python -B tests/test_vrpddp_exchange_witnesses.py
           python -B tests/memory09.py
       - name: Round workflow, rehearsal and sampling
         run: |

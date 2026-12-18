@@ -424,10 +424,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("records", type=Path)
     parser.add_argument("--independent-checks", type=Path)
+    parser.add_argument("--expected-cases", type=int, default=32)
     args = parser.parse_args()
     try:
         checks = json.loads(args.independent_checks.read_text()) if args.independent_checks else None
-        print(json.dumps(decide(read_jsonl(args.records), independent_checks=checks),
+        _require(checks is None or isinstance(checks, dict), "independent checks must be a JSON object")
+        print(json.dumps(decide(read_jsonl(args.records), independent_checks=checks,
+                                expected_cases=args.expected_cases),
                          sort_keys=True, indent=2))
     except (OSError, ValueError) as error:
         parser.error(str(error))

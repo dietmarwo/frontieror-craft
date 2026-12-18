@@ -349,3 +349,37 @@ all previously accepted inputs. Keep an untouched stage for final confirmation.
 Run `python -B tests/test_vrpddp_panels.py` to check seed extraction, canonical
 identity and matrix transformations. Generated input and result files belong
 outside the repository.
+
+### Replay VRPDDP fragment and exchange decisions
+
+The vrp-craft assignment benchmark (`benchmarks/vrpddp/assignment/` there)
+produces the raw records. Two standard-library scripts re-check them offline:
+
+```sh
+python -B examples/race_vrpddp_fragments.py persistence checkpoint-covers.jsonl
+python -B examples/race_vrpddp_fragments.py decision matched-trials.jsonl
+python -B examples/race_vrpddp_exchanges.py matched.jsonl --independent-checks checks.json
+python -B tests/test_vrpddp_fragments.py
+python -B tests/test_vrpddp_exchanges.py
+python -B tests/test_vrpddp_exchange_witnesses.py
+```
+
+- `persistence` reads one line per case: `case` (string), `size` (customers)
+  and the depot-free covers `early`, `middle` and `full`, using service IDs
+  1 to 2 × `size`. It reports pooled and equally weighted per-case retention
+  of recurring and new fragments of length two to four. Middle routes whose
+  membership survives into `full` are excluded from the changed-route view.
+- `decision` (fragment arms `d s f r g u`) reads `case`, `arm`, `duration_ms`
+  (500 or 2000), integer `baseline` and `cost`, `layout` (two values), and the
+  booleans `valid` (from an independent checker) and `moved_recurring`.
+  `--expected-cases` overrides the default of 32 for synthetic fixtures.
+- `race_vrpddp_exchanges.py` (exchange arms `d s b f l j`) reads `case`,
+  `layout` (`C` or `U`), `arm`, `ms`, integer `ref` and `cost`, and boolean
+  `branched`. `checks.json` holds the booleans `invariants`, `packing`,
+  `memory`, `deadline` and `frozen_receiver_replay`; a missing one blocks
+  advancement. Its `audit` function replays a native exchange result against
+  the incoming routes; pass `frozen_receiver=True` for the fixed-receiver arm.
+
+Both decisions use exact rational arithmetic, print the verdict in the JSON
+`advance` field and exit nonzero on malformed or incomplete input. Keep inputs,
+witnesses, results and solver logs outside the repository.
