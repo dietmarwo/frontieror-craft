@@ -49,6 +49,7 @@ jobs:
           python -B tests/auto_workflow.py
           python -B tests/auto_batch.py
           python -B tests/test_qualification.py
+          python -B tests/test_checker_contract.py
       - name: Checkerless intake and independent local checker
         run: |
           python -m pip install jsonschema==4.26.0 referencing==0.37.0

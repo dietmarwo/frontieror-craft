@@ -103,7 +103,7 @@ python -B framework/qualification.py handoff "$bundle" > handoff.json
 
 Use a fresh bundle directory. Keep its lock, frozen inputs and responses, decision records and replay together with the operator environment, methodology notes and source. Only the reviewed `replay/candidate.zip` is the candidate archive. The handoff includes its digest, package lines, per-task source identities and risks. Review the real round, counter and remaining time before any separately authorized submission. Keep authorization, credentials and private inputs outside public artifacts.
 
-After a submission, use an existing ledger entry with a full `id`, UTC `at`, `archive_sha256` and all rows under `result.problems`. The installed package file contains one resolved name==version per line. Write a new private receipt outside the bundle.
+After a submission, use an existing ledger entry with a full `id`, UTC `at`, `archive_sha256` and all rows under `result.problems`. The installed package file lists the complete environment, image packages included, with one resolved name==version per line, for example from `python -m pip list --format=freeze`. The receipt compares every declared pin by normalized name and exact version. It is always written; a missing, duplicate or different pin returns exit status 1, so a corrected retry needs a new destination. Write a new private receipt outside the bundle. A bundle built with an older framework needs that framework's checkout.
 
 ```sh
 python -B framework/qualification.py receipt "$bundle" entry.json installed.txt receipt.json

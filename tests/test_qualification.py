@@ -70,7 +70,8 @@ class Qualification(unittest.TestCase):
     def test_record_outside_bundle(self):
         target = self.root / "receipt.json"
         bundle = self.root / "bundle"
-        info = {"tasks": {"toy": {}}, "archive_sha256": "e" * 64}
+        info = {"tasks": {"toy": {}}, "archive_sha256": "e" * 64,
+                "expected_packages": ["highspy==1.15.1"]}
         result = {"id": "a" * 20, "at": "2026-12-17T15:30:00Z", "archive_sha256": "e" * 64,
                   "problems": [{"slug": "toy", "instances": []}]}
         with patch.object(q, "handoff", return_value=info):
@@ -85,6 +86,47 @@ class Qualification(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 q.after(bundle, result, ["highspy==1.15.1"], target)
 
+
+    def test_receipt_package_comparison_and_cli_status(self):
+        bundle = self.root / "bundle"
+        result_path = self.root / "submission.json"
+        installed_path = self.root / "installed.txt"
+        receipt_path = self.root / "receipt.json"
+        info = {"tasks": {"toy": {}}, "archive_sha256": "e" * 64,
+                "expected_packages": ["lp-ip-craft==0.39.0", "numpy==2.5.3", "scipy==1.18.1"]}
+        flow.save(result_path, {"id": "a" * 20, "at": "2026-12-17T15:30:00Z",
+                                "archive_sha256": info["archive_sha256"],
+                                "problems": [{"slug": "toy", "instances": []}]})
+        installed = ["LP_IP.Craft==0.39.0", "NumPy==2.5.0", "numpy==2.5.0", "typing_extensions==4.16.0"]
+        installed_path.write_text("\n".join(installed) + "\n")
+        args = ["qualification.py", "receipt", str(bundle), str(result_path),
+                str(installed_path), str(receipt_path)]
+        with patch.object(q, "handoff", return_value=info), patch("sys.argv", args):
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                self.assertEqual(q.main(), 1)
+            result = json.loads(stdout.getvalue())
+            receipt = flow.read(receipt_path)
+            self.assertEqual(result["record_sha256"], flow.sha(receipt_path))
+            self.assertEqual(receipt["installed"], sorted(installed))
+            self.assertEqual(result["package_comparison"], receipt["package_comparison"])
+            self.assertEqual(result["package_comparison"], {
+                "matched": False, "missing": ["scipy==1.18.1"], "version_drift": [],
+                "ambiguous": [{"package": "numpy", "pins": ["NumPy==2.5.0", "numpy==2.5.0"]}],
+            })
+            installed_path.write_text("LP_IP.Craft==0.39.0\nnumpy==2.5.0\nscipy==1.18.1\n")
+            with self.assertRaises(FileExistsError), redirect_stdout(io.StringIO()):
+                q.main()
+            self.assertEqual(result["record_sha256"], flow.sha(receipt_path))
+            drift = q.after(bundle, flow.read(result_path), installed_path.read_text().splitlines(),
+                            self.root / "version-drift.json")
+            self.assertFalse(drift["package_comparison"]["matched"])
+            self.assertEqual(drift["package_comparison"]["version_drift"],
+                             [{"package": "numpy", "expected": "2.5.3", "installed": "2.5.0"}])
+            installed_path.write_text("LP_IP.Craft==0.39.0\nnumpy==2.5.3\nscipy==1.18.1\n")
+            args[-1] = str(self.root / "valid-receipt.json")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(q.main(), 0)
 
     def call(self, *args, status=0):
         output = io.StringIO()
@@ -148,6 +190,8 @@ class Qualification(unittest.TestCase):
         self.assertEqual(handoff["deployment_sha256"], prepared["deployment_sha256"])
         self.assertEqual(handoff["image"], config["image"])
         self.assertEqual(handoff["extra_packages"], config["extras"])
+        self.assertEqual(handoff["expected_packages"], config["packages"])
+        self.assertEqual(handoff["image_packages"], config["image_packages"])
         self.assertEqual(handoff[guide_policy.FIELD], guide_policy.CURRENT)
         archive = bundle / handoff["archive"]
         self.assertEqual(handoff["archive_sha256"], flow.sha(archive))

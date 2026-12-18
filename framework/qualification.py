@@ -88,7 +88,34 @@ def handoff(bundle):
             "deployment_sha256": flow.digest(record), guide_policy.FIELD: config[guide_policy.FIELD],
             "image": config["image"],
             "base_revision": config["base_revision"], "extra_packages": config["extras"],
+            "image_packages": config["image_packages"], "expected_packages": config["packages"],
             "archive": "replay/candidate.zip", "tasks": tasks, "action": "owner review only"}
+
+
+def compare_packages(expected, installed):
+    """Compare bound direct pins to a complete, possibly larger installed inventory."""
+    require(isinstance(installed, list) and all(
+        isinstance(p, str) and re.fullmatch(r"[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+", p)
+        for p in installed), "Expected a resolved package list")
+    observed = {}
+    for pin in sorted(installed):
+        name, _, _ = pin.partition("==")
+        observed.setdefault(deployment.canonical(name), []).append(pin)
+    ambiguous = [{"package": name, "pins": pins}
+                 for name, pins in sorted(observed.items()) if len(pins) != 1]
+    missing, drift = [], []
+    for pin in expected:
+        name, _, version = pin.partition("==")
+        name = deployment.canonical(name)
+        pins = observed.get(name, [])
+        if not pins:
+            missing.append(pin)
+        elif len(pins) == 1:
+            found = pins[0].partition("==")[2]
+            if found != version:
+                drift.append({"package": name, "expected": version, "installed": found})
+    return {"matched": not (missing or drift or ambiguous), "missing": missing,
+            "version_drift": drift, "ambiguous": ambiguous}
 
 
 def after(bundle, result, installed, destination):
@@ -102,15 +129,14 @@ def after(bundle, result, installed, destination):
     rows = result.get("result", result)["problems"]
     require(sorted(p["slug"] for p in rows) == sorted(info["tasks"]),
             "Record all problem rows exactly once")
-    require(installed and isinstance(installed, list) and all(
-        isinstance(p, str) and re.fullmatch(r"[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+", p)
-        for p in installed), "Expected a resolved package list")
+    packages = compare_packages(info["expected_packages"], installed)
     record = {**info, "submission_id": result["id"], "captured_utc": workflow.timestamp(),
-              "submitted_utc": result["at"], "installed": sorted(installed), "problems": rows}
+              "submitted_utc": result["at"], "installed": sorted(installed), "problems": rows,
+              "package_comparison": packages}
     payload = json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + "\n"
     with os.fdopen(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
         handle.write(payload)
-    return {"record_sha256": flow.sha(destination)}
+    return {"record_sha256": flow.sha(destination), "package_comparison": packages}
 
 
 def main():
@@ -147,10 +173,11 @@ def main():
         data = after(args.bundle, flow.read(args.result), args.installed.read_text().splitlines(),
                      args.destination)
     print(json.dumps(data, indent=2, sort_keys=True))
+    return int(args.action == "receipt" and not data["package_comparison"]["matched"])
 
 
 if __name__ == "__main__":
     try:
-        main()
+        raise SystemExit(main())
     except auto.ERRORS as exc:
         raise SystemExit(str(exc))
