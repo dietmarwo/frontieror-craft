@@ -179,3 +179,61 @@ Pull requests also run the [pinned Craft integration tests](AUTOMATION.md#using-
 ## License
 
 [MIT](LICENSE)
+
+### Offline delivery/pickup fragment analysis
+
+Replay the analysis from newline-delimited JSON files with the standard library.
+
+```sh
+python examples/race_vrpddp_fragments.py persistence checkpoint-covers.jsonl
+python examples/race_vrpddp_fragments.py decision matched-trials.jsonl
+python -m unittest discover -s tests -p 'test_vrpddp_fragments.py'
+```
+
+- Persistence takes one record per case with `case` (an opaque string),
+  `size` (the number of customers), and three lists of service routes
+  called `early`, `middle` and `full`. Use depot-free service IDs from 1
+  through twice the number of customers. The two IDs for one customer
+  differ by `size`. The report includes pooled counts and equally
+  weighted case-level retention rates for lengths two through four.
+  Only cases with both recurring and new fragments contribute to a rate.
+  The changed-route comparison excludes middle routes whose service
+  membership set appears in the full cover.
+- Decision takes rows with `case`, `arm` (`d`, `s`, `f`, `r`, `g`
+  or `u`), `duration_ms` (500 or 2000), `baseline` and `cost`
+  (integer objectives), `layout` (one of two strings), `valid` and
+  `moved_recurring` (booleans). Supply all arms and durations for
+  every case, with the same baseline and layout within each case.
+  The default requires 32 cases. Use `--expected-cases` to replay
+  synthetic fixtures. Set `valid` from independent solution checking.
+  Set `moved_recurring` only for a verified improvement with membership
+  changes across multiple routes and an originating proposal trace for
+  a recurring block in a replacement route with a new service set.
+  The report evaluates the timed gross screen with exact rational
+  arithmetic, using input-level relative savings for paired differences.
+  Check the JSON `advance` field for the decision. The command exits
+  nonzero for malformed or incomplete input.
+
+### Offline complete-exchange checks
+
+Use `examples/race_vrpddp_exchanges.py` to independently replay the initial
+transfer, ejections, service insertions and final within-route ordering
+pass. Its `audit` function consumes a problem dictionary, depot-free
+original routes and a native benchmark result. Pass `frozen_receiver=True`
+for the fixed-receiver control. A branching claim must survive every
+relabeling of the changed routes. Identical memberships are removed first.
+The audit reconstructs the final cover from disjoint selected packages.
+
+Run the paired decision check and its synthetic tests with
+
+```sh
+python examples/race_vrpddp_exchanges.py matched.jsonl --independent-checks checks.json
+python -m unittest discover -s tests -p 'test_vrpddp_*.py'
+```
+
+Each JSONL row contains `case`, `layout` (C or U), `arm` (d, s, b, f, l or j),
+`ms` (500 or 2000), integer `ref` and `cost`, and boolean `branched` for a
+selected branching improvement. The external JSON object has boolean
+fields `invariants`, `packing`, `memory`, `deadline` and
+`frozen_receiver_replay`. Omitted checks block advancement. Keep actual
+inputs, routing witnesses, trial results and solver logs outside the repository.
