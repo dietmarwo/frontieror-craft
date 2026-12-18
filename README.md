@@ -176,6 +176,23 @@ None of them needs a solver package, a network or a credential.
 
 Pull requests also run the [pinned Craft integration tests](AUTOMATION.md#using-the-published-craft-packages) in a separate Python environment.
 
+## Checking VRPDDP initial routes
+
+[The paired race analyzer](examples/race_vrpddp_initial.py) checks expanded
+routes and compares seven initialization policies at two deadlines. Use
+one fresh solver process per call. A missed start stays in the analysis.
+The [independent merge audit](examples/audit_vrpddp_initial.py) reconstructs
+the candidate graph, checks the cheapest legal interleaving of each pair
+and verifies that selected merges have disjoint inputs. A matching proof
+only covers the edges supplied to that model.
+
+With Python 3.12 or newer, SciPy and highspy installed, run the synthetic
+examples and decision tests from this checkout.
+
+```sh
+python -B -m unittest discover -s tests -p 'test_vrpddp_initial*.py'
+```
+
 ## License
 
 [MIT](LICENSE)
