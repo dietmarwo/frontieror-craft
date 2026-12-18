@@ -319,58 +319,74 @@ def run_validator(args, cwd, policy):
         cap = policy["memory_bytes"]
         command = [sys.executable, "-B", "-c", _VALIDATOR_LIMITS, str(cap),
                    str(policy["report_bytes"] + 1), *map(str, args)]
-        with tempfile.TemporaryFile() as err:
-            env = child_env()
-            for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
-                env[name] = "1"
-            proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=err, start_new_session=True)
-            result.update(enforcement=VALIDATOR_ENFORCEMENT, peak_group_rss_bytes=0)
+        # RLIMIT_FSIZE applies to every regular file the validator writes,
+        # including an inherited stderr file. Drain stderr through a pipe and
+        # keep only its tail, so diagnostics cannot trip the report limit.
+        tail = bytearray()
+
+        def drain(stream):
+            for chunk in iter(lambda: stream.read1(65536), b""):
+                tail.extend(chunk)
+                del tail[:-4 * DIAGNOSTIC_CHARS]
+
+        env = child_env()
+        for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+            env[name] = "1"
+        proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+        reader = threading.Thread(target=drain, args=(proc.stderr,), daemon=True)
+        reader.start()
+        result.update(enforcement=VALIDATOR_ENFORCEMENT, peak_group_rss_bytes=0)
+        try:
+            while True:
+                code = proc.poll()
+                live, rss = _group_memory(proc.pid)
+                result["peak_group_rss_bytes"] = max(result["peak_group_rss_bytes"], rss)
+                if rss > cap:
+                    result["exit_reason"] = "group memory limit exceeded"
+                    break
+                if time.monotonic() - start >= policy["timeout_s"]:
+                    result["exit_reason"] = "timeout"
+                    break
+                if code is not None:
+                    result["exit_reason"] = "orphaned processes" if live else "completed"
+                    break
+                time.sleep(0.005)
+        finally:
             try:
-                while True:
-                    code = proc.poll()
-                    live, rss = _group_memory(proc.pid)
-                    result["peak_group_rss_bytes"] = max(result["peak_group_rss_bytes"], rss)
-                    if rss > cap:
-                        result["exit_reason"] = "group memory limit exceeded"
-                        break
-                    if time.monotonic() - start >= policy["timeout_s"]:
-                        result["exit_reason"] = "timeout"
-                        break
-                    if code is not None:
-                        result["exit_reason"] = "orphaned processes" if live else "completed"
-                        break
-                    time.sleep(0.005)
-            finally:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            result["exit_code"] = proc.wait(timeout=1)
+            cleanup_end = time.monotonic() + 0.25
+            while _group_memory(proc.pid)[0] and time.monotonic() < cleanup_end:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
-                    pass
-                result["exit_code"] = proc.wait(timeout=1)
-                cleanup_end = time.monotonic() + 0.25
-                while _group_memory(proc.pid)[0] and time.monotonic() < cleanup_end:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        break
-                    time.sleep(0.005)
-                result["cleanup_complete"] = _group_memory(proc.pid)[0] == 0
-            if not result["cleanup_complete"]:
-                result["exit_reason"] = "incomplete process cleanup"
-            err.seek(max(0, err.seek(0, os.SEEK_END) - 4 * DIAGNOSTIC_CHARS))
-            result["diagnostic"] = err.read(4 * DIAGNOSTIC_CHARS).decode(errors="replace")[-DIAGNOSTIC_CHARS:]
-            if result["exit_reason"] == "completed":
-                code = result["exit_code"]
-                if code == 125:
-                    result.update(enforcement="unavailable", exit_reason="enforcement unavailable")
-                elif code != 0:
-                    diagnostic = result["diagnostic"]
-                    if "MemoryError" in diagnostic or "Cannot allocate memory" in diagnostic:
-                        result["exit_reason"] = "validator allocation failed under memory limit"
-                    elif code == -signal.SIGXFSZ or "File too large" in diagnostic:
-                        result["exit_reason"] = "validator file size limit exceeded"
-                    else:
-                        result["exit_reason"] = "validator failed"
+                    break
+                time.sleep(0.005)
+            result["cleanup_complete"] = _group_memory(proc.pid)[0] == 0
+        # A descendant that left the process group still holds the pipe.
+        reader.join(timeout=1)
+        if reader.is_alive():
+            result["cleanup_complete"] = False
+        else:
+            proc.stderr.close()
+        if not result["cleanup_complete"]:
+            result["exit_reason"] = "incomplete process cleanup"
+        result["diagnostic"] = bytes(tail).decode(errors="replace")[-DIAGNOSTIC_CHARS:]
+        if result["exit_reason"] == "completed":
+            code = result["exit_code"]
+            if code == 125:
+                result.update(enforcement="unavailable", exit_reason="enforcement unavailable")
+            elif code != 0:
+                diagnostic = result["diagnostic"]
+                if "MemoryError" in diagnostic or "Cannot allocate memory" in diagnostic:
+                    result["exit_reason"] = "validator allocation failed under memory limit"
+                elif code == -signal.SIGXFSZ or "File too large" in diagnostic:
+                    result["exit_reason"] = "validator file size limit exceeded"
+                else:
+                    result["exit_reason"] = "validator failed"
     except (OSError, ValueError, ImportError, subprocess.SubprocessError) as error:
         result["exit_reason"] = "resource enforcement or cleanup failed"
         result["diagnostic"] = str(error)[:DIAGNOSTIC_CHARS]

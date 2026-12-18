@@ -131,6 +131,8 @@ class ValidatorLimits(unittest.TestCase):
             ("orphaned processes", "import os, time; child = os.fork(); child or time.sleep(20)"),
             ("validator file size limit exceeded", "f = open('report.json', 'wb', buffering=0); f.write(b'x' * 2048); f.write(b'x')"),
             ("timeout", "import time; time.sleep(20)"),
+            # Diagnostics go through a pipe, so they are not capped by the report limit.
+            ("completed", "import sys; sys.stderr.write('x' * 100_000)"),
         ]
         with tempfile.TemporaryDirectory() as directory:
             for expected, program in cases:
