@@ -20,7 +20,8 @@ def canonical_bytes(instance):
         [[row["id"], row["delivery_demand"], row["pickup_demand"]] for row in rows],
         instance["distance_matrix"],
     ]
-    return json.dumps(payload, separators=(",", ":")).encode()
+    # Integers as given; an integral float such as 12.0 gives a different digest.
+    return json.dumps(payload, separators=(",", ":"), allow_nan=False).encode()
 
 
 def instance_digest(instance):
