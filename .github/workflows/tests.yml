@@ -79,6 +79,10 @@ jobs:
         run: python -m pip install -r examples/requirements.txt
       - name: Check route lower bounds against enumeration
         run: python -B tests/test_vrptw_bounds.py
+      - name: VRPDDP initial-route analysis and merge oracles
+        run: |
+          python -B tests/test_vrpddp_initial.py
+          python -B tests/test_vrpddp_initial_oracle.py
       - name: Crew comparison against the independent optimum
         run: python -B examples/crew_compare.py > /dev/null
 

@@ -149,6 +149,9 @@ def decide(rows: list[dict], *, independent_checks: dict) -> dict:
     failures = []
     cells = {}
     layouts = {}
+    if not isinstance(independent_checks, dict):
+        independent_checks = {}
+        failures.append("independent:not_an_object")
     for check in ("mismatch_free", "memory_cap"):
         if independent_checks.get(check) is not True:
             failures.append(f"independent:{check}")
@@ -156,6 +159,9 @@ def decide(rows: list[dict], *, independent_checks: dict) -> dict:
                     if passed is not True and check not in ("mismatch_free", "memory_cap"))
 
     for row in rows:
+        if not isinstance(row, dict):
+            failures.append("invalid_row_key")
+            continue
         case, ms, arm = row.get("case"), row.get("ms"), _arm(row.get("arm"))
         layout = row.get("layout")
         if (not isinstance(case, str) or not case or type(ms) is not int

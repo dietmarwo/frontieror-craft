@@ -64,6 +64,8 @@ class TimedRace(unittest.TestCase):
         self.assertTrue(initial.decide(rows, independent_checks=CHECKS)["passed"])
         self.assertFalse(initial.decide(rows, independent_checks={})["passed"])
         self.assertFalse(initial.decide(rows[:-1] + [rows[0]], independent_checks=CHECKS)["passed"])
+        self.assertIn("invalid_row_key", initial.decide(rows[:-1] + [[1]], independent_checks=CHECKS)["failures"])
+        self.assertIn("independent:not_an_object", initial.decide(rows, independent_checks=[1])["failures"])
         rows[0]["late"] = True
         self.assertIn("late:0:2000:c", initial.decide(rows, independent_checks=CHECKS)["failures"])
 
