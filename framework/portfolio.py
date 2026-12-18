@@ -1,10 +1,9 @@
 """Rank offline strategy recommendations for an explicitly declared target."""
 from dataclasses import dataclass
 import math
-
-import guide_policy
 import re
 
+import guide_policy
 from scheduling_features import SCHEDULING_MAPPING_EVIDENCE
 from scheduling_strategies import (MIP_PACKAGES, SCHEDULING_GUIDE_PINS,
                                    STRATEGIES as SCHEDULING_STRATEGIES, mapping_guidance)
@@ -491,7 +490,7 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
         if match['status'] != 'compatible':
             if match['blockers'] == ['pin_mismatch'] and option.backend not in optional:
                 versions = ', '.join(f'{option.backend}=={pin}' for pin in match['accepted_pins'])
-                requirement = f'one of {versions}' if len(option.pins) > 1 else versions
+                requirement = f'one of {versions}' if len(match['accepted_pins']) > 1 else versions
                 missing_pins.setdefault(option.backend,
                                         f'The {option.method.lower()} adapter requires {requirement}.')
             continue
