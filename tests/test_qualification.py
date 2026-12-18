@@ -1,22 +1,31 @@
 """Check immutable configuration and private handoff on synthetic inputs."""
+from contextlib import redirect_stdout
+from hashlib import sha256
+import io
+import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from auto_batch import populate, auto, flow
+import automation
 import deployment
+import emit
+import guide_policy
 import qualification as q
 
 
-def profile():
-    entry = {"metadata": {"name": "highspy", "version": "1.15.1", "license": "MIT"},
+def profile(version="1.15.1"):
+    entry = {"metadata": {"name": "highspy", "version": version, "license": "MIT"},
              "download_info": {"url": "https://example.org/highspy.whl?private=1",
                                "archive_info": {"hashes": {"sha256": "1" * 64}}}, "requested": True}
     report = {"environment": {"implementation_name": "cpython", "python_version": "3.14",
                               "python_full_version": "3.14.1", "platform_machine": "x86_64",
                               "sys_platform": "linux"}, "install": [entry]}
-    return deployment.profile(report, "python-3.14", ["highspy==1.15.1"], "b" * 40)
+    return deployment.profile(report, "python-3.14", [f"highspy=={version}"], "b" * 40)
 
 
 class Qualification(unittest.TestCase):
@@ -55,7 +64,7 @@ class Qualification(unittest.TestCase):
         with self.assertRaises(ValueError):
             deployment.validate(config)
         (self.root / "inputs/case_00/checker.py").unlink()
-        with self.assertRaises(OSError):
+        with self.assertRaisesRegex(ValueError, "requires organizer instances and checker"):
             q.prepare(self.root, profile(), "qualification", 1, self.slugs)
 
     def test_record_outside_bundle(self):
@@ -75,6 +84,178 @@ class Qualification(unittest.TestCase):
             self.assertEqual(flow.read(target)["submission_id"], result["id"])
             with self.assertRaises(FileExistsError):
                 q.after(bundle, result, ["highspy==1.15.1"], target)
+
+
+    def call(self, *args, status=0):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            actual = auto.main(["--root", str(self.root), *map(str, args)])
+        self.assertEqual(actual, status, output.getvalue())
+        return json.loads(output.getvalue())
+
+    def test_real_offline_handoff(self):
+        slug = "case_00"
+        base = self.root.parent
+        task_path = self.root / "inputs" / slug / "task.json"
+        task = flow.read(task_path)
+        instances = [flow.read(task_path.parent / name) for name in task["instances"]]
+        source = base / "floor.py"
+        source.write_text(emit.generate(task, instances)["candidate"])
+        del task["auto_contract"]
+        flow.save(task_path, task)
+        rejected = base / "rejected.py"
+        rejected.write_text(
+            "def floor(instance):\n    return {'objective_value': -1, 'selected': [999]}\n"
+            "def improve(instance, start, deadline, publish):\n    pass\n"
+        )
+        config = profile()
+        expected_slugs = [f"case_{i:02}" for i in range(15)]
+        self.assertEqual(self.slugs, expected_slugs)
+        prepared = q.prepare(self.root, config, "qualification", 1, self.slugs, attempts=1)
+        deployed = flow.read(self.root / "automation/deployment.json")
+        self.assertEqual(prepared["deployment_sha256"], flow.digest(deployed))
+        self.assertEqual(deployed["config"]["framework"], deployment.framework_files())
+        self.assertTrue(all(r["status"] == "planned" for r in self.call("plan").values()))
+
+        first = self.call("run", status=2)
+        pending = first[slug]["request_id"]
+        paused = flow.inventory(self.root)
+        status = q.progress(self.root)
+        self.assertEqual(status["tasks"][slug]["pending"], [pending])
+        self.assertEqual(status["deployment_sha256"], prepared["deployment_sha256"])
+        second = self.call("run", status=2)
+        self.assertEqual(first, second)
+        self.assertEqual(flow.inventory(self.root), paused)
+
+        self.call("record", slug, pending, source, "--model", "synthetic fixture")
+        candidate = self.call("run", status=2)[slug]["request_id"]
+        self.assertNotEqual(candidate, pending)
+        self.assertTrue(q.progress(self.root)["tasks"][slug]["floor"])
+        self.call("record", slug, candidate, rejected, "--model", "synthetic fixture")
+        final = self.call("run")
+        self.assertEqual(final[slug]["winner"], "floor")
+        self.assertEqual(set(final), set(expected_slugs))
+        self.assertTrue(all(r["status"] == "selected" for r in final.values()))
+        self.assertEqual(self.call("run"), final)
+
+        bundle = base / "bundle"
+        verified = auto.build(self.root, bundle)
+        self.assertEqual(auto.verify(bundle), verified)
+        handoff = q.handoff(bundle)
+        self.assertEqual(handoff["problems"], 15)
+        self.assertTrue(handoff["risks"][slug]["retained_floor"])
+        self.assertTrue(handoff["risks"][slug]["errors"])
+        self.assertEqual(handoff["deployment_sha256"], prepared["deployment_sha256"])
+        self.assertEqual(handoff["image"], config["image"])
+        self.assertEqual(handoff["extra_packages"], config["extras"])
+        self.assertEqual(handoff[guide_policy.FIELD], guide_policy.CURRENT)
+        archive = bundle / handoff["archive"]
+        self.assertEqual(handoff["archive_sha256"], flow.sha(archive))
+        lock = flow.read(bundle / "frozen/round-lock.json")
+        evidence = flow.read(bundle / "replay/preflight.json")["problems"]
+        self.assertEqual(sum(map(len, evidence.values())), 50)
+        self.assertEqual(sorted(evidence), expected_slugs)
+        self.assertEqual(sorted(handoff["tasks"]), expected_slugs)
+        with zipfile.ZipFile(archive) as zf:
+            self.assertEqual(set(zf.namelist()), {f"{s}/solve.py" for s in expected_slugs})
+            for index, name in enumerate(expected_slugs):
+                item = handoff["tasks"][name]
+                frozen = bundle / "frozen"
+                generation = frozen / "generation" / f"{name}.py"
+                self.assertEqual(flow.sha(generation), final[name]["source_sha256"])
+                self.assertEqual(item["algorithm_sha256"], sha256(zf.read(f"{name}/solve.py")).hexdigest())
+                request = flow.read(frozen / lock["problems"][name]["request"])
+                self.assertEqual(request["request_id"], item["request_id"])
+                self.assertEqual(request["packages"], config["packages"])
+                self.assertEqual(request["framework"], automation.framework())
+                self.assertEqual(request[guide_policy.FIELD], guide_policy.CURRENT)
+                task = flow.read(frozen / "inputs" / name / "task.json")
+                seconds = (10, 60, 300)[index // 5]
+                names = {"sample-5.json", "sample-7.json"}
+                self.assertEqual(item["limits"], dict.fromkeys(names, seconds))
+                self.assertEqual(len(evidence[name]), len(names) * len({10, seconds}))
+                self.assertEqual({(r["instance"], r["limit"]) for r in evidence[name]},
+                                 {(case, limit) for case in names for limit in {10, seconds}})
+                self.assertTrue(all(r["independent_checker"] and
+                                    r["objective"] == task["references"][r["instance"]]
+                                    for r in evidence[name]))
+
+        inventory = flow.inventory(bundle)
+        result = {"id": "synthetic-qualification-fixture-001", "at": "2026-12-17T15:30:00Z",
+                  "archive_sha256": handoff["archive_sha256"],
+                  "problems": [{"slug": name, "instances": [
+                      {"file": case, "time_limit_s": seconds}
+                      for case, seconds in item["limits"].items()
+                  ]} for name, item in handoff["tasks"].items()]}
+        destination = base / "receipt.json"
+        installed = config["packages"]
+        for change, message in (
+            ({"id": "truncated"}, "full submission identifier"),
+            ({"archive_sha256": "0" * 64}, "different archive"),
+            ({"problems": result["problems"][:-1]}, "all problem rows exactly once"),
+            ({"problems": result["problems"] + result["problems"][:1]}, "all problem rows exactly once"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                q.after(bundle, result | change, installed, destination)
+        receipt = q.after(bundle, result, installed, destination)
+        self.assertEqual(receipt["record_sha256"], flow.sha(destination))
+        self.assertEqual(flow.read(destination)["submission_id"], result["id"])
+        self.assertEqual(flow.read(destination)["installed"], installed)
+        with self.assertRaises(FileExistsError):
+            q.after(bundle, result, installed, destination)
+        self.assertEqual(receipt["record_sha256"], flow.sha(destination))
+        self.assertEqual(flow.inventory(bundle), inventory)
+
+        for path, mutate, message in (
+            ("replay/candidate.zip", lambda p: p.write_bytes(b"altered"), "archive"),
+            ("frozen/generation/case_00.py", lambda p: p.write_text("# changed"), "changed generation"),
+        ):
+            copy = base / "damaged"
+            shutil.copytree(bundle, copy)
+            mutate(copy / path)
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, message):
+                q.handoff(copy)
+            shutil.rmtree(copy)
+
+        copy = base / "different-profile"
+        populate(copy)
+        distinct = q.prepare(copy, profile("1.16.0"), "qualification", 1, expected_slugs)
+        self.assertNotEqual(distinct["deployment_sha256"], prepared["deployment_sha256"])
+        self.assertEqual(flow.inventory(bundle), inventory)
+        self.assertEqual(q.progress(self.root)["deployment_sha256"], prepared["deployment_sha256"])
+
+    def test_fails_closed_before_generation(self):
+        base = self.root.parent
+        for tag, mutate, message in (
+            ("missing", lambda root, slugs: slugs.pop(), "roster differs"),
+            ("duplicate", lambda root, slugs: slugs.append(slugs[0]), "roster differs"),
+            ("checker", lambda root, slugs: (root / "inputs/case_00/checker.py").unlink(),
+             "requires organizer instances and checker"),
+        ):
+            copy = base / tag
+            shutil.copytree(self.root, copy)
+            slugs = self.slugs.copy()
+            mutate(copy, slugs)
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, message):
+                q.prepare(copy, profile(), "qualification", 1, slugs)
+            self.assertFalse((copy / "automation").exists())
+
+        q.prepare(self.root, profile(), "qualification", 1, self.slugs)
+        for tag, path, changes, message in (
+            ("packages", "settings.json", {"packages": []}, "Package set changed"),
+            ("policy", "deployment.json", {}, "Unsupported guide_policy_version"),
+        ):
+            copy = base / tag
+            shutil.copytree(self.root, copy)
+            target = copy / "automation" / path
+            value = flow.read(target)
+            if tag == "policy":
+                value["config"][guide_policy.FIELD] = "unknown-fixture-version"
+            flow.save(target, value | changes)
+            before = flow.inventory(copy)
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, message):
+                auto.settings_for(copy)
+            self.assertEqual(flow.inventory(copy), before)
 
 
 if __name__ == "__main__":

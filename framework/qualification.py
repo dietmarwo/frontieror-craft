@@ -11,6 +11,7 @@ import auto
 import automation
 import deployment
 import flow
+import guide_policy
 import round as workflow
 from round import require, save
 
@@ -21,10 +22,10 @@ def prepare(root, config, stage, number, slugs, attempts=2):
             "Invalid round number")
     require(type(attempts) is int and 1 <= attempts <= 5, "Invalid attempt cap")
     automation.plain_tree(root / "inputs")
-    for slug in slugs:
+    tasks = deployment.roster(root, stage, slugs)
+    for slug in tasks:
         automation.read_problem(root, slug)
-    record = {"stage": stage, "round": number, "config": config,
-              "tasks": deployment.roster(root, stage, slugs)}
+    record = {"stage": stage, "round": number, "config": config, "tasks": tasks}
     directory = root / "automation"
     require(not directory.exists() and not directory.is_symlink(), "Prepare a fresh workspace")
     with tempfile.TemporaryDirectory(dir=root) as temp:
@@ -74,6 +75,7 @@ def handoff(bundle):
         require(checks[slug] and all(row.get("independent_checker") and "error" not in row
                                      for row in checks[slug]), f"{slug}: unchecked result")
         request = flow.read(frozen / item["request"])
+        guide_policy.verify_request(request)
         require(request["deployment_sha256"] == flow.digest(record), f"{slug}: unbound request")
         tasks[slug] = {"model": item["model"], "algorithm_sha256": item["algorithm_sha256"],
                        "request_id": request["request_id"], "limits": record["tasks"][slug]["limits"]}
@@ -83,7 +85,8 @@ def handoff(bundle):
                     "local_checker": flow.read(frozen / "inputs" / slug / "task.json").get("checker_mode")}
              for slug, row in status.items()}
     return {**receipt, "risks": risks, "stage": record["stage"], "round": record["round"],
-            "deployment_sha256": flow.digest(record), "image": config["image"],
+            "deployment_sha256": flow.digest(record), guide_policy.FIELD: config[guide_policy.FIELD],
+            "image": config["image"],
             "base_revision": config["base_revision"], "extra_packages": config["extras"],
             "archive": "replay/candidate.zip", "tasks": tasks, "action": "owner review only"}
 

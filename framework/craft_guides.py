@@ -1,5 +1,6 @@
 """API guidance for exact declared versions, without importing the packages."""
 
+import guide_policy
 from portfolio import (CARDINALITY_QP_HIGHS_PINS, PERIOD_ROUTING_HIGHS_PINS, PYVRP_PINS,
                        SHORT_LIMIT, package_declarations)
 from scheduling_strategies import SECOND_PROCESS, external_strategy, second_process_pins
@@ -288,8 +289,15 @@ OPTIONAL_SCHEDULING = frozenset(strategy.id for strategy in SCHEDULING_STRATEGIE
 NEW_SCHEDULING_IDS = frozenset(strategy.id for strategy in SCHEDULING_STRATEGIES)
 
 
-def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, features=(), confidence=None, legacy=False) -> list[dict]:
+def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, features=(), confidence=None, legacy=False,
+                     policy_version=None) -> list[dict]:
     """Select guides in portfolio order, using the request's own declarations."""
+    if policy_version is not None:
+        if policy_version not in (guide_policy.PRE_PR19, guide_policy.PR19, guide_policy.CURRENT):
+            raise ValueError(f"Unsupported guide_policy_version: {policy_version!r}")
+        legacy = policy_version == guide_policy.PRE_PR19
+    elif guide_policy.FIELD in strategies:
+        guide_policy.resolve(strategies)
     declared = package_declarations(packages)
     guides = []
     for strategy in [strategies["primary"], *strategies["alternatives"]]:

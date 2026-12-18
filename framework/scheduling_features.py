@@ -47,7 +47,10 @@ SCHEDULING_FEATURES = {
     "arbitrary_storage_losses": ((r"nonlinear storage losses|state dependent storage efficiencies",),),
     "preemption": ((r"(?<!non )preempt(?:ion|ive|ed)(?! (?:is )?forbidden)|interruptible operations?|split operations? (?:across|into) (?:time|fragments?)",),),
     "identical_job_machines": ((r"identical (?:parallel )?machines?|single machine|one machine",),),
-    "hard_horizon": ((r"(?:hard|fixed) (?:completion )?horizon|finish (?:all jobs )?by the horizon|bounded completion horizon",),),
+    "hard_horizon": ((r"(?:hard|fixed) (?:completion )?horizon|(?:finish|complete) (?:all jobs )?by the horizon|bounded completion horizon",),),
+    # Deadline wording blocks every model without a guarded mapping. It does not
+    # satisfy the common hard horizon that the tardiness specialists require.
+    "hard_deadline": ((r"(?:finish|complete) by (?:the |a )?(?:hard )?deadline|hard (?:completion )?deadlines?",),),
     "compact_sequences": ((r"back to back|no idle gaps?|no idle time|contiguous (?:machine )?(?:jobs?|sequences?)|compact sequences?",),),
     "voluntary_idle": ((r"idle gaps? (?:are )?(?:allowed|permitted)|machines? (?:may|can) idle",),),
     "late_job_weight": ((r"(?:total |sum of )?(?:weights? of late jobs|weights? of tardy jobs|weighted (?:number|count) of (?:late|tardy) jobs|weights? of omitted jobs)",),),
@@ -73,7 +76,7 @@ SCHEDULING_FEATURES = {
     "work_intensity": ((r"(?:work|processing|order) intensit(?:y|ies)|intensity bounds?",),),
     "shared_staff_overtime": ((r"unlimited overtime", r"shared workforce|regular (?:staff |workforce )?capacity"),),
     "nonlinear_tardiness": ((r"quadratic tardiness|tardiness (?:squared|penalty grows quadratically)",),),
-    "unbounded_overtime": ((r"unlimited overtime",),),
+    "unbounded_overtime": ((r"(?:unlimited|unbounded) overtime",),),
     # An explicit allowance of a positive amount of waiting is a different constraint.
     "operation_waiting": ((r"waiting between (?:operations?|machines?) (?:is )?(?:allowed|permitted)|jobs? (?:may|can) wait between machines?",),),
     "aircrew_pairings": ((r"aircrew pairings?|(?:flight|crew|airline) pairings?",),),
@@ -118,3 +121,45 @@ SCHEDULING_FEATURES = {
     "unbounded_surgeons": ((r"(?:unbounded|unlimited) surgeon (?:availability|capacity)|no limit on surgeon (?:availability|capacity)",),),
     "fixed_yard_allocations": ((r"fixed yard (?:blocks?|assignments?|allocations?)|yard blocks? (?:which )?(?:are )?preassigned",),),
 }
+
+
+# These descriptors carry evidence for the guarded mappings. They do not add
+# constraints independently of the broad descriptors above.
+SCHEDULING_MAPPING_EVIDENCE = {
+    "integer_completion_deadline": ((
+        r"(?:all (?:jobs|activities|operations)|each (?:job|activity|operation)) must (?:finish|complete) by the "
+        r"(?:horizon|deadline) in (?:integer|integral) (?:time )?(?:ticks|units)",
+    ),),
+    "zero_duration_sink": ((r"(?:the )?(?:source and )?sink (?:has|have) zero duration",),),
+    "sink_deadline_scope": ((
+        r"only (?:the )?(?:(?:zero|positive) duration )?sink must (?:finish|complete) by the deadline",
+    ),),
+    "integer_sink_deadline": ((
+        r"only the zero duration sink must (?:finish|complete) by the deadline in integer time ticks",
+    ),),
+    "required_completion_sum": ((
+        r"minimi[sz]e (?:the )?(?:sum of (?:all |the )?(?:job )?completion times?|total (?:job )?completion times?)",
+        r"all (?:jobs|activities|operations) (?:are mandatory|must be scheduled)",
+    ),),
+    "optional_completion_jobs": ((r"(?:some )?(?:jobs|activities|operations) (?:are optional|may be omitted)",),),
+    # Guards: qualifiers that the narrow mappings cannot represent.
+    "deadline_exception": ((
+        r"(?:finish|complet|run)\w* (?:after|beyond|past|later than) the (?:deadline|horizon)|late completion|"
+        r"may (?:finish|complete|run) later|(?:deadline|horizon)[^|]* (?:except|unless)\b",
+    ),),
+    "qualified_completion_sum": ((
+        r"completion times?[^|]*\b(?:weight\w*|priorit\w*|multipl\w*|plus|penalt\w*|tardiness|lateness|only|subset|except)\b|"
+        r"\b(?:weight\w*|priorit\w*)\b[^|]*completion times?",
+    ),),
+    "nonlinear_overtime_tariff": ((
+        r"(?:tariff|price)[^|]*\b(?:first|beyond|tier\w*|step\w*|doubl\w*|increas\w*|nonlinear|piecewise|progressive)\b|"
+        r"mandatory (?:integer )?(?:extra|additional) capacity|(?:extra|additional) capacity (?:is |must be )?(?:mandatory|required)",
+    ),),
+    "bounded_integer_overtime": ((
+        r"minimi[sz]e (?:the )?(?:total )?overtime costs?",
+        r"optional integer (?:extra|additional) capacity (?:for each resource and period|per resource per period)",
+        r"finite integer (?:limit|upper bound)",
+        r"fixed integer (?:tariff|price) per (?:extra|additional) capacity unit",
+    ),),
+}
+SCHEDULING_FEATURES.update(SCHEDULING_MAPPING_EVIDENCE)
