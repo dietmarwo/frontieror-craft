@@ -209,6 +209,27 @@ class RehearsalAdapterTest(unittest.TestCase):
         self.assertEqual(evaluate(self.config, self.instance, self.solution, self.report), 2)
         self.assertTrue(self.report.is_symlink())
 
+    def test_unpinned_checker_modules_cannot_shadow_imports(self):
+        marker = self.work / "imported"
+        for name in ("json.py", "json.pyc", "json/__init__.py"):
+            with self.subTest(name=name):
+                shadow = self.checker.parent / name
+                shadow.parent.mkdir(exist_ok=True)
+                shadow.write_text(f"open({str(marker)!r}, 'w').close()\n")
+                self.assert_rejection("unpinned_checker_module")
+                self.assertFalse(marker.exists())
+                shadow.unlink()
+                if shadow.parent != self.checker.parent:
+                    shadow.parent.rmdir()
+        helper = self.checker.parent / "helper.py"
+        helper.write_text("WEIGHT = 5\n")
+        self.assert_rejection("unpinned_checker_module")
+        config = self.config_value()
+        config["sidecars"].append({"path": str(helper.relative_to(self.work)),
+                                   "sha256": hashlib.sha256(helper.read_bytes()).hexdigest()})
+        self.config.write_text(json.dumps(config))
+        self.assertIs(self.evaluate(0)["feasible"], True)
+
     def test_cli(self):
         self.config.write_text(json.dumps(self.config_value()))
         command = [sys.executable, "-B", "-m", "framework.rehearsal_adapter",

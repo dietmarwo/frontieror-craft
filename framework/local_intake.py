@@ -37,9 +37,11 @@ METADATA = {
 }
 INSTANCE_PATH = re.compile(r"instance/([A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\.json)")
 SHA256 = re.compile(r"[0-9a-f]{64}")
-DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-WRITE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+# getattr keeps the import harmless elsewhere; intake() itself refuses non-Linux.
+O_DIRECTORY, O_NOFOLLOW = getattr(os, "O_DIRECTORY", 0), getattr(os, "O_NOFOLLOW", 0)
+DIRECTORY_FLAGS = os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW
+READ_FLAGS = os.O_RDONLY | O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+WRITE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_NOFOLLOW
 
 
 @contextmanager
@@ -233,6 +235,17 @@ def _publish(parent, stage, output):
         raise OSError(error, os.strerror(error), output)
 
 
+def _trusted_parent(parent):
+    """Other users must not be able to rename the stage before publication."""
+    status = os.fstat(parent)
+    sticky = status.st_mode & stat.S_ISVTX
+    if (status.st_uid not in (0, os.geteuid())
+            or (status.st_mode & stat.S_IWOTH and not sticky)
+            or (status.st_mode & stat.S_IWGRP and not sticky and status.st_gid != os.getegid())):
+        raise PermissionError(errno.EPERM, "Output parent must be owned by the user or root and "
+                              "not writable by other users unless sticky")
+
+
 def intake(source, manifest, output, *, max_file_bytes=MAX_FILE_BYTES, max_total_bytes=MAX_TOTAL_BYTES):
     """Copy exactly the selected files and publish a complete new round root."""
     if sys.platform != "linux":
@@ -251,8 +264,16 @@ def intake(source, manifest, output, *, max_file_bytes=MAX_FILE_BYTES, max_total
             pass
         else:
             raise FileExistsError(errno.EEXIST, "Use a fresh output directory", output)
+        _trusted_parent(parent)
         stage = ".local-intake-" + secrets.token_hex(16)
-        os.mkdir(stage, 0o700, dir_fd=parent)
+        # Creating the stage by a no-replace rename proves publication works
+        # here before any payload is copied.
+        os.mkdir(stage + "-probe", 0o700, dir_fd=parent)
+        try:
+            _publish(parent, stage + "-probe", stage)
+        except BaseException:
+            os.rmdir(stage + "-probe", dir_fd=parent)
+            raise
         try:
             receipt = {
                 "version": 1, "manifest_sha256": manifest_hash, "source_bytes": total,

@@ -131,6 +131,33 @@ def _verify(pins):
             raise Rejected(f"{name}_pin_mismatch")
 
 
+def _importable(entry):
+    """Top-level names that a script directory on sys.path can supply to `import`."""
+    if entry.is_dir():
+        return any(os.path.lexists(os.path.join(entry.path, "__init__" + suffix))
+                   for suffix in (".py", ".pyc", ".so"))
+    return entry.name.endswith((".py", ".pyc", ".so"))
+
+
+def _verify_checker_directory(pins):
+    # The checker's directory is first on its sys.path, so an unpinned json.py
+    # or similar file there would shadow the standard library unchecked.
+    checker = pins["checker"][0]
+    pinned = {os.path.realpath(path) for path, _ in pins.values()}
+    try:
+        entries = list(os.scandir(checker.parent))
+    except OSError as error:
+        raise Rejected("checker_directory_unreadable") from error
+    for entry in entries:
+        if entry.name == "__pycache__" or not _importable(entry):
+            continue
+        path = entry.path
+        if entry.is_dir():
+            path = os.path.join(path, "__init__.py")
+        if os.path.realpath(path) not in pinned:
+            raise Rejected("unpinned_checker_module")
+
+
 def _snapshot(source, folder):
     folder.mkdir()
     snapshot = folder / source.name
@@ -240,6 +267,7 @@ def _evaluate(config_path, instance_path, solution_path):
             native_path = work / "native.json"
             checker = pins["checker"][0]
             _verify(pins)
+            _verify_checker_directory(pins)
             status = _run([sys.executable, "-E", "-s", "-B", checker, "--instance_path",
                            instance, "--solution_path", solution, "--result_path", native_path],
                           checker.parent, seconds, "checker")

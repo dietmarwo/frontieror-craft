@@ -202,7 +202,8 @@ class LocalIntake(unittest.TestCase):
         publish = local_intake._publish
 
         def destination_wins(parent, stage, output):
-            os.mkdir(output, dir_fd=parent)
+            if output == self.output.name:
+                os.mkdir(output, dir_fd=parent)
             publish(parent, stage, output)
 
         with patch.object(local_intake, "_publish", side_effect=destination_wins):
@@ -211,6 +212,25 @@ class LocalIntake(unittest.TestCase):
         self.assertTrue(self.output.is_dir())
         self.assertEqual(list(self.output.iterdir()), [])
         self.assertFalse(list(self.work.glob(".local-intake-*")))
+
+    def test_output_parent_must_be_trusted(self):
+        shared = self.work / "shared"
+        shared.mkdir()
+        shared.chmod(0o777)
+        with self.assertRaisesRegex(PermissionError, "not writable by other users"):
+            local_intake.intake(self.source, self.manifest, shared / "round")
+        self.assertEqual(list(shared.iterdir()), [])
+        shared.chmod(0o1777)
+        self.assertTrue(local_intake.intake(self.source, self.manifest, shared / "round"))
+
+    def test_publication_support_is_checked_before_copying(self):
+        with patch.object(local_intake, "_publish", side_effect=OSError(38, "unsupported")), \
+                patch.object(local_intake, "_copy_pinned") as copy:
+            with self.assertRaises(OSError):
+                self._run()
+        copy.assert_not_called()
+        self._no_output()
+        self.assertEqual([p.name for p in self.work.iterdir() if p.name.startswith(".")], [])
 
     def test_streaming_copy_retains_exact_multi_chunk_instance(self):
         file_name = "instance/large_instance_1.json"
