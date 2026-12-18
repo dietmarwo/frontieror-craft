@@ -119,12 +119,15 @@ class LocalCheckerWorkflow(unittest.TestCase):
 class ValidatorLimits(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "Resource enforcement needs Linux /proc")
     def test_resource_failures(self):
-        policy = {**local_checker.DEFAULT_RESOURCES, "memory_bytes": 48 * 1024**2,
+        # The cap limits address space per process, and CPython 3.13 starts
+        # with about 37 MiB of it (3.12: about 15 MiB). Two processes of
+        # 44 MiB each stay under the per-process cap but exceed it together.
+        policy = {**local_checker.DEFAULT_RESOURCES, "memory_bytes": 96 * 1024**2,
                   "report_bytes": 1024, "timeout_s": 1}
         cases = [
-            ("validator allocation failed under memory limit", "bytearray(128 * 1024**2)"),
+            ("validator allocation failed under memory limit", "bytearray(192 * 1024**2)"),
             ("group memory limit exceeded",
-             "import os, time; os.fork(); data = bytearray(27 * 1024**2); time.sleep(5)"),
+             "import os, time; os.fork(); data = bytearray(44 * 1024**2); time.sleep(5)"),
             ("orphaned processes", "import os, time; child = os.fork(); child or time.sleep(20)"),
             ("validator file size limit exceeded", "f = open('report.json', 'wb', buffering=0); f.write(b'x' * 2048); f.write(b'x')"),
             ("timeout", "import time; time.sleep(20)"),
