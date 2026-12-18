@@ -1,6 +1,7 @@
 """Run the frozen 300-case mixed wrapper campaign and alternating controls."""
 
 import argparse
+import ctypes
 import hashlib
 import importlib.metadata
 import json
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import random
+import signal
 import subprocess
 import sys
 import tempfile
@@ -55,6 +57,34 @@ def dump(path, value):
     path.write_text(json.dumps(value, separators=(",", ":")) + "\n")
 
 
+def adopt_orphans():
+    """Adopt descendants that outlive the supervisor, so each run can be checked independently."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:  # Linux PR_SET_CHILD_SUBREAPER
+        raise OSError(ctypes.get_errno(), "Cannot adopt orphaned solver processes")
+
+
+def kill_strays():
+    """Kill and reap every remaining child of this harness. Return how many there were."""
+    strays = set()
+    while True:
+        children = [int(pid) for pid in
+                    Path(f"/proc/self/task/{os.getpid()}/children").read_text().split()]
+        if not children:
+            return len(strays)
+        for pid in children:
+            strays.add(pid)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        for pid in children:
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+
+
 def measured(solver, fixture, instance, output, limit):
     command = [sys.executable, "-B", str(solver), "--problem", "cold-reliability",
                "--instance", str(fixture), "--output", str(output), "--time-limit", str(limit)]
@@ -66,11 +96,15 @@ def measured(solver, fixture, instance, output, limit):
             _, stderr = proc.communicate(timeout=limit + 1)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
+            strays = kill_strays()
             _, stderr = proc.communicate(timeout=2)
-            return {"pass": False, "timeout": True, "exit": proc.returncode, "stderr": stderr}
+            return {"pass": False, "timeout": True, "exit": proc.returncode, "strays": strays,
+                    "stderr": stderr}
     except (OSError, subprocess.TimeoutExpired) as error:
-        return {"pass": False, "error": repr(error)}
+        return {"pass": False, "error": repr(error), "strays": kill_strays()}
     elapsed = time.monotonic() - started
+    strays = kill_strays()
     events = []
     for line in stderr.splitlines():
         try:
@@ -92,7 +126,7 @@ def measured(solver, fixture, instance, output, limit):
             score = report["computed_objective_value"]
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    cleanup = not list(output.parent.glob(".solve-*")) and all(
+    cleanup = not strays and not list(output.parent.glob(".solve-*")) and all(
         not e.get("remaining_pids") for e in events)
     passed = (proc.returncode == 0 and len(exits) == 1 and exits[0]["code"] == 0
               and not any(e["event"] in ("deadline", "orphan", "memory", "retry_floor",
@@ -102,7 +136,7 @@ def measured(solver, fixture, instance, output, limit):
               and score is not None and score == publications[-1]["objective"]
               and elapsed < hard and cleanup)
     return dict(exit=proc.returncode, elapsed=elapsed, margin_s=limit-elapsed,
-                hard_margin_s=hard-elapsed, cleanup=cleanup,
+                hard_margin_s=hard-elapsed, cleanup=cleanup, strays=strays,
                 **{"pass": passed}, score=score, expected_floor_witness=floor_witness,
                 final_witness=final_witness, events=events,
                 peak_child_group_rss=max((e.get("rss_peak_bytes", 0) for e in events), default=0),
@@ -113,9 +147,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("candidate", "control", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--cpu", type=int, default=7, help="the one logical CPU reserved for the campaign")
     args = parser.parse_args()
-    if os.sched_getaffinity(0) != {7}:
-        parser.error("Campaign requires exclusive scheduling affinity on CPU 7 (taskset -c 7)")
+    if os.sched_getaffinity(0) != {args.cpu}:
+        parser.error(f"Campaign requires exclusive scheduling affinity on CPU {args.cpu} (taskset -c {args.cpu})")
+    adopt_orphans()
     args.output.mkdir(parents=True)
     rows = list(design())
     arms = {"candidate": args.candidate.resolve(), "control": args.control.resolve()}
@@ -124,7 +160,7 @@ def main():
         source = work / "readonly"
         source.mkdir()
         solvers = {}
-        manifest = dict(python=sys.version, platform=platform.platform(), affinity=[7],
+        manifest = dict(python=sys.version, platform=platform.platform(), affinity=[args.cpu],
                         packages=dict(sorted((d.metadata["Name"], d.version)
                                              for d in importlib.metadata.distributions())),
                         master_seed=MASTER_SEED, design=rows, hashes={},

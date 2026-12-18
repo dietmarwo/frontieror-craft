@@ -7,7 +7,7 @@ import random
 import sys
 import tempfile
 
-from run import HERE, dump, measured, sha
+from run import HERE, adopt_orphans, dump, measured, sha
 
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -63,4 +63,5 @@ def diagnostics(output):
 if __name__ == "__main__":
     if os.sched_getaffinity(0) != {7}:
         raise SystemExit("Set CPU affinity to CPU 7")
+    adopt_orphans()
     sys.exit(not diagnostics(Path(sys.argv[1])))
