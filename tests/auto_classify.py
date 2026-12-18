@@ -337,6 +337,25 @@ class ClassifierTests(unittest.TestCase):
                 profile = classify({"statement": statement, "input_schema": paired_input}, [], "")
                 self.assertEqual(profile["confidence"], "high")
 
+    def test_schema_definitions_keep_terms(self):
+        # Generated JSON Schemas place nested objects under $defs and $ref.
+        customer = {"type": "object", "properties": {
+            "demand": {"type": "integer"}, "time window": {"type": "array", "items": {"type": "integer"}},
+            "service time": {"type": "integer"}}}
+        vehicle = {"type": "object", "properties": {"capacity": {"type": "integer"}}}
+        inline = {"type": "object", "properties": {
+            "vehicles": {"type": "array", "items": vehicle}, "customers": {"type": "array", "items": customer}}}
+        referenced = {"$defs": {"Vehicle": vehicle, "Customer": customer}, "type": "object", "properties": {
+            "vehicles": {"type": "array", "items": {"$ref": "#/$defs/Vehicle"}},
+            "customers": {"type": "array", "items": {"$ref": "#/$defs/Customer"}}}}
+        statement = "Plan delivery tours for a fleet. Minimize the total travel distance."
+        expected = classify({"statement": statement, "input_schema": inline}, [], "")
+        for schema in (referenced, json.dumps(referenced)):
+            profile = classify({"statement": statement, "input_schema": schema}, [], "")
+            self.assertEqual((profile["family"], profile["confidence"], profile["features"]),
+                             (expected["family"], expected["confidence"], expected["features"]))
+            self.assertIn("time_windows", profile["features"])
+
     def test_schema_near_misses_do_not_promote(self):
         statement = "Assign jobs to machines and minimize makespan."
         dur = {"type": "integer"}

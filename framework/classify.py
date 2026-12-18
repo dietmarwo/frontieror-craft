@@ -353,6 +353,8 @@ def schema_documents(*values):
     for value in values:
         if isinstance(value, str) and value[:SCHEMA_TEXT_LIMIT].lstrip().startswith(("{", "[")):
             if len(value) > SCHEMA_TEXT_LIMIT:
+                # Too long to decode: keep a bounded prose sample, as before.
+                documents.append(value[:SCHEMA_TEXT_LIMIT])
                 continue
             try:
                 value = json.loads(value)
@@ -603,12 +605,11 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
                 structured_sources.add(source)
                 fields, schema_terms = schema_fields(document)
                 terms.update(schema_terms)
-                # Flat field dictionaries also occur in older starter data.
-                # Preserve their constraint terms, without treating the keys
-                # as typed relationships that corroborate scheduling.
-                if not document.keys() & {"properties", "type", "items", "$ref", "$defs", "definitions",
-                                          "allOf", "anyOf", "oneOf", "not", "if", "then", "else"}:
-                    terms.update(fragments(document, strings=True))
+                # Keep the earlier bounded term sample, including $defs, $ref
+                # targets and branches, for other families and constraint
+                # features. Only typed relationships (above) corroborate
+                # scheduling, and scheduling rules skip structured sources.
+                terms.update(fragments(document, strings=True))
                 if source not in structured_signals:
                     signal = scheduling_schema_signal(fields, source, " | ".join(sorted(statement_terms)))
                     if signal:
