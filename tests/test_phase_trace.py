@@ -47,6 +47,19 @@ class PhaseTrace(unittest.TestCase):
                 self.assertFalse(audit(events, cutoff_s=3)["ok"])
         self.assertTrue(audit([{"event": "floor"}], cutoff_s=3, allow_empty=True)["ok"])
 
+    def test_cpu_ratio(self):
+        events = phase(1, "master", 0, 2)
+        self.assertTrue(audit(events, cutoff_s=3, max_cpu_ratio=1.1)["ok"])
+        hidden = [events[0], dict(events[1], cpu_s=3.9)]
+        self.assertTrue(audit(hidden, cutoff_s=3)["ok"])
+        self.assertFalse(audit(hidden, cutoff_s=3, max_cpu_ratio=1.1)["ok"])
+        self.assertTrue(audit([dict(hidden[0], workers=2), hidden[1]], cutoff_s=3, max_workers=2,
+                              max_cpu_ratio=1.1)["ok"])
+        untimed = [dict(events[0], cpu_s=None), dict(events[1], cpu_s=None)]
+        self.assertFalse(audit(untimed, cutoff_s=3, max_cpu_ratio=1.1)["ok"])
+        with self.assertRaises(ValueError):
+            audit(events, cutoff_s=3, max_cpu_ratio=0)
+
     def test_jsonl(self):
         with tempfile.TemporaryDirectory() as directory:
             trace = Path(directory) / "trace.jsonl"

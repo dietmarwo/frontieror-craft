@@ -300,8 +300,10 @@ parent-relative clock. Use a distinct phase ID per process and include `workers`
 on each `phase_start`. Include `cpu_s` on both events to measure process CPU time.
 Run `python -B framework/phase_trace.py TRACE --cutoff-s SECONDS` with the actual search
 cutoff from that run. The audit checks the recorded intervals and reports their
-overlap and peak worker count. Pair it with the independent checker, supervisor
-deadline milestones and process cleanup checks.
+overlap and peak worker count. Add `--max-cpu-ratio 1.1` to also reject a phase
+whose CPU time exceeds its declared workers, such as an unlimited thread pool.
+Pair it with the independent checker, supervisor deadline milestones and process
+cleanup checks.
 
 ### Reserved evaluation tasks
 

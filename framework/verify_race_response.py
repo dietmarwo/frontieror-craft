@@ -16,7 +16,7 @@ from round import digest, input_files, require
 def _bound_bytes(path, expected):
     require(path.is_file() and not path.is_symlink(), f"Missing or linked {path.name}")
     data = path.read_bytes()
-    require(digest(data) == expected, f"Changed {path.name}")
+    require(isinstance(expected, str) and digest(data) == expected.lower(), f"Changed {path.name}")
     return data
 
 

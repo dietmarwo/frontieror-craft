@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from sys import float_info
 
+CPU_RESOLUTION_S = 0.05
+
 
 def read_jsonl(path):
     """Read one complete event per line, rejecting truncated and mixed logs."""
@@ -25,12 +27,18 @@ def _phase_id(value):
     return (type(value) is int and value >= 0) or (isinstance(value, str) and bool(value.strip()))
 
 
-def audit(events, *, cutoff_s, max_workers=1, allow_overlap=False, allow_empty=False):
-    """Check explicit active spans. Use an independent process audit for cleanup."""
+def audit(events, *, cutoff_s, max_workers=1, allow_overlap=False, allow_empty=False, max_cpu_ratio=None):
+    """Check explicit active spans. Use an independent process audit for cleanup.
+
+    With max_cpu_ratio, every phase must carry cpu_s, and its CPU time may not
+    exceed that multiple of workers times wall time (plus clock resolution).
+    """
     if not _time(cutoff_s) or cutoff_s <= 0:
         raise ValueError("cutoff_s must be finite and positive")
     if type(max_workers) is not int or max_workers < 1:
         raise ValueError("max_workers must be a positive integer")
+    if max_cpu_ratio is not None and (not _time(max_cpu_ratio) or max_cpu_ratio <= 0):
+        raise ValueError("max_cpu_ratio must be finite and positive")
 
     starts = {}
     seen = set()
@@ -79,6 +87,9 @@ def audit(events, *, cutoff_s, max_workers=1, allow_overlap=False, allow_empty=F
             errors.append(f"Invalid process CPU clock on trace line {lineno}")
             continue
         charge = None if cpu is None else cpu - initial_cpu
+        if max_cpu_ratio is not None and (
+                charge is None or charge > max_cpu_ratio * workers * (elapsed - begin) + CPU_RESOLUTION_S):
+            errors.append(f"{phase} CPU time exceeds its declared workers on trace line {lineno}")
         intervals.append(dict(pid=pid, phase_id=phase_id, phase=phase, start_s=begin, end_s=elapsed,
                               cpu_s=charge, workers=workers))
 
@@ -120,10 +131,13 @@ def main():
     parser.add_argument("--max-workers", type=int, default=1)
     parser.add_argument("--allow-overlap", action="store_true", help="Only for diagnostics")
     parser.add_argument("--allow-empty", action="store_true", help="For a confirmed floor-only or empty path")
+    parser.add_argument("--max-cpu-ratio", type=float,
+                        help="Fail phases whose CPU time exceeds this multiple of workers x wall time")
     args = parser.parse_args()
     try:
         result = audit(read_jsonl(args.trace), cutoff_s=args.cutoff_s, max_workers=args.max_workers,
-                       allow_overlap=args.allow_overlap, allow_empty=args.allow_empty)
+                       allow_overlap=args.allow_overlap, allow_empty=args.allow_empty,
+                       max_cpu_ratio=args.max_cpu_ratio)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2, allow_nan=False))
