@@ -33,6 +33,8 @@ jobs:
           python -B tests/round_replay.py
           python -B tests/rehearse09.py
           python -B tests/sample09.py
+          python -B tests/test_rehearsal_adapter.py
+          python -B tests/test_local_intake.py
       - name: Automatic planning, generation and independent selection
         run: |
           python -B tests/auto_classify.py

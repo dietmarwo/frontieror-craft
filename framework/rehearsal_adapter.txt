@@ -1,0 +1,58 @@
+Offline objective rehearsal
+
+From the repository root, run:
+
+    python -m framework.rehearsal_adapter config.json instance.json answer.json rehearsal.json
+
+Python callers can use framework.rehearsal_adapter.evaluate with the same path
+arguments in the same order. Choose a fresh report path in an existing directory
+outside the official input tree. Exit status 0 means rehearsal agreement, 1 means
+rejection with a JSON report, and 2 means the report could not be created or the
+CLI arguments were invalid.
+
+The config is a JSON object whose checker, adapter, instance_schema and
+solution_schema fields each contain a path and a SHA-256 hex digest. Optional
+sidecars is a list of the same pin objects. Include any companion data or Python
+modules used by the checker in that list. Resolve relative paths from the config
+directory, or use absolute paths. Set the optional timeout_seconds field for
+each subprocess. Its default is 300 seconds. Use an independently reviewed
+adapter and pins from the intended originals, for example:
+
+    {
+      "checker": {"path": "official/feasibility_check.py", "sha256": "<checker SHA-256>"},
+      "adapter": {"path": "recompute.py", "sha256": "<adapter SHA-256>"},
+      "instance_schema": {"path": "official/instance_schema.json", "sha256": "<instance schema SHA-256>"},
+      "solution_schema": {"path": "official/solution_schema.json", "sha256": "<solution schema SHA-256>"},
+      "sidecars": [],
+      "timeout_seconds": 300
+    }
+
+The adapter exports recompute(instance, solution). Both arguments are parsed
+JSON objects. The solution argument contains the submitted decisions with the
+top-level objective_value removed. Return a finite Python int or float in the
+published objective units. The wrapper compares the result to the claim and,
+when present, the checker's computed_objective_value using exact numeric
+equality. The original checker's rejection report is preserved. Successful
+reports include the unmodified original in native_report.
+
+The checker and adapter run sequentially in separate subprocesses. The checker
+runs from its original directory and receives read-only snapshots of the two
+input files. The adapter runs from its own directory. Both schemas are verified
+as provenance pins. The checker determines feasibility. Run trusted code in a
+local environment suitable for its imports. Use these reports for offline
+rehearsal only, and keep the wrapper and reports outside submission archives.
+
+Successful reports bind both checked snapshots by SHA-256 in checked_sha256.
+Compare them with the predeclared instance and captured solution digests. A
+decimal claim must agree with the shortest round-trip decimal representation
+of the parsed numeric value. No tolerance is applied. Run trusted programs
+only. Separate processes and hash checks do not provide a security sandbox.
+
+For large local datasets, first stage an explicit manifest as described in
+framework/local_intake.py. Use a trusted parent for a fresh destination.
+
+    python framework/local_intake.py --source raw --manifest pins.json --output stage
+
+Keep the original checker directory available for the wrapper. The streamed
+copy caps each file at 600,000,000 bytes and the aggregate at 6,000,000,000.
+These are input limits only. Existing solver and submission limits still apply.
