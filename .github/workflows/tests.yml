@@ -25,6 +25,7 @@ jobs:
         run: |
           python -B tests/supervisor09.py
           python -B tests/runtime_policy.py
+          python -B tests/test_phase_trace.py
           python -B tests/memory09.py
       - name: Round workflow, rehearsal and sampling
         run: |

@@ -11,6 +11,7 @@ import flow
 import race_demo
 import race_requests
 from round import training_request
+from verify_race_response import verify
 
 ALGORITHM = """def floor(instance):
     return {'objective_value': 0, 'accepted': []}
@@ -55,6 +56,33 @@ class Proposals(unittest.TestCase):
         (self.root / 'inputs/widget/checker.py').write_text('pass')
         with self.assertRaisesRegex(ValueError, 'Inputs or framework changed'):
             self.record('alpha', self.ids['alpha'], self.previous)
+
+    def test_verify_recorded_bytes_and_replays(self):
+        self.record('alpha', self.ids['alpha'], self.previous)
+        trial = self.dest / 'alpha'
+        request, receipt = trial / 'request.json', trial / 'response/receipt.json'
+        pins = dict(request_sha256=flow.sha(request), receipt_sha256=flow.sha(receipt))
+        result = verify(self.root, trial, **pins)
+        self.assertEqual(result['model'], 'test model')
+        self.assertEqual(result['replay_sha256'], [flow.sha(trial / 'response/solve.py')] * 2)
+
+        raw = request.read_bytes()
+        request.write_bytes(raw + b'\n')
+        with self.assertRaisesRegex(ValueError, 'Changed request.json'):
+            verify(self.root, trial, **pins)
+        request.write_bytes(raw)
+
+        solution = trial / 'response/solve.py'
+        solution.write_bytes(solution.read_bytes() + b'\n')
+        with self.assertRaisesRegex(ValueError, 'Changed solve.py'):
+            verify(self.root, trial, **pins)
+        changed = flow.read(receipt)
+        changed['hashes']['solve.py'] = flow.sha(solution)
+        flow.save(receipt, changed)
+        with self.assertRaisesRegex(ValueError, 'Changed receipt.json'):
+            verify(self.root, trial, **pins)
+        with self.assertRaisesRegex(ValueError, 'Fresh replay differs'):
+            verify(self.root, trial, **dict(pins, receipt_sha256=flow.sha(receipt)))
 
     def test_generation_paths_share_runtime_policy(self):
         for name in ('alpha', 'beta'):

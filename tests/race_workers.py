@@ -29,8 +29,8 @@ data = json.loads(args.instance.read_text())
 assert args.problem == 'toy'
 assert Path.cwd() == Path(__file__).parent
 assert args.instance.parent != Path.cwd()
-assert len(os.sched_getaffinity(0)) == 2
-assert os.environ['OMP_NUM_THREADS'] == os.environ['OPENBLAS_NUM_THREADS'] == '2'
+assert len(os.sched_getaffinity(0)) == data.get('cpus', 2)
+assert os.environ['OMP_NUM_THREADS'] == os.environ['OPENBLAS_NUM_THREADS'] == str(data.get('threads', 2))
 
 action = data.get('action')
 if action == 'crash':
@@ -64,7 +64,7 @@ args = parser.parse_args()
 data = json.loads(args.instance_path.read_text())
 solution = json.loads(args.solution_path.read_text())
 assert sorted(os.sched_getaffinity(0)) == solution['affinity']
-assert os.environ['OPENBLAS_NUM_THREADS'] == '2'
+assert os.environ['OPENBLAS_NUM_THREADS'] == str(data.get('threads', 2))
 args.result_path.write_text(json.dumps({'feasible': True, 'computed_objective_value': 5}))
 """
 
@@ -131,7 +131,24 @@ def run(base):
         assert not result["ok"] and "checker file" in result["error"]
 
 
+def serial_trials(base):
+    solver, checker, instance = base / "solver.py", base / "checker.py", base / "serial.json"
+    solver.write_text(SOLVER)
+    checker.write_text(CHECKER)
+    job = dict(solver=str(solver), checker=str(checker), instance=str(instance), slug="toy", limit=3)
+    for slots in range(1, min(2, len(os.sched_getaffinity(0))) + 1):
+        instance.write_text(json.dumps(dict(cpus=slots, threads=1)))
+        [(original, result)] = race_workers.run_jobs([job], threads=slots, cpus_per_job=slots,
+                                                    single_search_thread=True, job_mib=16)
+        assert original is job and result["ok"] and result["independent_checker"], result
+        assert len(result["cpus"]) == slots, result
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        run(Path(directory))
-    print("Race worker affinity, memory admission, independent checking and process cleanup passed")
+        base = Path(directory)
+        if len(os.sched_getaffinity(0)) >= 2:
+            run(base)
+            print("Paired race worker affinity, memory admission, checking and process cleanup passed")
+        serial_trials(base)
+    print("Serial race worker affinity and independent checking passed")

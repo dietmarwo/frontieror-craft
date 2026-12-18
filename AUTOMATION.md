@@ -280,6 +280,29 @@ Run `python -B tests/auto_batch.py` to generate a 15-task mixed-budget batch and
 
 Use [offline candidate selection](CANDIDATES.md) to challenge a checked archive. The campaign keeps the original exchange intact and accepts assembled solver files from replay or separately recorded model responses.
 
+### Compare serial search phases
+
+Use `python -B framework/race_requests.py` with `draft` to record each scheduling hypothesis and
+scope in a separate request. After `record`, freeze the byte SHA-256s of
+`request.json` and `response/receipt.json` in the experiment record.
+`python -B framework/verify_race_response.py --root ROOT TRIAL --request-sha256 HASH --receipt-sha256 HASH`
+checks the response against those hashes and the frozen inputs and framework.
+It assembles two fresh standalone files and checks both hashes against the
+recorded assembly.
+
+For one- and two-CPU comparisons, pass `cpus_per_job=1` or `2` and
+`single_search_thread=True` to `race_workers.run_jobs`. Also set the solver's
+worker count explicitly in each phase. Take timings without diagnostic logging.
+
+Write separate JSONL events for the start and end of each active search phase.
+Both events carry `pid`, `phase_id`, `phase` and `elapsed_s` on the supervisor's
+parent-relative clock. Use a distinct phase ID per process and include `workers`
+on each `phase_start`. Include `cpu_s` on both events to measure process CPU time.
+Run `python -B framework/phase_trace.py TRACE --cutoff-s SECONDS` with the actual search
+cutoff from that run. The audit checks the recorded intervals and reports their
+overlap and peak worker count. Pair it with the independent checker, supervisor
+deadline milestones and process cleanup checks.
+
 ### Reserved evaluation tasks
 
 The ordinary sampler excludes the reserved set by hashed ID before selection.
