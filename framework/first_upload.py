@@ -15,14 +15,28 @@ from pathlib import Path
 
 import phase_trace
 from choose import DEFAULT_MAX_NORMALIZED_LOSS, _number, oriented_ratio
-from round import runtime_report
+from round import digest, runtime_report
 
 
 def _text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def assess(manifest, base, max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS):
+def evidence_path(base, value, name):
+    if not _text(value):
+        raise ValueError(f"{name}: missing evidence path")
+    path = Path(value)
+    target = base / path
+    try:
+        confined = not path.is_absolute() and ".." not in path.parts and target.resolve().is_relative_to(base.resolve())
+    except RuntimeError as exc:
+        raise ValueError(f"{name}: invalid evidence path") from exc
+    if not confined:
+        raise ValueError(f"{name}: evidence path must stay below the manifest directory")
+    return target
+
+
+def assess(manifest, base, max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS, *, log_hashes=None):
     if not _number(max_normalized_loss) or not 0 <= max_normalized_loss <= 1:
         raise ValueError("Maximum normalized loss must be a finite number between 0 and 1")
     if not isinstance(manifest, dict) or manifest.get("sense") not in ("minimize", "maximize"):
@@ -46,17 +60,17 @@ def assess(manifest, base, max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS):
         limit, elapsed = row.get("limit_s"), row.get("elapsed_s")
         if not all(_number(v) and v > 0 for v in (limit, elapsed)) or not _text(row.get("log")):
             raise ValueError(f"{name}: invalid timing or log path")
-        path = Path(row["log"])
-        if path.is_absolute() or ".." in path.parts:
-            raise ValueError(f"{name}: log path must stay below the manifest directory")
+        path = evidence_path(base, row["log"], name)
         if row.get("checked") is not True or not _number(row.get("cost")):
             issues.append(f"{name}: no independently verified answer")
             continue
         if row.get("yardstick_checked") is not True or not _number(row.get("yardstick_cost")):
             issues.append(f"{name}: verify independent cost")
             continue
-        log = (base / path).read_text(encoding="utf-8")
-        run = runtime_report(log, limit, elapsed)
+        log = path.read_bytes()
+        if log_hashes is not None:
+            log_hashes[name] = digest(log)
+        run = runtime_report(log.decode("utf-8"), limit, elapsed)
         if not run["safe"]:
             issues.append(f"{name}: unsafe run ({run.get('reason')})")
             continue

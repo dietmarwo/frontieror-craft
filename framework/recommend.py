@@ -1,0 +1,188 @@
+"""Recommend an exact candidate archive from private, problem-level evidence."""
+
+import argparse
+from functools import cache
+import io
+import json
+from pathlib import Path
+import re
+import stat
+import zipfile
+
+import first_upload
+import flow
+from round import digest, require, save
+
+
+def archive_inventory(path):
+    with path.open("rb") as stream:
+        data = stream.read(flow.MAX_ARCHIVE_BYTES + 1)
+    require(len(data) <= flow.MAX_ARCHIVE_BYTES, "Archive exceeds Main-track size limit")
+    with zipfile.ZipFile(io.BytesIO(data)) as packed:
+        entries = packed.infolist()
+        require(0 < len(entries) <= flow.MAX_ENTRIES
+                and sum(entry.file_size for entry in entries) <= flow.MAX_SOURCE_BYTES,
+                "Unexpected archive size or entry count")
+        solvers = {}
+        for entry in entries:
+            slug, _, name = entry.filename.partition("/")
+            mode = stat.S_IFMT(entry.external_attr >> 16)
+            require(slug.isidentifier() and name == "solve.py" and slug not in solvers
+                    and entry.filename == entry.orig_filename
+                    and entry.file_size > 0 and mode in (0, stat.S_IFREG),
+                    f"Unexpected or duplicate archive entry {entry.filename!r}")
+            solvers[slug] = digest(packed.read(entry))
+    return digest(data), solvers
+
+
+def _input_hash(inputs_root, slug):
+    folder = inputs_root / slug
+    require(folder.is_dir() and not folder.is_symlink(), f"{slug}: missing input directory")
+    files = {}
+    for path in sorted(folder.rglob("*")):
+        if "__pycache__" in path.relative_to(folder).parts or path.suffix == ".pyc":
+            continue
+        require(not path.is_symlink() and (path.is_file() or path.is_dir()), f"{slug}: invalid input file {path}")
+        if path.is_file():
+            files[path.relative_to(folder).as_posix()] = flow.sha(path)
+    require(any(name.endswith(".json") and name != "task.json" for name in files),
+            f"{slug}: missing public input JSON")
+    return flow.digest(files)
+
+
+def _identities(archive_record, inputs_root):
+    archive_hash, solvers = archive_record
+    return {"archive_sha256": archive_hash, "problems": {
+        slug: {"solver_sha256": solver, "inputs_sha256": _input_hash(inputs_root, slug)}
+        for slug, solver in sorted(solvers.items())
+    }}
+
+
+def identities(archive, inputs_root):
+    """Return the exact archive payload and public input identities for a review plan."""
+    return _identities(archive_inventory(archive), inputs_root)
+
+
+def _path(base, value):
+    require(isinstance(value, str) and value.strip(), "Expected a nonempty evidence path")
+    return (base / value).resolve(strict=True)
+
+
+def _audit(path, slug, binding, environment, inputs_root):
+    data = path.read_bytes()
+    panel = json.loads(data)
+    require(isinstance(panel, dict) and all(panel.get(k) == v for k, v in binding.items()),
+            f"{slug}: first-upload manifest is missing current solver or input identity")
+    require(all(panel.get(k) == v for k, v in environment.items()),
+            f"{slug}: first-upload manifest image or package pins differ from the review plan")
+    task_path = inputs_root / slug / "task.json"
+    task = flow.read(task_path) if task_path.is_file() else None
+    if task is not None:
+        require(isinstance(task, dict) and task.get("objective") == panel.get("sense"),
+                f"{slug}: first-upload objective differs from the task")
+    logs = {}
+    result = first_upload.assess(panel, path.parent, log_hashes=logs)
+    require(result["ok"], f"{slug}: first-upload audit failed: " + ", ".join(result["issues"]))
+    if task is not None and task.get("instances") and "seconds" in task:
+        limits = {task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"]}
+        require(all(row["limit_s"] in limits for row in panel["cases"]),
+                f"{slug}: stress run used a limit outside the official task profile")
+    inputs = {}
+    for row in panel["cases"]:
+        name = row["case"]
+        input_path = first_upload.evidence_path(path.parent, row.get("input"), name)
+        inputs[name] = flow.sha(input_path)
+        require(row.get("input_sha256") == inputs[name], f"{slug}/{name}: stress input hash changed or missing")
+    return {"manifest_sha256": digest(data), "stress_inputs": inputs, "logs": logs, "audit": result}
+
+
+def _previous(record, slug, known_archives, base, binding):
+    require(isinstance(record, dict) and set(record) == {"archive", "archive_sha256", "submission_id"},
+            f"{slug}: expected previous archive, archive digest and portal submission ID")
+    reference = record["submission_id"]
+    require(isinstance(reference, str) and reference.strip(), f"{slug}: missing prior submission ID")
+    previous_hash, solvers = known_archives(_path(base, record["archive"]))
+    require(previous_hash == record["archive_sha256"] and slug in solvers,
+            f"{slug}: prior upload does not contain this problem or its archive changed")
+    return {"archive_sha256": previous_hash, "submission_id": reference, "solver_sha256": solvers[slug],
+            "solver_unchanged": solvers[slug] == binding["solver_sha256"]}
+
+
+def review(archive, plan):
+    """Run the gate and return evidence bound to the exact reviewed artifacts."""
+    data = plan.read_bytes()
+    selected = json.loads(data)
+    require(isinstance(selected, dict) and type(selected.get("version")) is int and selected["version"] == 1,
+            "Expected version 1 recommendation plan")
+    image, packages = selected.get("image"), selected.get("packages")
+    require(image in ("python-3.12", "python-3.14") and isinstance(packages, list)
+            and all(isinstance(pin, str) and re.fullmatch(r"[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+", pin)
+                    for pin in packages)
+            and len({re.sub(r"[-_.]+", "-", pin.partition("==")[0].lower()) for pin in packages}) == len(packages),
+            "Expected a supported image and distinct exact package pins")
+    environment = {"image": image, "packages": packages}
+    base = plan.parent
+    inputs_root = _path(base, selected.get("inputs_root"))
+    known_archives = cache(archive_inventory)
+    binding = _identities(known_archives(archive.resolve()), inputs_root)
+    archive_hash = binding["archive_sha256"]
+    require(selected.get("archive_sha256") == archive_hash, "Plan archive hash changed or missing")
+    problems = selected.get("problems")
+    require(isinstance(problems, dict) and set(problems) == set(binding["problems"]),
+            "Recommendation plan must cover every archived problem exactly")
+    evidence = {}
+    for slug, current in binding["problems"].items():
+        record = problems[slug]
+        require(isinstance(record, dict) and all(record.get(k) == v for k, v in current.items()),
+                f"{slug}: plan solver or input hash changed or missing")
+        if set(record) == set(current) | {"first_upload"}:
+            path = _path(base, record["first_upload"])
+            evidence[slug] = {"first_upload": _audit(path, slug, current, environment, inputs_root)}
+        elif set(record) == set(current) | {"previous_upload"}:
+            evidence[slug] = {"previous_upload": _previous(record["previous_upload"], slug, known_archives,
+                                                            base, current)}
+        else:
+            raise ValueError(f"{slug}: supply first-upload evidence or a verified previous upload")
+    artifacts = selected.get("artifacts", {})
+    require(isinstance(artifacts, dict), "Expected a map of supporting artifact names to files")
+    return {
+        "version": 1, "status": "recommended", **binding, "plan_sha256": digest(data),
+        **environment, "evidence": evidence,
+        "artifacts": {name: flow.sha(_path(base, path)) for name, path in artifacts.items()},
+    }
+
+
+def verify(archive, plan, receipt):
+    checked = review(archive, plan)
+    require(flow.read(receipt) == checked, "Recommendation receipt is stale or modified")
+    return checked
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("plan", type=Path, nargs="?")
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--inputs-root", type=Path, help="print the identities required in a review plan")
+    modes.add_argument("--output", type=Path, help="write a passing recommendation receipt")
+    modes.add_argument("--verify", type=Path, help="rerun the gate and verify a saved receipt")
+    args = parser.parse_args(argv)
+    if (args.plan is None) != (args.inputs_root is not None):
+        parser.error("Use --inputs-root alone, or supply a plan with --output or --verify")
+    try:
+        if args.inputs_root is not None:
+            result = identities(args.archive, args.inputs_root)
+        elif args.verify is not None:
+            result = verify(args.archive, args.plan, args.verify)
+        else:
+            require(not args.output.exists() and not args.output.is_symlink(), "Use a fresh receipt path")
+            result = review(args.archive, args.plan)
+            save(args.output, result)
+    except (ValueError, OSError, OverflowError, RuntimeError, zipfile.BadZipFile) as exc:
+        parser.exit(1, f"{exc}\n")
+    print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

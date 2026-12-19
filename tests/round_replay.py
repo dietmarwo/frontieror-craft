@@ -3,7 +3,7 @@
 import json
 import sys
 import tempfile
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
@@ -67,12 +67,16 @@ def starter_fixture(base):
 
 class FakeSubmission:
     uploads = 0
+    stage = "testing"
+    round = 1
+    quota = 1
+    slugs = ("toy",)
 
     def me(self):
-        return {"submissions_left_today": 1}
+        return {"submissions_left_today": self.quota, "stage": self.stage, "round": self.round}
 
     def problems(self):
-        return [{"slug": "toy"}]
+        return [{"slug": slug} for slug in self.slugs]
 
     def submit_main(self, archive, image, requirements, acknowledge_missing):
         assert archive.startswith(b"PK") and image == "python-3.12"
@@ -84,6 +88,64 @@ class FakeSubmission:
         return {"id": key, "status": "completed", "problems": [
             {"slug": "toy", "instances": [{"name": "sample", "set": "private", "score": 1.0}]},
         ]}
+
+
+def accept(prompt):
+    return prompt.split("Type ")[1][:-2]
+
+
+def check_submission_windows(work):
+    tick = timedelta(microseconds=1)
+    for number, first in enumerate((4, 11, 18, 25), 1):
+        opening = datetime(2027, 1, first, 5, tzinfo=UTC)
+        closing = opening + timedelta(days=5)
+        assert workflow.submission_slot(opening - tick) is None
+        assert workflow.submission_slot(opening)[0] == number
+        assert workflow.submission_slot(closing - tick)[0] == number
+        assert workflow.submission_slot(closing) is None
+    assert workflow.submission_slot(datetime(2026, 12, 19, 4, 59, tzinfo=UTC)) is None
+    assert workflow.submission_slot(datetime(2026, 12, 19, 5, tzinfo=UTC)) is not None
+    assert workflow.submission_slot(datetime(2027, 2, 9, 4, 59, tzinfo=UTC)) is None
+    assert workflow.submission_slot(datetime(2027, 2, 9, 5, tzinfo=UTC)) is not None
+
+    late_friday = datetime(2027, 1, 9, 4, 59, 59, tzinfo=UTC)
+    midnight_utc = datetime(2027, 1, 9, tzinfo=UTC)
+    api = FakeSubmission()
+    api.stage = "qualification"
+    moments = iter((midnight_utc - tick, midnight_utc, late_friday, late_friday))
+    workflow.submit(work, "python-3.12", None, api, accept, lambda: next(moments))
+    assert api.uploads == 1
+
+    daily_open = datetime(2027, 1, 5, 5, tzinfo=UTC)
+    next_round = datetime(2027, 1, 11, 5, tzinfo=UTC)
+    for before, after in ((daily_open - tick, daily_open),
+                          (late_friday, late_friday + timedelta(seconds=1)),
+                          (late_friday, next_round)):
+        api = FakeSubmission()
+        moments = iter((before, before, after))
+        rejected(lambda: workflow.submit(work, "python-3.12", None, api, accept,
+                                         lambda: next(moments)), "Submission window changed")
+        assert api.uploads == 0
+
+    api = FakeSubmission()
+    moments = iter((daily_open - tick, daily_open - tick, daily_open - tick, daily_open))
+    rejected(lambda: workflow.submit(work, "python-3.12", None, api, accept,
+                                     lambda: next(moments)), "Submission window changed")
+    assert api.uploads == 0
+
+    changes = (("quota", 0, "No submissions left"),
+               ("slugs", ("different",), "Current round coverage differs"),
+               ("round", 2, "Portal stage or round changed"))
+    for field, replacement, message in changes:
+        api = FakeSubmission()
+
+        def accept_with_portal_change(prompt):
+            setattr(api, field, replacement)
+            return accept(prompt)
+
+        rejected(lambda: workflow.submit(work, "python-3.12", None, api,
+                                         accept_with_portal_change, lambda: daily_open), message)
+        assert api.uploads == 0
 
 
 def run(base):
@@ -135,11 +197,12 @@ def run(base):
     clock = lambda: datetime(2026, 12, 14, 6, tzinfo=UTC)
     rejected(lambda: workflow.submit(second, "python-3.12", None, api, lambda _: "no", clock), "declined")
     assert api.uploads == 0
-    result = workflow.submit(second, "python-3.12", None, api, lambda prompt: prompt.split("Type ")[1][:-2], clock)
+    result = workflow.submit(second, "python-3.12", None, api, accept, clock)
     assert result["result"]["status"] == "completed" and api.uploads == 1
     champion = base / "champion.zip"
     workflow.champion(second, champion)
     assert champion.read_bytes() == workflow.package(second)[1]
+    check_submission_windows(second)
 
     chat = base / "chat"
     workflow.starter_intake(base / "data", chat)

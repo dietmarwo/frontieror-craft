@@ -21,6 +21,21 @@ python -B framework/auto.py --root "$work/bundle" verify
 
 A passing run writes `bundle/replay/candidate.zip`. For unfamiliar schemas the default workflow produces a chat request and waits for a recorded reply. [Generation modes and limits](AUTOMATION.md) explains the offline and optional hosted paths.
 
+## Test a deployment policy
+
+Use a testing probe to compare worker finish and emergency margins or count CP-SAT workers on a specific task. Generate a plan before assembling the test archive and keep the original wrapper for verification.
+
+```sh
+python -B framework/testing_probe.py plan --stage testing task_slug 60 \
+  --search-stop-gap-s 3.25 --emergency-gap-s 1.75 > plan.json
+python -B framework/testing_probe.py render plan.json original/solve.py testing/solve.py
+python -B framework/testing_probe.py verify plan.json original/solve.py testing/solve.py
+```
+
+This plan configures the worker finish target at 56.75 seconds and the supervisor emergency stop at 58.25 seconds. The current supervisor still reserves time before the worker finish target for a checked publication. Other slugs and time limits use the standard timing policy. The renderer preserves the embedded solver and checker. `--native-workers 2` records and checks literal CP-SAT worker settings in an already generated solver, leaving its wrapper bytes intact when no timing override is requested.
+
+Use `deployment.probe_profile("testing", plans)` to record plans by task in the testing deployment profile. Use `testing_probe.case` with the plan, original wrapper and published checker to record the observed worker budget, process exit and feasibility on a public instance. Qualification and final deployment validation reject probe settings.
+
 ## Reproduce the comparison
 
 Use Python 3.12 on Linux x86-64. Run from the repository root.
@@ -145,8 +160,11 @@ The supervisor needs Linux and `/proc`. It is not a sandbox. Local timings and m
 | `round.py --root WORK freeze --model MODEL` | Bind selected sources, inputs and the framework to the assembled solver hashes. |
 | `round.py --root WORK replay EMPTY_DIR` | Rebuild and test a frozen workspace offline. A passing replay writes `candidate.zip`. |
 | `round.py preflight REPLAY_DIR` | Check hashes and run every public case at its official limit and at 10 seconds. |
+| `recommend.py ARCHIVE PLAN --output RECEIPT` | [Recommend an archive](AUTOMATION.md#recommend-an-archive) after every new problem passes its first-upload audit. |
 | `round.py submit REPLAY_DIR` | Submit through the installed starter client after a typed confirmation. |
 | `round.py status REPLAY_DIR`, `round.py champion REPLAY_DIR ARCHIVE` | Read the run ledger. Assemble the best privately scored version of each problem. |
+
+The local submission clock permits each January 2027 qualification round from Monday 00:00 through Friday 23:59:59 EST (UTC−05:00), on the weeks of January 4, 11, 18 and 25. Outside January the existing 05:00 to midnight UTC guard applies. Confirmation expires when the local upload day changes or the window closes. The client rechecks quota, current problems and the portal stage and round reported by `/me` before sending. Check the dashboard for an open round and submit with time for the request to reach the portal.
 
 **Tested with mocks only.** The model client, the starter intake and the submission path have run against fake clients and fixtures. No real model request or submission has gone through them. The model client needs `OPENROUTER_API_KEY`. `submit` needs the starter client, a token and an interactive terminal.
 

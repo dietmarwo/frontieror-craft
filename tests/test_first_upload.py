@@ -77,6 +77,12 @@ class FirstUpload(unittest.TestCase):
             with self.assertRaises(ValueError):
                 assess(self.panel, self.root, loss)
 
+    def test_external_log_symlink_is_rejected(self):
+        (self.root / "outside").symlink_to(self.root.parent / "outside.log")
+        self.row["log"] = "outside"
+        with self.assertRaisesRegex(ValueError, "stay below the manifest directory"):
+            assess(self.panel, self.root)
+
     def test_publication_after_search_cutoff(self):
         # A final checked publication may land between the search cutoff and the search stop.
         events = [dict(event="runtime", first_s=0.2, last_s=50.0, search_s=49.9,
