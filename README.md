@@ -179,3 +179,21 @@ Pull requests also run the [pinned Craft integration tests](AUTOMATION.md#using-
 ## License
 
 [MIT](LICENSE)
+
+### Offline VRPDDP stagnation experiment
+
+`examples/paired_stagnation.py` evaluates a balanced 32-case experiment with
+a baseline (`c`), passive crossover (`shadow`), active mutation (`mut`) and
+active crossover (`x`). Feed it a JSON array of 256 independently checked rows.
+
+    python examples/paired_stagnation.py < rows.json
+    python -m unittest discover -s tests -p 'test_paired_stagnation.py'
+
+Each case has a string or integer `case` ID, `layout` C or U and `n` 100 or 199.
+Use eight cases per combination. Provide one row per `arm` at each `ms` budget
+(2000 and 10000) with positive integer `cost`, `us` and `hwm_kib`, boolean
+`valid` and `reaped`, and `stats.adoptions` as a nonnegative integer.
+The caller must check routes, input and seed identity before setting these flags.
+The evaluator checks completeness and resource limits, then compares exact
+paired savings as a percentage of baseline cost. Exit code 1 means rejection.
+A pass qualifies for further testing only. This tool never selects an upload.
