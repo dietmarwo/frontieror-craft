@@ -409,3 +409,49 @@ modules. With the pinned solvers from `examples/requirements.txt` installed, run
 python -B tests/test_vrpddp_initial.py
 python -B tests/test_vrpddp_initial_oracle.py
 ```
+
+### Solve VRPDDP route pools offline
+
+The P9 route recombination is kept for reproduction only; it missed its
+ten-second gate (vrp-craft `evolve` mode, arm `p9`). `examples/vrpddp_masters.py`
+re-solves a recorded route pool as a set partition, outside any solve. It has
+no command line and is not part of a submission.
+
+`solve(columns, rows, warm, engine, seconds)` selects complete routes at
+minimum total cost so that every expanded service ID in `1..rows` is covered
+exactly once by at most `rows // 2` routes. Each column is
+`(integer_cost, service_ids)`. `warm` lists zero-based column indices of a
+feasible cover; it is checked first and returned unchanged unless the engine
+finds a checked cheaper cover. The engines are `highs` (highspy), `cp`
+(OR-Tools CP-SAT) and `craft` (LP-IP-craft), each with one solver thread.
+
+```python
+from examples.vrpddp_masters import solve
+
+columns = [(7, [1, 3]), (6, [2, 4]), (11, [1, 2, 3, 4])]
+result = solve(columns, 4, [0, 1], "highs", 2.0)
+print(result["cost"], result["proved"])
+```
+
+- `proved` is true only at an optimal termination with a checked incumbent
+  and a matching bound. It refers to the supplied columns only and bounds
+  neither the full problem nor any other pool.
+- A missing package gives the status `unavailable: ...` and the warm cover.
+  A time limit, a backend error or an invalid candidate also keeps the best
+  checked cover, without proof.
+- The caller checks every route against the instance before building the
+  pool and validates the final solution afterwards.
+- Use one engine per interpreter: the HiGHS and OR-Tools wheels can bundle
+  incompatible native libraries. The time limit covers model setup and
+  search; supervise process start and termination separately.
+
+With the pinned solvers from `examples/requirements.txt` installed, run each
+engine test in its own process. OR-Tools is not in that file, so the `cp`
+test skips unless it is installed separately.
+
+```sh
+python -B tests/test_vrpddp_masters.py MasterEngines.test_highs
+python -B tests/test_vrpddp_masters.py MasterEngines.test_craft
+python -B tests/test_vrpddp_masters.py MasterEngines.test_cp
+python -B tests/test_vrpddp_masters.py MasterFallback
+```
