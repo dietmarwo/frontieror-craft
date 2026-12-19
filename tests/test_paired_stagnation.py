@@ -1,4 +1,4 @@
-"""Synthetic release-gate checks, with no benchmark dependencies."""
+"""Synthetic screen-gate checks, with no benchmark dependencies."""
 
 import json
 import unittest
@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
-from paired_stagnation import decide
+from paired_stagnation import decide, decide_text
 
 
 def observations():
@@ -84,6 +84,13 @@ class PairedStagnationTests(unittest.TestCase):
         stats = decide(rows)["aggregates"]["10000"]
         self.assertEqual(stats["x_vs_shadow"]["mean_pct"], 0.05)
         self.assertEqual(stats["x_vs_c_n199"]["drop_best_mean_pct"], 0.1)
+
+    def test_text_entry_rejects_malformed_json_with_a_message(self):
+        verdict = decide_text("[1")
+        self.assertFalse(verdict["passed"])
+        self.assertEqual(len(verdict["failures"]), 1)
+        self.assertTrue(verdict["failures"][0].startswith("invalid JSON: "))
+        self.assertEqual(decide_text(json.dumps(observations())), decide(observations()))
 
 
 if __name__ == "__main__":

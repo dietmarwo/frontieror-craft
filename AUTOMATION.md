@@ -455,3 +455,34 @@ python -B tests/test_vrpddp_masters.py MasterEngines.test_craft
 python -B tests/test_vrpddp_masters.py MasterEngines.test_cp
 python -B tests/test_vrpddp_masters.py MasterFallback
 ```
+
+### Check the VRPDDP stagnation experiment
+
+The P11 experiment (vrp-craft `stalled` mode) offered crossover children to a
+stalled search. It missed its ten-second gate and is kept for reproduction
+only. `examples/paired_stagnation.py` applies its screen to recorded results.
+
+```sh
+python examples/paired_stagnation.py < rows.json
+```
+
+The input is a JSON array of 256 independently checked rows: 32 cases, the
+arms `c` (baseline), `shadow` (passive crossover), `mut` (active mutation) and
+`x` (active crossover), and the budgets 2000 and 10000 ms.
+
+- Each case has a string or integer `case` ID, `layout` `C` or `U` and `n` 100
+  or 199, with eight cases per combination.
+- Each row has its `arm` and `ms`, positive integer `cost`, `us` and
+  `hwm_kib`, the booleans `valid` and `reaped`, and a nonnegative integer
+  `stats.adoptions`.
+- The caller checks routes, input and seed identity before setting the flags.
+
+The evaluator checks completeness and resource limits, then compares exact
+paired savings as a percentage of the baseline cost. It prints the verdict,
+every failed requirement and the statistics as JSON. Exit code 1 means
+rejection, including malformed input. A pass qualifies for further testing
+only; this tool never selects an upload. Keep the rows outside the repository.
+
+```sh
+python -B tests/test_paired_stagnation.py
+```

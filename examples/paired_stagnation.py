@@ -2,6 +2,7 @@
 
 from collections import Counter
 from fractions import Fraction
+import json
 from statistics import median
 
 
@@ -33,7 +34,7 @@ def _json_summary(summary):
 
 
 def decide(rows):
-    """Return the release verdict, validation failures, and paired gain statistics."""
+    """Return the screen verdict, validation failures, and paired gain statistics."""
     failures = []
     if not isinstance(rows, list):
         return {"passed": False, "failures": ["rows must be a list"]}
@@ -142,10 +143,18 @@ def decide(rows):
     return {"passed": not failures, "failures": failures, "aggregates": aggregates}
 
 
+def decide_text(text):
+    """Apply ``decide`` to JSON text. Malformed JSON is a rejection with a message."""
+    try:
+        rows = json.loads(text)
+    except ValueError as error:
+        return {"passed": False, "failures": [f"invalid JSON: {error}"]}
+    return decide(rows)
+
+
 if __name__ == "__main__":
-    import json
     import sys
 
-    result = decide(json.load(sys.stdin))
+    result = decide_text(sys.stdin.read())
     print(json.dumps(result, indent=2, allow_nan=False))
     sys.exit(0 if result["passed"] else 1)
