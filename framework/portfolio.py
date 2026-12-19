@@ -12,7 +12,7 @@ PACKAGES = ('highspy', 'lp-ip-craft', 'numpy', 'ortools', 'pyvrp', 'scheduling-c
 CARDINALITY_QP_HIGHS_PINS = ('1.15.1', '1.16.1')
 PERIOD_ROUTING_HIGHS_PINS = ('1.15.1', '1.16.1')
 SHORT_LIMIT = 10
-FIXED_CVRP_PINS = ('0.6.2', '0.6.1', '0.6.0', '0.5.0', '0.4.0', '0.3.0')
+FIXED_CVRP_PINS = ('0.7.0', '0.6.2', '0.6.1', '0.6.0', '0.5.0', '0.4.0', '0.3.0')
 VERSION = re.compile(
     r'v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*'
     r'(?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?[0-9]*)?'
@@ -174,8 +174,8 @@ PYVRP_ROUTING = CVRP + EUCLIDEAN + (
 ROUTING_UNCERTAINTY = ('robust', 'robust_capacity', 'budgeted_uncertainty', 'demand_scenarios', 'scenarios')
 ROUTING_CONTRADICTIONS = (('fixed_fleet', 'unlimited_fleet'), ('homogeneous_fleet', 'heterogeneous_fleet'),
                           ('single_depot', 'multiple_depots'), ('symmetric_costs', 'asymmetric_costs'))
-SCHEDULING_PINS = ('0.1.0', '0.1.1', '0.2.0', '0.1.0a4', '0.1.0-alpha.4')
-LP_PINS = ('0.37.0', '0.38.0', '0.39.0')
+SCHEDULING_PINS = ('0.1.0', '0.1.1', '0.2.0', '0.4.0', '0.1.0a4', '0.1.0-alpha.4')
+LP_PINS = ('0.37.0', '0.38.0', '0.39.0', '0.41.0')
 SELECTION_FAMILIES = ('knapsack', 'integer', 'graph', 'packing', 'assignment')
 SELECTION = ('integer', 'binary', 'binary_selection', 'conflicts', 'independent_set', 'set_packing',
              'multidimensional')
@@ -220,12 +220,12 @@ CAPABILITIES = (
                requires=('separate_pickup_delivery', 'unlimited_fleet'),
                supports=EUCLIDEAN + ('pickup_delivery', 'separate_pickup_delivery', 'unlimited_fleet', 'divisible',
                          'symmetric_costs', 'integer', 'single_depot', 'homogeneous_fleet'),
-               pins=('0.6.2', '0.6.1', '0.6.0', '0.5.0', '0.4.0', '0.3.0', '0.4.0a1', '0.4.0-alpha.1')),
+               pins=('0.7.0', '0.6.2', '0.6.1', '0.6.0', '0.5.0', '0.4.0', '0.3.0', '0.4.0a1', '0.4.0-alpha.1')),
     Capability('darp-routing', 'vrp-craft', ('routing',), 'Continuous-time dial-a-ride with homogeneous vehicles',
                'Improve a checked paired solution when travel is Euclidean and vehicle, route and ride limits '
                'fit the common depot and fleet model.',
                requires=('paired_pickup_delivery', 'time_windows', 'homogeneous_fleet', 'euclidean_travel'),
-               supports=DARP, pins=('0.6.2', '0.6.1', '0.6.0'), requires_any=('ride_time', 'route_duration')),
+               supports=DARP, pins=('0.7.0', '0.6.2', '0.6.1', '0.6.0'), requires_any=('ride_time', 'route_duration')),
     Capability('fixed-fleet-cvrp', 'vrp-craft', ('routing',), 'Fixed-fleet capacitated route search',
                'The dispatch solver fits a single depot, symmetric costs, a uniform fixed fleet and mandatory '
                'single-visit customers. Check that the instance satisfies all four requirements.',
@@ -233,7 +233,7 @@ CAPABILITIES = (
     Capability('rich-routing', 'vrp-craft', ('routing',), 'Rich routing with mode-aware insertion and exchange',
                'Use closed, single-trip routes to combine hard service-start windows, per-vehicle capacities '
                'or required road services. For robust capacity, match the route-load uncertainty definition.',
-               supports=ROUTING_RICH + ROUTING_UNCERTAINTY, pins=('0.6.2', '0.6.1', '0.6.0', '0.5.0', '0.4.0'),
+               supports=ROUTING_RICH + ROUTING_UNCERTAINTY, pins=('0.7.0', '0.6.2', '0.6.1', '0.6.0', '0.5.0', '0.4.0'),
                requires_any=('time_windows', 'required_edges', 'heterogeneous_fleet', 'robust_capacity')),
     Capability('rich-routing', 'vrp-craft', ('routing',), 'Rich routing with mode-aware insertion and exchange',
                'Use closed, single-trip routes with hard service-start windows, per-vehicle capacities '
@@ -242,7 +242,7 @@ CAPABILITIES = (
     Capability('tour-oracle', 'vrp-craft', ('routing',), 'Cached single-tour cost for a fixed subset',
                'Price an already selected subset using symmetric travel costs and a single depot. '
                'Check coverage and cache by subset only within a fixed cost and depot profile.',
-               supports=TOUR_ROUTING, pins=('0.6.2', '0.6.1', '0.6.0', '0.5.0'), requires_any=('period_routing', 'visit_groups')),
+               supports=TOUR_ROUTING, pins=('0.7.0', '0.6.2', '0.6.1', '0.6.0', '0.5.0'), requires_any=('period_routing', 'visit_groups')),
     Capability('fixed-job-shop', 'scheduling-craft', ('scheduling',), 'Fixed-machine weighted-tardiness job shop',
                'The declared build supports ordered operations on fixed resources with release '
                'dates and weighted tardiness. Match the objective and integer time representation.',
@@ -290,7 +290,7 @@ CAPABILITIES = (
     Capability('graph-colouring', 'lp-ip-craft', ('graph', 'integer', 'assignment'), 'Minimum graph colouring',
                'Give every vertex every colour with unit opening costs and the edges as conflicts. '
                'Recount colours and recheck every edge after decoding.',
-               requires=('graph_coloring',), supports=COLOURING, pins=('0.39.0',)),
+               requires=('graph_coloring',), supports=COLOURING, pins=('0.41.0', '0.39.0')),
     Capability('binary-clique', 'lp-ip-craft', ('graph', 'integer'), 'Maximum weighted clique',
                'Supply allowed clique edges and nonnegative vertex weights for a maximization objective.',
                requires=('clique',), supports=('clique', 'integer', 'binary', 'binary_selection', 'graph_coloring'),
@@ -371,11 +371,60 @@ CAPABILITIES = (
 DISPATCH_CP_SAT = frozenset(option.id for option in CAPABILITIES if DISPATCH_FEATURES.intersection(option.requires))
 
 
-# Exact releases that ship the optional structured-model entry points. No
-# published release has them yet, so a package name or any other pin never
-# advertises lp_ip_craft.perishable, scheduling_craft.shuttle or
-# vrp_craft.fixed_route. Add a version here only after checking its wheel.
-STRUCTURED_HELPER_PINS = {'lp-ip-craft': (), 'scheduling-craft': (), 'vrp-craft': ()}
+# Exact releases that ship the optional structured-model entry points, each checked
+# against its wheel: lp_ip_craft.perishable (0.41.0), scheduling_craft.shuttle (0.4.0)
+# and vrp_craft.fixed_route (0.7.0). A package name or any other pin never advertises them.
+STRUCTURED_HELPER_PINS = {'lp-ip-craft': ('0.41.0',), 'scheduling-craft': ('0.4.0',), 'vrp-craft': ('0.7.0',)}
+HELPER_CALLS = {
+    'lp_ip_craft.perishable.solve': 'lp_ip_craft.perishable.solve(instance, time_limit=remaining, seed=0)',
+    'scheduling_craft.shuttle.solve': 'scheduling_craft.shuttle.solve(instance, time_limit=remaining, seed=0)',
+    'vrp_craft.fixed_route.assign': 'vrp_craft.fixed_route.assign(instance, trips, time_limit=remaining)',
+}
+SHUTTLE_FIELDS = ('fleet_size, capacity, last_departure (inclusive), wait_weight, ride_weight, '
+                  'arrivals [{time, counts}] with counts by destination, routes [{stops, ride_times, duration}]; '
+                  'integers, zero-based IDs')
+# What a request states about each advertised helper. Field names follow the library docs.
+# The comparisons are the review measurements of 19 December 2026 on large generated cases.
+HELPER_NOTES = {
+    'lp_ip_craft.perishable.solve': (
+        'lp_ip_craft.perishable.solve(instance, time_limit=1.0, seed=0), lp-ip-craft 0.41.0, standard library. '
+        'instance: days, cold_capacity, regular_capacity and express_capacity by day, express_days, express_fee, '
+        'suppliers [{fee, threshold, rebate}], items [{initial, pack, volume, supplier, lead, minimum, regular, '
+        'express, hold, expire, lost}] with initial as units by remaining shelf life, earliest expiry first, and '
+        'demand with rows 2*b and 2*b+1 for the two outcomes after decision node b of a complete binary tree '
+        'numbered breadth-first; nonnegative Python ints. Answer: {regular, express, objective_value} with '
+        'node-by-item orders in packs; objective_value sums all complete paths (divide by 1 << days for the mean). '
+        'It takes no start and gives no bound. ValueError means malformed input or no feasible policy; '
+        'lp_ip_craft.perishable.evaluate(instance, plan) returns the cost or raises ValueError. The limit is '
+        'cooperative; input preparation and the first policy check are not interrupted. On large generated cases '
+        'it was 1.5% worse than a good custom solver.'),
+    'scheduling_craft.shuttle.solve': (
+        'scheduling_craft.shuttle.solve(instance, time_limit=1.0, seed=0), scheduling-craft 0.4.0, with a CP-SAT '
+        'phase only if OR-Tools is installed. instance: ' + SHUTTLE_FIELDS + '. Vehicles are ready at time zero, '
+        'a trip holds its vehicle for the route duration and carries at least one passenger, and returns may '
+        'pass last_departure. Answer: {trips [{vehicle, departure, route, board}], objective_value} with board '
+        "aligned with the route's stops, or None when no timetable was found, which proves nothing. Invalid input "
+        'raises ValueError; scheduling_craft.shuttle.evaluate(instance, solution) checks a plan. The limit is '
+        'cooperative and a call can end tens of milliseconds late. On large generated cases it was 17% worse '
+        'than a good custom solver.'),
+    'vrp_craft.fixed_route.assign': (
+        'vrp_craft.fixed_route.assign(instance, trips, *, time_limit=None), vrp-craft 0.7.0, standard library. '
+        'instance: ' + SHUTTLE_FIELDS + '; trips: slots with vehicle, departure and route (any board is ignored). '
+        'It reassigns boarding at minimum cost, wait_weight * (departure - arrival time) + ride_weight * ride '
+        'time per passenger, and keeps every departure, vehicle and route; unused slots are omitted. Answer: '
+        '{trips with board, objective_value}, or None when the slots cannot carry every passenger or the time '
+        'runs out. Malformed input or overlapping slots on one vehicle raise ValueError. Pass a finite '
+        'time_limit; None is unbounded. Run it as a post-pass on your own feasible timetable: on large generated '
+        'cases it improved a custom timetable by 2.7% and never made a result worse.'),
+}
+HELPER_ADVICE = (
+    'Keep your own constructor and search as the main line. A helper is an optional extra candidate: give it '
+    'a bounded share of the remaining time, validate its answer with your own independent check, compare it '
+    'with your own incumbent and keep the better one.')
+SHUTTLE_HELPER_USAGE = (
+    "For fixed_route_shuttle the adapter tries scheduling_craft.shuttle.solve only when 'scheduling-craft' "
+    "and 'ortools' are both named, then vrp_craft.fixed_route.assign on the better timetable when 'vrp-craft' "
+    "is named. Name only 'vrp-craft' for the boarding post-pass on your own timetable.")
 
 
 def helper_released(declared, package):
@@ -383,16 +432,23 @@ def helper_released(declared, package):
     return pin is not None and pin.lower().removeprefix('v') in STRUCTURED_HELPER_PINS[package]
 
 
+def advertised_helpers(feature, declared):
+    """Return the helper names for the declared exact pins, in call order."""
+    names = []
+    if feature == PERISHABLE_TREE and helper_released(declared, 'lp-ip-craft'):
+        names.append('lp_ip_craft.perishable.solve')
+    if feature == FIXED_ROUTE_SHUTTLE:
+        # The shuttle solver is advertised with OR-Tools only, which enables its CP-SAT phase.
+        if 'ortools' in declared and helper_released(declared, 'scheduling-craft'):
+            names.append('scheduling_craft.shuttle.solve')
+        if helper_released(declared, 'vrp-craft'):
+            names.append('vrp_craft.fixed_route.assign')
+    return names
+
+
 def dispatch_translation(feature, declared):
     """Advertise optional helpers only for exact pins known to contain them."""
-    calls = []
-    if feature == PERISHABLE_TREE and helper_released(declared, 'lp-ip-craft'):
-        calls.append('lp_ip_craft.perishable.solve(instance, time_limit=remaining, seed=0)')
-    if feature == FIXED_ROUTE_SHUTTLE:
-        if 'ortools' in declared and helper_released(declared, 'scheduling-craft'):
-            calls.append('scheduling_craft.shuttle.solve(instance, time_limit=remaining, seed=0)')
-        if helper_released(declared, 'vrp-craft'):
-            calls.append('vrp_craft.fixed_route.assign(instance, trips, time_limit=remaining)')
+    calls = [HELPER_CALLS[name] for name in advertised_helpers(feature, declared)]
     if not calls:
         return []
     return [
@@ -506,7 +562,7 @@ def assess(option, family, features, objective, declared, uncertain, contradicti
     unsupported = sorted(features - set(option.supports) - SCHEDULING_MAPPING_EVIDENCE.keys() - mapped.keys()
                          if option.supports is not None else features.intersection(GENERIC_EXCLUSIONS))
     dependencies = sorted(({option.backend} | set(option.requires_packages)) - declared.keys())
-    accepted_pins = ('0.2.0',) if 'calendar_sink_deadline' in mapped.values() else option.pins
+    accepted_pins = ('0.2.0', '0.4.0') if 'calendar_sink_deadline' in mapped.values() else option.pins
     pin_mismatch = option.backend in declared and accepted_pins and (
         pin is None or pin.lower().removeprefix('v') not in accepted_pins)
     robust_features = features.intersection(ROUTING_UNCERTAINTY)

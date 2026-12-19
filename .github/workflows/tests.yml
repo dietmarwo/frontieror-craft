@@ -111,9 +111,11 @@ jobs:
           - {row: P37, python: '3.12'}
           - {row: P38, python: '3.12'}
           - {row: P39, python: '3.12'}
+          - {row: P39B, python: '3.12'}
           - {row: H37, python: '3.12'}
           - {row: H38, python: '3.12'}
           - {row: H39, python: '3.12'}
+          - {row: H39B, python: '3.12'}
           - {row: C15, python: '3.12'}
           - {row: C16, python: '3.12'}
           - {row: C15, python: '3.14'}

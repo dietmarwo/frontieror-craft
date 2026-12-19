@@ -220,6 +220,15 @@ def test_api_guides():
         ("quadratic-selection", "0.37.0"),
     ]
     assert [guide["guidance"] for guide in faster] == [guide["guidance"] for guide in speed]
+    # Release 0.7.0 adds only the opt-in fixed_route module: its guides equal 0.6.2's.
+    routed = context(packages=["lp-ip-craft==0.37.0", "vrp-craft==0.7.0", "scheduling-craft==0.1.0"])["api_guides"]
+    assert [(guide["id"], guide["version"]) for guide in routed] == [
+        ("divisible-delivery-pickup", "0.7.0"), ("parallel-load", "0.1.0"),
+        ("quadratic-selection", "0.37.0"),
+    ]
+    assert [guide["guidance"] for guide in routed] == [guide["guidance"] for guide in faster]
+    assert "api_guides" not in context(packages=["vrp-craft==0.7.1", "scheduling-craft==0.3.0"])
+    assert "api_guides" not in context(packages=["vrp-craft==0.6.3", "scheduling-craft==0.4.1"])
     # LP-IP-craft 0.39.0 keeps the 0.38.0 text and appends the note on its new stop reason.
     lp_old = context(packages=["lp-ip-craft==0.38.0"])["api_guides"]
     lp_new = context(packages=["lp-ip-craft==0.39.0"])["api_guides"]
@@ -228,6 +237,13 @@ def test_api_guides():
     assert "'completed'" in lp_new[0]["guidance"] and "'completed'" not in lp_old[0]["guidance"]
     assert lp_new[0]["guidance"].replace(COMPLETED_STOP, "") == lp_old[0]["guidance"]
     assert "api_guides" not in context(packages=["lp-ip-craft==0.39.1"])
+    # LP-IP-craft 0.41.0 has the solver of 0.39.0, so its guide reads as with 0.39.0. 0.40.0 is not accepted.
+    lp_latest = context(packages=["lp-ip-craft==0.41.0"])["api_guides"]
+    assert [(guide["id"], guide["version"]) for guide in lp_latest] == [("quadratic-selection", "0.41.0")]
+    assert lp_latest[0]["guidance"] == lp_new[0]["guidance"]
+    assert "native_mip_probe" in context(packages=["lp-ip-craft==0.41.0"])
+    for skipped in ("0.40.0", "0.41.1"):
+        assert "api_guides" not in context(packages=["lp-ip-craft==" + skipped])
     time_only = context(packages=["scheduling-craft==0.1.1"])["api_guides"][0]
     assert "max_moves=None" in time_only["guidance"] and "max_moves=work" not in time_only["guidance"]
     assert "max_moves=None" not in current[1]["guidance"]
@@ -235,10 +251,98 @@ def test_api_guides():
     searches = context(packages=["scheduling-craft==0.2.0"])["api_guides"][0]
     assert (searches["id"], searches["version"]) == (time_only["id"], "0.2.0")
     assert searches["guidance"] == time_only["guidance"]
+    # scheduling-craft 0.4.0 keeps the call of 0.2.0 for this model as well.
+    later = context(packages=["scheduling-craft==0.4.0"])["api_guides"][0]
+    assert (later["id"], later["version"], later["guidance"]) == (time_only["id"], "0.4.0", time_only["guidance"])
     assert "api_guides" not in context(portfolio=PORTFOLIO)
+
+
+def test_structured_helpers():
+    import inspect
+    import re
+    from classify import classify
+    from portfolio import HELPER_NOTES, select
+    from structured_candidate import structured_candidate
+
+    inventory = ("Plan contingent order plans for a pharmacy over a branching demand tree. Medicines are "
+                 "perishable with remaining shelf life tracked in age buckets; sell oldest units first (FEFO). "
+                 "Supplier fixed charges apply once per order day and vendors give discounts for large orders. "
+                 "Procurement uses regular orders with lead times and limited express days. Minimize total cost.")
+    shuttle = ("Passengers arrive at the station in batches when trains come in. A fleet of identical shuttles "
+               "dispatches trips from a catalogue of routes; each route has a fixed duration and the vehicle is "
+               "available again after it returns. Choose departure times, routes and how many passengers board "
+               "each trip. Minimize weighted waiting time plus ride time.")
+    names = re.compile(r"lp_ip_craft\.perishable|scheduling_craft\.shuttle|vrp_craft\.fixed_route|structured_candidate")
+
+    def helper_request(statement, packages, stage="candidate", seconds=60):
+        task = dict(statement=statement, objective="minimize", instances=["a.json"], seconds=seconds)
+        problem = classify(task, [{}], CHECKER)
+        plan = select(problem, packages, seconds)
+        floor = FLOOR if stage == "candidate" else None
+        return build(task, CHECKER, [{}], problem, plan, packages, {}, {}, stage, 1, floor=floor)
+
+    def helper_context(*args, **kwargs):
+        return json.loads(helper_request(*args, **kwargs)["messages"][1]["content"])
+
+    advertised = (
+        (inventory, ["ortools==9.15.6755", "lp-ip-craft==0.41.0"], "perishable_scenario_tree",
+         ["lp_ip_craft.perishable.solve"]),
+        # The pure-Python inventory helper needs no OR-Tools.
+        (inventory, ["lp-ip-craft==0.41.0"], "perishable_scenario_tree", ["lp_ip_craft.perishable.solve"]),
+        (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.4.0", "vrp-craft==0.7.0"], "fixed_route_shuttle",
+         ["scheduling_craft.shuttle.solve", "vrp_craft.fixed_route.assign"]),
+        (shuttle, ["scheduling-craft==0.4.0", "vrp-craft==0.7.0"], "fixed_route_shuttle",
+         ["vrp_craft.fixed_route.assign"]),
+        (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.4.0"], "fixed_route_shuttle",
+         ["scheduling_craft.shuttle.solve"]),
+    )
+    source = inspect.getsource(structured_candidate)
+    for statement, packages, feature, helpers in advertised:
+        for seconds in (10, 60, 300):
+            data = helper_context(statement, packages, seconds=seconds)
+            assert data["structured_candidate_source"] == source
+            block = data["structured_helpers"]
+            assert block["feature"] == feature
+            assert block["helpers"] == [HELPER_NOTES[name] for name in helpers]
+            assert "main line" in block["advice"] and "your own incumbent" in block["advice"]
+            assert ("Name only 'vrp-craft'" in block["advice"]) == (feature == "fixed_route_shuttle")
+            assert "paste the self-contained structured_candidate_source" in data["instruction"]
+            # Bounded additions: the adapter source plus a few lines per helper.
+            assert all(len(note) <= 1100 for note in block["helpers"])
+            assert len(json.dumps(block)) + len(source) <= 8000
+        assert "structured_helpers" not in helper_context(statement, packages, stage="floor")
+        # The pasted adapter names no package import, so it passes the reply's dependency check.
+        reply_request = helper_request(statement, packages)
+        pasted = data["structured_candidate_source"] + "\n\n" + FLOOR
+        assert parse_reply(reply_request, {"request_id": reply_request["request_id"], "model": "m",
+                                           "source": pasted})[1] == pasted
+    for note, facts in ((HELPER_NOTES["lp_ip_craft.perishable.solve"], ("1.5% worse", "no bound", "ValueError")),
+                        (HELPER_NOTES["scheduling_craft.shuttle.solve"], ("17% worse", "None", "OR-Tools")),
+                        (HELPER_NOTES["vrp_craft.fixed_route.assign"], ("post-pass", "2.7%", "never made"))):
+        for fact in facts:
+            assert fact in note, fact
+    # Every other pin, or a missing pin, leaves the request free of helper names.
+    for statement, packages in (
+        (inventory, ["ortools==9.15.6755", "lp-ip-craft==0.39.0"]),
+        (inventory, ["ortools==9.15.6755", "lp-ip-craft==0.40.0"]),
+        (inventory, ["ortools==9.15.6755", "lp-ip-craft"]),
+        (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.2.0", "vrp-craft==0.6.2"]),
+        (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.3.0", "vrp-craft==0.6.2"]),
+        (shuttle, ["ortools==9.15.6755", "scheduling-craft", "vrp-craft"]),
+        (shuttle, ["scheduling-craft==0.4.0"]),
+        (shuttle, ["ortools==9.15.6755"]),
+    ):
+        message = helper_request(statement, packages)["messages"][1]["content"]
+        assert not names.search(message), (packages, names.findall(message))
+    # Helper pins on a task without the two features add nothing either.
+    plain = ["ortools==9.15.6755", "lp-ip-craft==0.41.0", "scheduling-craft==0.4.0",
+             "vrp-craft==0.7.0"]
+    message = request(packages=plain, stage="candidate", floor=FLOOR)["messages"][1]["content"]
+    assert not names.search(message)
 
 
 if __name__ == "__main__":
     run()
     test_api_guides()
+    test_structured_helpers()
     print("auto requests passed")

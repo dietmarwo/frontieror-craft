@@ -8,12 +8,13 @@ import re
 import sys
 
 import guide_policy
-from portfolio import package_declarations
+from portfolio import HELPER_ADVICE, HELPER_CALLS, HELPER_NOTES, SHUTTLE_HELPER_USAGE, package_declarations
 from worker_policy import policy
 
 import capabilities
 import craft_guides
 import flow
+import structured_candidate
 
 
 VERSION = 1
@@ -125,6 +126,13 @@ def _diagnostics(feedback, instances):
     return diagnostics
 
 
+def _advertised_helpers(strategies):
+    """Name the optional helpers whose calls the portfolio translations advertise."""
+    text = "\n".join(line for strategy in [strategies["primary"], *strategies["alternatives"]]
+                     for line in strategy.get("translation", ()) if isinstance(line, str))
+    return [name for name, call in HELPER_CALLS.items() if call in text]
+
+
 def build(task: dict, checker: str, instances: list[dict], profile: dict, portfolio: dict,
           packages: list[str], files: dict[str, str], framework: dict[str, str],
           stage: str, attempt: int, floor: str | None = None,
@@ -207,6 +215,24 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
                 " Use an API guide only if its model covers the full task, objective and units."
                 " Omit incompatible calls. Keep all third-party imports inside improve."
                 " Treat guide time and work caps as per-phase bounds under the shared search cutoff."
+            )
+        helpers = _advertised_helpers(strategies)
+        if helpers:
+            # Shipped as source, like native_mip_probe: assemble.py bundles no framework module.
+            context["structured_candidate_source"] = inspect.getsource(structured_candidate.structured_candidate)
+            inventory = "lp_ip_craft.perishable.solve" in helpers
+            context["structured_helpers"] = {
+                "feature": "perishable_scenario_tree" if inventory else "fixed_route_shuttle",
+                "advice": HELPER_ADVICE + ("" if inventory else " " + SHUTTLE_HELPER_USAGE),
+                "helpers": [HELPER_NOTES[name] for name in helpers],
+            }
+            context["instruction"] += (
+                " To try an advertised structured helper, paste the self-contained structured_candidate_source"
+                " function unchanged and call it inside improve with structured_helpers.feature, the instance and"
+                " your checked incumbent in the helper's format, your own validate(instance, answer) returning"
+                " feasible and computed_objective_value in the helper's objective units, the names of the helper"
+                " packages to try and an absolute monotonic deadline that leaves time for your own search; it"
+                " returns the incumbent unless a helper answer passes validate with a strictly lower objective_value."
             )
     system = SYSTEM
     if local_checker:

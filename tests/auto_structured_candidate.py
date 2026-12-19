@@ -90,6 +90,23 @@ class Adapter(unittest.TestCase):
             self.assertIs(self.inventory(seconds=0.05), self.inc)
         self.assertEqual(self.events, [('inventory', 'late')])
 
+    def test_source_is_self_contained(self):
+        # Generated solvers paste this source; a static import of an undeclared package would be rejected.
+        import ast
+        import inspect
+        tree = ast.parse(inspect.getsource(structured_candidate))
+        imported = {(node.module if isinstance(node, ast.ImportFrom) else alias.name).split('.')[0]
+                    for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom))
+                    for alias in node.names}
+        self.assertLessEqual(imported, set(sys.stdlib_module_names))
+        self.assertNotIn('framework', inspect.getsource(structured_candidate).split('"""')[-1])
+
+    def test_missing_entry_point(self):
+        with patch.dict(sys.modules, {'lp_ip_craft': ModuleType('lp_ip_craft'),
+                                      'lp_ip_craft.perishable': ModuleType('perishable')}):
+            self.assertIs(self.inventory(), self.inc)
+        self.assertEqual(self.events, [('inventory', 'unavailable')])
+
     def test_invalid_floor(self):
         self.inc['bad'] = True
         with self.assertRaises(ValueError):

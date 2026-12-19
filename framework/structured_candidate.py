@@ -9,9 +9,11 @@ def structured_candidate(feature, instance, incumbent, validate, packages, deadl
     portfolio.package_declarations(packages). The caller owns the model mapping,
     an independent validate(instance, answer) and the process-level timeout.
     A valid prior is required. Only strict improvements survive validation.
-    This function is self-contained for use in a generated solver.
+    This function is self-contained for use in a generated solver: it uses the
+    standard library only and imports the optional modules by name at run time.
     """
     from copy import deepcopy
+    from importlib import import_module
     import re
     from math import isfinite
     from numbers import Real
@@ -56,12 +58,11 @@ def structured_candidate(feature, instance, incumbent, validate, packages, deadl
             record(stage, 'expired')
             break
         try:
-            if stage == 'inventory':
-                from lp_ip_craft.perishable import solve as run
-            elif stage == 'dispatch':
-                from scheduling_craft.shuttle import solve as run
-            else:
-                from vrp_craft.fixed_route import assign as run
+            # Import by name, so the pasted source names no package that the request does not permit.
+            module, name = {'inventory': ('lp_ip_craft.perishable', 'solve'),
+                            'dispatch': ('scheduling_craft.shuttle', 'solve'),
+                            'assignment': ('vrp_craft.fixed_route', 'assign')}[stage]
+            run = getattr(import_module(module), name, None)
             if not callable(run):
                 record(stage, 'unavailable')
                 continue
