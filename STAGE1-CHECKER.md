@@ -7,3 +7,27 @@ The automatic workflow requests and selects a floor program. The standalone subm
 Every trial and archive preflight requires the original published checker to exit successfully and report JSON with `feasible: true`. An absent `computed_objective_value` records `feasibility-only` evidence. A field with a numeric value must match the floor's claim. False or malformed verdicts and null, boolean, nonfinite, or mismatched computed values fail the gate. The handoff identifies floor-only tasks and their observed objective evidence. The recommendation gate judges this task's stress logs as floor-only runs; its `cost` and yardstick still need independent evidence. A feasibility-only report leaves the objective as a solver claim and provides no basis for quality ranking.
 
 Use the organizer checker as downloaded. The submission workflow rejects rehearsal adapter reports. Use the standard strict workflow when the published checker supplies an objective on every successful report.
+
+## What the operator sees
+
+1. Run the ordinary starter intake. The JSON field `checker_intake` in the intake command and in `qualification.py prepare` summarizes each published checker. The source inspection never imports or executes it. It looks for serialized report keys in Python source up to 1 MiB. `field-referenced` means the key appears in a possible report, even if a branch sets it to null. `field-not-found` and `inconclusive` both need a real trial. Dynamic code, helper modules and mixed report shapes can defeat source analysis. No source hint changes task policy.
+2. Run the first floor through the normal workflow. Inspect `checker_runtime` in the automatic result or in `python -B framework/qualification.py status WORK`. The status command uses completed trial records with checked hashes. Each independently observed verdict has a `checker_status` in the trial rows. `unverified` means that no usable checker observation has been recorded.
+3. If `recommendation` is `stage1_floor_only`, inspect the objective formula and the original report. The recommendation requires a qualification deployment, at least one independently confirmed omission and no conflicting checker observations. It does not waive any other error. In particular, repair a slow or failing floor before relying on it. Set the task flag only in fresh inputs and prepare again. Confirm the resulting floor selection and its evidence in the handoff.
+4. A rejected proposal sometimes never reaches the output file. The local floor trial can submit that proposal separately to the original checker for diagnosis. When a supervised full candidate trial exits with code 1 and no solution, a local diagnostic floor replay can take up to 10 additional seconds plus the external check. Neither path changes a failed trial to a pass. Neither relies on messages printed by the solver. A crash, timeout or absent proposal alone cannot establish the checker contract.
+
+| Runtime observation | Meaning and action |
+|---|---|
+| `computed` | The checker recomputed the value and the published claim agrees. Keep normal selection. |
+| `missing-objective` | A feasible report omitted the canonical field. Review the recommendation above. |
+| `feasibility-only` | The explicitly enabled fallback accepted a missing field. No objective ranking is allowed. |
+| `null-objective`, `malformed-objective`, `objective-mismatch` | The field exists but is null, has the wrong type, or differs numerically. Investigate the checker and the submitted decisions. |
+| `contradictory-violations`, `malformed-violations` | A true feasibility verdict has a nonempty violations list or an invalid violations type. Reject the report. An absent list or an empty list is acceptable. |
+| `alternate-objective-key`, `invalid-reported-objective` | Inspect the actual schema. A similar key or an inconsistent echo of the claim is unsafe evidence for a downgrade. |
+| `malformed-report`, `malformed-verdict`, `invalid-claim`, `infeasible`, `rehearsal-adapter` | Resolve the indicated defect. Invalid JSON, duplicate keys and nonfinite JSON numbers are malformed. |
+| `mixed` | Inspect the per-status counts and trial rows. No automatic fallback recommendation. |
+
+## Numerical comparison
+
+The normal wrapper can replace the proposed claim with a finite checker recomputation and recheck the same decisions once. It will only publish on a consistent feasible verdict. The explicit floor-only path and external gate require equality when a computed value is present. No global absolute or relative tolerance is applied. Preserve required integer types, units, decision order and the checker's summation order. Never round an objective for display before submitting it. With sidecar assets compare the generated validator to the external checker on public instances.
+
+The assembled runtime and framework hashes changed. Keep older builds with their exact checkout for replay. Prepare a fresh profile, workspace, requests and lock for the new version.

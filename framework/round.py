@@ -19,6 +19,7 @@ from pathlib import Path
 
 from assemble import assemble
 import capabilities
+import checker_intake
 import flow
 import local_checker
 import stage1
@@ -148,7 +149,9 @@ def freeze(root, model):
 
 def framework_hashes():
     folder = Path(__file__).resolve().parent
-    return {name: flow.sha(folder / name) for name in ("flow.py", "assemble.py", "timing.py", "capabilities.py", "supervisor.py", "round.py", "local_checker.py", "stage1.py")}
+    modules = ("flow.py", "assemble.py", "timing.py", "capabilities.py", "supervisor.py",
+               "round.py", "local_checker.py", "stage1.py", "stage1_runtime.py", "checker_intake.py")
+    return {name: flow.sha(folder / name) for name in modules}
 
 
 def verify_record(root, manifest):
@@ -251,7 +254,41 @@ def runtime_report(log, limit, elapsed, *, legacy=False, floor_only=False, timin
             "soft_s": soft, "hard_s": hard, "exit_s": elapsed, "margin_s": limit - elapsed}
 
 
-def case(work, slug, name, seconds, checker, cause="full", *, resources=None):
+def _published_check(base, checker, original, inp, out, report, label, *,
+                     allow_missing=False, allow_rehearsal=False):
+    """Only independently rerun published checkers contribute checker diagnostics."""
+    require(out.is_file() and not out.is_symlink() and out.stat().st_size <= flow.MAX_OUTPUT_BYTES,
+            f"{label}: invalid checker input")
+    answer_hash = flow.sha(out)
+    solution = flow.read(out)
+    claim = solution.get("objective_value") if isinstance(solution, dict) else None
+    report.unlink(missing_ok=True)
+    _, _, stray = flow.run_limited(
+        [sys.executable, "-B", base / checker, "--instance_path", inp, "--solution_path", out,
+         "--result_path", report], report.parent, flow.CHECKER_SECONDS, label + " checker")
+    require(not stray and flow.sha(inp) == flow.sha(original) and flow.sha(out) == answer_hash,
+            f"{label}: checker left processes or modified trial files")
+    try:
+        if report.stat().st_size > flow.MAX_OUTPUT_BYTES:
+            raise ValueError("oversized checker report")
+        result = stage1.read_checker_report(report)
+    except (OSError, ValueError) as exc:
+        raise stage1.CheckerIssue("malformed-report") from exc
+    # A historical rehearsal may have its own computed value, but an
+    # adapter can never establish that a published field is missing.
+    allow_rehearsal = allow_rehearsal and isinstance(result, dict) and "computed_objective_value" in result
+    return stage1.checker_objective_report(result, claim, allow_missing=allow_missing,
+                                           allow_rehearsal=allow_rehearsal)
+
+
+def _trial_failure(name, limit, error):
+    row = {"instance": name, "limit": limit, "error": str(error)}
+    if isinstance(error, stage1.CheckerIssue):
+        row["checker_status"] = error.code
+    return row
+
+
+def case(work, slug, name, seconds, checker, cause="full", *, resources=None, deployed=False):
     base = work / "inputs" / slug
     algorithm = work / "algorithms" / slug / "solve.py"
     label = f"{slug}/{name}/{seconds:g}s/{cause}"
@@ -269,7 +306,34 @@ def case(work, slug, name, seconds, checker, cause="full", *, resources=None):
             command.extend(["--supervised-work", floor_work, "--soft-end", time.monotonic() + seconds, "--floor-only"])
         usage = tmp / "peak-kib"
         command = measure_command(command, usage)
-        elapsed, log, stray = flow.run_limited(command, algorithm.parent, seconds, label)
+        try:
+            elapsed, log, stray = flow.run_limited(command, algorithm.parent, seconds, label)
+        except flow.ProcessExit as error:
+            # A missing objective can stop the worker before publication. Use
+            # the unpublished proposal only to obtain a fresh checker verdict.
+            # Never trust solver stderr or turn the failed trial into a pass.
+            if (not checker or error.code != 1 or error.stray or out.exists()
+                    or flow.sha(inp) != flow.sha(original)):
+                raise
+            if cause == "floor":
+                proposal = floor_work / "checking.json"
+                if not floor_work.is_symlink() and proposal.is_file() and not proposal.is_symlink():
+                    _published_check(base, checker, original, inp, proposal, report, label)
+            elif cause == "candidate":
+                # A full run cleans up its private worker files. A slow floor
+                # may only have reached the checker there. One bounded local
+                # floor replay can recover the diagnosis, never a selection.
+                with algorithm.open("rb") as source:
+                    supervised = source.readline(160).startswith(b'"""Fixed runtime copied into each standalone')
+                if supervised:
+                    try:
+                        case(work, slug, name, min(10, seconds), checker, "floor",
+                             resources=resources, deployed=deployed)
+                    except stage1.CheckerIssue:
+                        raise
+                    except (ValueError, OSError, KeyError):
+                        pass
+            raise
         require(elapsed < seconds and not stray and out.is_file(), f"{label}: late, orphaned or missing solution")
         require(flow.sha(inp) == flow.sha(original), f"{label}: modified input")
         answer = flow.read(out)
@@ -286,26 +350,15 @@ def case(work, slug, name, seconds, checker, cause="full", *, resources=None):
             require(audit is not None or (isinstance(objective, (int, float))
                     and not isinstance(objective, bool) and math.isfinite(objective)), f"{label}: invalid objective")
         if checker:
-            answer_hash = flow.sha(out) if stage1_floor else None
-            _, _, checker_stray = flow.run_limited(
-                [sys.executable, "-B", base / checker, "--instance_path", inp, "--solution_path", out,
-                 "--result_path", report], tmp, 60, label + " checker")
-            if stage1_floor:
-                require(not checker_stray and flow.sha(inp) == flow.sha(original) and flow.sha(out) == answer_hash,
-                        f"{label}: checker left processes or modified trial files")
-                try:
-                    objective_evidence = stage1.checker_objective_report(
-                        stage1.read_checker_report(report), objective, allow_missing=True)
-                except ValueError as error:
-                    raise ValueError(f"{label}: {error}") from error
-            else:
-                result = flow.read(report)
-                require(result.get("feasible") is True and result.get("computed_objective_value") == objective,
-                        f"{label}: independent checker rejected output")
+            objective_evidence = _published_check(
+                base, checker, original, inp, out, report, label,
+                allow_missing=stage1_floor, allow_rehearsal=not (stage1_floor or deployed))
         row = {"instance": name, "limit": seconds, "elapsed_s": elapsed,
                "peak_process_kib": int(usage.read_text()) if usage.is_file() else None,
                "objective": objective if audit is None else audit["claimed_objective"],
                "independent_checker": bool(checker), "log": log}
+        if checker:
+            row["checker_status"] = objective_evidence
         if stage1_floor:
             row["objective_evidence"] = objective_evidence
         if audit is not None:
@@ -342,7 +395,7 @@ def preflight(work):
                 try:
                     values.append(case(work, slug, name, limit, checker, resources=lock.get(local_checker.RESOURCE_FIELD)))
                 except (ValueError, OSError, KeyError, SyntaxError) as error:
-                    values.append({"instance": name, "limit": limit, "error": str(error)})
+                    values.append(_trial_failure(name, limit, error))
         rows[slug] = values
         summary = ", ".join(
             f"{x['instance']} {x['limit']}s {x['elapsed_s']:.2f}s/{x['peak_process_kib']}KiB"
@@ -366,7 +419,11 @@ def starter_intake(data, root, *, checkerless=False, synthetic=None):
         stage = Path(directory)
         _starter_intake(data, stage, checkerless, synthetic)
         require(not target.exists() and not target.is_symlink(), "Intake destination already exists")
+        audit = {slug: checker_intake.inspect_source(stage / "inputs" / slug / checker)
+                 for slug in slugs(stage)
+                 if (checker := flow.read(stage / "inputs" / slug / "task.json").get("checker"))}
         (stage / "inputs").rename(target)
+    return audit
 
 
 def _starter_intake(data, root, checkerless, synthetic):
@@ -553,9 +610,9 @@ def check_source(root, slug, path, floor=False):
             for limit in ([min(1, .1 * official)] if floor else sorted({official, 10})):
                 try:
                     results.append(case(tmp, slug, name, limit, checker, "floor" if floor else "candidate",
-                                        resources=resources))
+                                        resources=resources, deployed=(root / "automation/deployment.json").is_file()))
                 except (OSError, ValueError, KeyError) as error:
-                    results.append({"instance": name, "limit": limit, "error": str(error)})
+                    results.append(_trial_failure(name, limit, error))
         save(path.parent / "tests.json", results)
         return results
 
@@ -930,7 +987,8 @@ def main(argv=None):
     command.add_argument("--text", action="store_true")
     args = parser.parse_args(argv)
     if args.mode == "intake":
-        starter_intake(args.data, args.root, checkerless=args.checkerless, synthetic=args.synthetic)
+        audit = starter_intake(args.data, args.root, checkerless=args.checkerless, synthetic=args.synthetic)
+        print(json.dumps({"checker_intake": audit}, indent=2, sort_keys=True))
     elif args.mode == "freeze":
         lock = freeze(args.root, args.model)
         print(f"Frozen {len(lock['problems'])} problem responses")

@@ -4,6 +4,7 @@ from pathlib import Path
 import time
 
 import choose
+import checker_intake
 import classify
 import emit
 import flow
@@ -188,6 +189,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
     resources = local_checker.configured_resources(root) if local_checker.enabled(task) else None
     passed = {}
     floor = None
+    observations = []
     for stage in ("floor", "candidate"):
         if stage == "candidate" and floor_only:
             break
@@ -200,7 +202,8 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                                           decision["files"], decision["framework"],
                                           stage, attempt, floor, failures)
             if binding:
-                image = flow.read(root / "automation/deployment.json")["config"]["image"]
+                deployment = flow.read(root / "automation/deployment.json")
+                image = deployment["config"]["image"]
                 request["messages"][0]["content"] += (
                     f" Target algorithm image {image}. Maintain compatibility with the Python 3.12 operator."
                 )
@@ -227,6 +230,10 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                 require((here / "result.json").is_file(), "Run the pending evaluation first")
             record = trial(root, slug, here, request, readonly or recording)
             rows = record["tests"]
+            if binding and task.get("checker"):
+                observations.extend(rows)
+                summary["checker_runtime"] = checker_intake.assessment(
+                    observations, deployment["stage"], floor_only=stage1_floor)
             alternatives[stage] = rows
             if choose.choose(task, {stage: rows}, resources=resources)["winner"] == stage:
                 passed[stage] = here.name

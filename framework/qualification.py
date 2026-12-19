@@ -9,6 +9,7 @@ import tempfile
 
 import auto
 import automation
+import checker_intake
 import deployment
 import flow
 import guide_policy
@@ -23,8 +24,12 @@ def prepare(root, config, stage, number, slugs, attempts=2):
     require(type(attempts) is int and 1 <= attempts <= 5, "Invalid attempt cap")
     automation.plain_tree(root / "inputs")
     tasks = deployment.roster(root, stage, slugs)
+    intake = {}
     for slug in tasks:
-        automation.read_problem(root, slug)
+        task, _, _ = automation.read_problem(root, slug)
+        base = root / "inputs" / slug
+        if task.get("checker"):
+            intake[slug] = checker_intake.inspect_source(base / task["checker"])
     record = {"stage": stage, "round": number, "config": config, "tasks": tasks}
     directory = root / "automation"
     require(not directory.exists() and not directory.is_symlink(), "Prepare a fresh workspace")
@@ -34,7 +39,7 @@ def prepare(root, config, stage, number, slugs, attempts=2):
         save(stage_dir / "settings.json", {"packages": config["packages"], "attempts": attempts,
                                           "deployment_sha256": flow.digest(record)})
         stage_dir.rename(directory)
-    return {"deployment_sha256": flow.digest(record), "tasks": len(slugs)}
+    return {"deployment_sha256": flow.digest(record), "tasks": len(slugs), "checker_intake": intake}
 
 
 def progress(root):
@@ -45,16 +50,28 @@ def progress(root):
     for slug in record["tasks"]:
         folder = root / "automation" / slug
         state = {"floor": False, "pending": [], "errors": []}
+        observations = []
         for file in sorted(folder.glob("*-*/request.json")):
             trial = file.parent
             if not (trial / "reply.json").exists():
                 state["pending"].append(flow.read(file)["request_id"])
             elif (trial / "result.json").exists():
-                rows = flow.read(trial / "result.json")["tests"]
+                result = trial / "result.json"
+                rows = flow.read(result)["tests"]
+                if (trial / "checked.json").exists():
+                    require(flow.read(trial / "checked.json")["result_sha256"] == flow.sha(result),
+                            f"{slug}: changed trial evidence")
+                    observations.extend(rows)
                 errors = [row["error"] for row in rows if "error" in row]
                 state["errors"].extend(errors)
                 if trial.name.startswith("floor-") and rows and not errors:
                     state["floor"] = True
+        base = root / "inputs" / slug
+        task = flow.read(base / "task.json")
+        if task.get("checker"):
+            state["checker_intake"] = checker_intake.inspect_source(base / task["checker"])
+            state["checker_runtime"] = checker_intake.assessment(
+                observations, record["stage"], floor_only=flow.stage1_floor_only(task))
         if (folder / "selected.json").exists():
             state["selected"] = automation.process(root, slug, settings, readonly=True)["selected"]
         states[slug] = state

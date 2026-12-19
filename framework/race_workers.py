@@ -17,6 +17,7 @@ import time
 
 import flow
 import round as round_workflow
+import stage1
 from supervisor import elapsed_targets
 
 
@@ -228,11 +229,6 @@ def _worker(work, slug, instance, limit, checker, cpus):
             flow.check(path.stat().st_size <= flow.MAX_OUTPUT_BYTES, f"oversized {path.name}")
             value = read(path)
             flow.check(isinstance(value, dict), f"invalid {path.name}")
-            if path.name == "check.json":
-                diagnostics["independent_checker"] = True
-                objective = value.get("computed_objective_value")
-                flow.check(type(objective) in (int, float) and math.isfinite(objective),
-                           "independent checker supplied no finite objective")
             return value
 
         # These overrides are scoped to this disposable worker interpreter.
@@ -243,6 +239,9 @@ def _worker(work, slug, instance, limit, checker, cpus):
                 "peak_process_kib": max(result["peak_process_kib"] or 0, diagnostics["peak_process_kib"] or 0) or None}
     except (KeyError, OSError, ValueError, TypeError, OverflowError) as error:
         message = str(error).split("\n", 1)[0][:flow.DIAGNOSTIC_CHARS]
+        if isinstance(error, stage1.CheckerIssue):
+            diagnostics["independent_checker"] = error.code != "malformed-report"
+            return dict(_failure(cpus, message, **diagnostics), checker_status=error.code)
         return _failure(cpus, message, **diagnostics)
 
 

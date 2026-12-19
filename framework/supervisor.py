@@ -182,10 +182,6 @@ def _parent(args):
         return 0
 
 
-def _objective(value):
-    return type(value) in (float, int) and math.isfinite(value)
-
-
 def _child(args):
     work = args.supervised_work
     incumbent = work / "incumbent.json"
@@ -237,7 +233,7 @@ def _child(args):
                         raise
         finally:
             sys.argv = previous
-        return json.loads(report.read_bytes())
+        return read_checker_report(report)
 
     def publish(answer):
         nonlocal best, published, logged_at, first, last
@@ -245,16 +241,17 @@ def _child(args):
             candidate = dict(answer)
             candidate.setdefault("objective_value", 0)
             result = check(candidate)
+            # A wrong claim can itself cause infeasibility. Preserve the one
+            # correction and recheck, but never repair a contradictory verdict.
+            if not isinstance(result, dict) or result.get("feasible") is not False:
+                check_verdict(result)
             objective = result.get("computed_objective_value")
-            if not _objective(objective):
-                _log("rejected", reason="checker supplied no finite objective")
-                return False
-            if candidate["objective_value"] != objective or result.get("feasible") is not True:
+            if not finite_objective(objective):
+                checker_objective_report(result, candidate["objective_value"], allow_rehearsal=True)
+            if candidate["objective_value"] != objective or not result["feasible"]:
                 candidate["objective_value"] = objective
                 result = check(candidate)
-            if result.get("feasible") is not True or result.get("computed_objective_value") != objective:
-                _log("rejected", reason="checker rejected candidate")
-                return False
+            checker_objective_report(result, objective, allow_rehearsal=True)
             if best is not None and (
                 (_SENSE == "minimize" and objective >= best)
                 or (_SENSE == "maximize" and objective <= best)
