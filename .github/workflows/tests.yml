@@ -27,6 +27,7 @@ jobs:
           python -B tests/runtime_policy.py
           python -B tests/test_phase_trace.py
           python -B tests/test_first_upload.py
+          python -B tests/test_recommend.py
           python -B tests/test_vrpddp_panels.py
           python -B tests/test_vrpddp_fragments.py
           python -B tests/test_vrpddp_exchanges.py
@@ -56,6 +57,7 @@ jobs:
           python -B tests/auto_workflow.py
           python -B tests/auto_batch.py
           python -B tests/test_qualification.py
+          python -B tests/test_testing_probe.py
           python -B tests/test_checker_contract.py
       - name: Checkerless intake and independent local checker
         run: |

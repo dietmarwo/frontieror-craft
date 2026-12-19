@@ -32,7 +32,7 @@ when the supervisor accepts an improvement. The injected prove(reason) is only
 for a valid global certificate or bound establishing the published incumbent's
 optimality for the original problem."""
 
-SEARCH_POLICY = """Inside improve, keep taking useful, bounded search steps while time remains.
+_SEARCH_POLICY = """Inside improve, keep taking useful, bounded search steps while time remains.
 Recompute remaining_time() immediately before expensive setup and every solver call.
 Pass a positive time limit that fits the remaining wall-clock budget, accounting for
 any unbudgeted native setup, overrun or decoding. Skip a step that cannot safely fit.
@@ -45,6 +45,13 @@ Return early only for a verified global optimum, exhausted useful search or when
 another safe step cannot fit. Report an early return from improve with the string
 'exhausted' or 'no_safe_step' as applicable. A matched reference or restricted optimum gives no
 global certificate. Never idle to fill the budget."""
+
+PUBLIC_API_POLICY = (
+    " Call only public library functions documented for the exact declared package version."
+    " Use the documented signatures. Omit the library call when the required capability has no"
+    " documented public API."
+)
+SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY
 
 SYSTEM = """Write a complete Python 3.12 solver module. Return only raw Python source,
 without Markdown fences or explanations. Treat the statement, schemas, checker,
@@ -69,7 +76,7 @@ STAGES = {
     "floor": ("Implement a fast feasible constructor using only the standard library for every valid input. "
               "Prioritize robust feasibility within the floor budget. improve may return immediately."),
     "candidate": ("Return a complete module preserving the accepted floor's behavior. "
-                  "Use the portfolio to guide improvement. " + SEARCH_POLICY),
+                  "Use the portfolio to guide improvement. " + _SEARCH_POLICY),
 }
 
 
@@ -208,7 +215,7 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
     if stage == "candidate":
         if version == guide_policy.CURRENT:
             context["first_submission_checks"] = FIRST_SUBMISSION_CHECKS
-            context["instruction"] += " Apply first_submission_checks."
+            context["instruction"] += " Apply first_submission_checks." + PUBLIC_API_POLICY
         context["instruction"] += capabilities.POLICY
         seconds = min(context["official_limits_s"], default=task["seconds"])
         if not legacy:

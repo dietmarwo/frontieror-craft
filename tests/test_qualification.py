@@ -28,12 +28,30 @@ def profile(version="1.15.1"):
     return deployment.profile(report, "python-3.14", [f"highspy=={version}"], "b" * 40)
 
 
+QUALIFICATION_LIMITS = {
+    **dict.fromkeys(("case_00", "case_01", "case_02", "case_03"), 10),
+    **dict.fromkeys(("case_05", "case_06", "case_07"), 60),
+    **dict.fromkeys(("case_10", "case_11", "case_12"), 300),
+}
+
+
+def retain_slugs(root, slugs):
+    for task in (root / "inputs").iterdir():
+        if task.name not in slugs:
+            shutil.rmtree(task)
+
+
+def populate_qualification(root):
+    populate(root)
+    retain_slugs(root, QUALIFICATION_LIMITS)
+
+
 class Qualification(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / "round"
-        populate(self.root)
+        populate_qualification(self.root)
         self.slugs = sorted(p.name for p in (self.root / "inputs").iterdir())
 
     def test_complete_roster(self):
@@ -44,7 +62,7 @@ class Qualification(unittest.TestCase):
         with self.assertRaises(ValueError):
             q.prepare(self.root, config, "qualification", 5, self.slugs)
         record = q.prepare(self.root, config, "qualification", 1, self.slugs)
-        self.assertEqual(record["tasks"], 15)
+        self.assertEqual(record["tasks"], 10)
         self.assertEqual(q.progress(self.root)["deployment_sha256"], record["deployment_sha256"])
         with self.assertRaises(ValueError):
             auto.settings_for(self.root, packages=[])
@@ -53,6 +71,28 @@ class Qualification(unittest.TestCase):
         (self.root / "inputs/case_00/sample-5.json").write_text("{}")
         with self.assertRaises(ValueError):
             auto.settings_for(self.root)
+
+    def test_wrong_qualification_sizes(self):
+        for count in (9, 11, 15):
+            root = self.root.parent / f"round-{count}"
+            populate(root)
+            slugs = sorted(p.name for p in (root / "inputs").iterdir())[:count]
+            retain_slugs(root, slugs)
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "exactly 10 tasks"):
+                q.prepare(root, profile(), "qualification", 1, slugs)
+            self.assertFalse((root / "automation").exists())
+
+    def test_final_uses_announced_roster(self):
+        retain_slugs(self.root, self.slugs[:1])
+        slug = self.slugs[0]
+        task_path = self.root / "inputs" / slug / "task.json"
+        task = flow.read(task_path)
+        (task_path.parent / task.pop("checker")).unlink()
+        task["seconds"] = 120
+        flow.save(task_path, task)
+        record = q.prepare(self.root, profile(), "final", 1, [slug])
+        self.assertEqual(record["tasks"], 1)
+        self.assertEqual(set(q.progress(self.root)["tasks"]), {slug})
 
     def test_unresolved_or_changed(self):
         config = profile()
@@ -151,7 +191,7 @@ class Qualification(unittest.TestCase):
             "def improve(instance, start, deadline, publish):\n    pass\n"
         )
         config = profile()
-        expected_slugs = [f"case_{i:02}" for i in range(15)]
+        expected_slugs = sorted(QUALIFICATION_LIMITS)
         self.assertEqual(self.slugs, expected_slugs)
         prepared = q.prepare(self.root, config, "qualification", 1, self.slugs, attempts=1)
         deployed = flow.read(self.root / "automation/deployment.json")
@@ -184,7 +224,7 @@ class Qualification(unittest.TestCase):
         verified = auto.build(self.root, bundle)
         self.assertEqual(auto.verify(bundle), verified)
         handoff = q.handoff(bundle)
-        self.assertEqual(handoff["problems"], 15)
+        self.assertEqual(handoff["problems"], 10)
         self.assertTrue(handoff["risks"][slug]["retained_floor"])
         self.assertTrue(handoff["risks"][slug]["errors"])
         self.assertEqual(handoff["deployment_sha256"], prepared["deployment_sha256"])
@@ -197,12 +237,12 @@ class Qualification(unittest.TestCase):
         self.assertEqual(handoff["archive_sha256"], flow.sha(archive))
         lock = flow.read(bundle / "frozen/round-lock.json")
         evidence = flow.read(bundle / "replay/preflight.json")["problems"]
-        self.assertEqual(sum(map(len, evidence.values())), 50)
+        self.assertEqual(sum(map(len, evidence.values())), 32)
         self.assertEqual(sorted(evidence), expected_slugs)
         self.assertEqual(sorted(handoff["tasks"]), expected_slugs)
         with zipfile.ZipFile(archive) as zf:
             self.assertEqual(set(zf.namelist()), {f"{s}/solve.py" for s in expected_slugs})
-            for index, name in enumerate(expected_slugs):
+            for name in expected_slugs:
                 item = handoff["tasks"][name]
                 frozen = bundle / "frozen"
                 generation = frozen / "generation" / f"{name}.py"
@@ -214,7 +254,7 @@ class Qualification(unittest.TestCase):
                 self.assertEqual(request["framework"], automation.framework())
                 self.assertEqual(request[guide_policy.FIELD], guide_policy.CURRENT)
                 task = flow.read(frozen / "inputs" / name / "task.json")
-                seconds = (10, 60, 300)[index // 5]
+                seconds = QUALIFICATION_LIMITS[name]
                 names = {"sample-5.json", "sample-7.json"}
                 self.assertEqual(item["limits"], dict.fromkeys(names, seconds))
                 self.assertEqual(len(evidence[name]), len(names) * len({10, seconds}))
@@ -238,6 +278,8 @@ class Qualification(unittest.TestCase):
             ({"archive_sha256": "0" * 64}, "different archive"),
             ({"problems": result["problems"][:-1]}, "all problem rows exactly once"),
             ({"problems": result["problems"] + result["problems"][:1]}, "all problem rows exactly once"),
+            ({"problems": result["problems"][:-1] + [{"slug": "unexpected"}]},
+             "all problem rows exactly once"),
         ):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 q.after(bundle, result | change, installed, destination)
@@ -262,7 +304,7 @@ class Qualification(unittest.TestCase):
             shutil.rmtree(copy)
 
         copy = base / "different-profile"
-        populate(copy)
+        populate_qualification(copy)
         distinct = q.prepare(copy, profile("1.16.0"), "qualification", 1, expected_slugs)
         self.assertNotEqual(distinct["deployment_sha256"], prepared["deployment_sha256"])
         self.assertEqual(flow.inventory(bundle), inventory)
@@ -270,19 +312,31 @@ class Qualification(unittest.TestCase):
 
     def test_fails_closed_before_generation(self):
         base = self.root.parent
-        for tag, mutate, message in (
-            ("missing", lambda root, slugs: slugs.pop(), "roster differs"),
-            ("duplicate", lambda root, slugs: slugs.append(slugs[0]), "roster differs"),
-            ("checker", lambda root, slugs: (root / "inputs/case_00/checker.py").unlink(),
-             "requires organizer instances and checker"),
+        for tag, slugs in (
+            ("missing", self.slugs[:-1]),
+            ("duplicate", self.slugs[:-1] + self.slugs[:1]),
+            ("different", self.slugs[:-1] + ["unexpected"]),
         ):
-            copy = base / tag
-            shutil.copytree(self.root, copy)
-            slugs = self.slugs.copy()
-            mutate(copy, slugs)
-            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, message):
-                q.prepare(copy, profile(), "qualification", 1, slugs)
-            self.assertFalse((copy / "automation").exists())
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "roster differs"):
+                q.prepare(self.root, profile(), "qualification", 1, slugs)
+            self.assertFalse((self.root / "automation").exists())
+
+        missing_checker = base / "missing-checker"
+        shutil.copytree(self.root, missing_checker)
+        (missing_checker / "inputs/case_00/checker.py").unlink()
+        with self.assertRaisesRegex(ValueError, "requires organizer instances and checker"):
+            q.prepare(missing_checker, profile(), "qualification", 1, self.slugs)
+        self.assertFalse((missing_checker / "automation").exists())
+
+        for changes, message in (({"slug": "unexpected"}, "Mismatched slug"),
+                                 ({"limits": {"sample-5.json": 120}}, "unexpected time limit")):
+            task_path = self.root / "inputs/case_00/task.json"
+            task = flow.read(task_path)
+            flow.save(task_path, task | changes)
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
+                q.prepare(self.root, profile(), "qualification", 1, self.slugs)
+            self.assertFalse((self.root / "automation").exists())
+            flow.save(task_path, task)
 
         q.prepare(self.root, profile(), "qualification", 1, self.slugs)
         for tag, path, changes, message in (

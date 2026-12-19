@@ -26,6 +26,22 @@ def backends(plan):
 
 
 class PortfolioTests(unittest.TestCase):
+    def test_reviewed_environment_extra(self):
+        pin = 'PyJobShop==0.0.9'
+        self.assertEqual(portfolio.package_declarations([pin]), {'pyjobshop': '0.0.9'})
+        for bad in (['pyjobshop'], ['pyjobshop==0.0.10'], [pin, pin.lower()], ['unlisted==0.0.9']):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                portfolio.package_declarations(bad)
+        for packages in (
+            ['lp-ip-craft==0.41.0', 'vrp-craft==0.7.0', 'scheduling-craft==0.4.0'],
+            ['lp-ip-craft==0.39.0', 'vrp-craft==0.6.2', 'scheduling-craft==0.2.0'],
+        ):
+            packages += ['pyvrp==0.14.1', 'ortools==9.15.6755', 'highspy==1.15.1']
+            task = profile('scheduling', 'job_shop')
+            self.assertEqual(backends(select(task, packages, 60)),
+                             backends(select(task, packages + [pin], 60)))
+
+
     def test_perishable_dispatch_contract(self):
         statement = (
             'Plan procurement for bakery stock on a scenario tree. Use FEFO against sampled demand. '

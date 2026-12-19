@@ -8,6 +8,7 @@ import guide_policy
 import local_checker
 import portfolio
 from round import input_files, require
+import testing_probe
 
 
 def canonical(name):
@@ -19,7 +20,20 @@ def framework_files():
     return {p.name: flow.sha(p) for p in sorted(directory.glob("*.py"))}
 
 
-def profile(report, image, image_pins, revision):
+def probe_profile(stage, plans):
+    """Bind reviewed testing plans to their task slugs in a deployment profile."""
+    require(stage == "testing", "Deployment probes require the testing stage")
+    by_slug = {}
+    for value in plans:
+        plan = testing_probe.validate(value)
+        slug = plan["slug"]
+        require(slug not in by_slug, f"Duplicate testing probe for {slug}")
+        by_slug[slug] = plan
+    require(bool(by_slug), "Provide at least one testing probe")
+    return by_slug
+
+
+def profile(report, image, image_pins, revision, *, stage=None, testing_probes=None):
     """Reduce a clean pip install report to portable provenance, omitting URLs."""
     env = report["environment"]
     require(env["implementation_name"] == "cpython" and env["sys_platform"] == "linux"
@@ -47,14 +61,22 @@ def profile(report, image, image_pins, revision):
             "Every declared image pin must match an explicit resolution")
     pins = sorted(f"{k}=={v}" for k, v in direct.items())
     portfolio.package_declarations(pins)
-    return {"version": 1, guide_policy.FIELD: guide_policy.CURRENT, "image": image, "python": env["python_full_version"],
-            "base_revision": revision, "framework": framework_files(),
-            "packages": pins, "image_packages": sorted(f"{k}=={v}" for k, v in provided.items()),
-            "extras": [p for p in pins if p.partition("==")[0] not in provided], "wheels": wheels,
-            local_checker.RESOURCE_FIELD: local_checker.resource_policy(local_checker.DEFAULT_RESOURCES)}
+    config = {"version": 1, guide_policy.FIELD: guide_policy.CURRENT, "image": image,
+              "python": env["python_full_version"], "base_revision": revision,
+              "framework": framework_files(), "packages": pins,
+              "image_packages": sorted(f"{k}=={v}" for k, v in provided.items()),
+              "extras": [p for p in pins if p.partition("==")[0] not in provided], "wheels": wheels,
+              local_checker.RESOURCE_FIELD: local_checker.resource_policy(local_checker.DEFAULT_RESOURCES)}
+    if testing_probes is not None:
+        config[testing_probe.FIELD] = probe_profile(stage, testing_probes)
+    return config
 
 
-def validate(config):
+def validate(config, *, stage=None):
+    if testing_probe.FIELD in config:
+        plans = config[testing_probe.FIELD]
+        require(isinstance(plans, dict) and plans == probe_profile(stage, plans.values()),
+                "Testing probe slugs must match the deployment profile")
     guide_policy.require_current(config)
     local_checker.resource_policy(config.get(local_checker.RESOURCE_FIELD, local_checker.DEFAULT_RESOURCES))
     require(config["version"] == 1 and config["framework"] == framework_files(),
@@ -81,7 +103,7 @@ def roster(root, stage, slugs):
             "Input roster differs from the expected round slugs")
     require(stage in ("qualification", "final"), "Unknown stage")
     if stage == "qualification":
-        require(len(actual) == 15, "Qualification requires all 15 tasks")
+        require(len(actual) == 10, "Stage 1 qualification requires exactly 10 tasks")
     tasks = {}
     for slug in actual:
         folder = root / "inputs" / slug

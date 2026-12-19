@@ -14,7 +14,7 @@ import tempfile
 import time
 import urllib.request
 import zipfile
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 from assemble import assemble
@@ -27,6 +27,8 @@ import requests_auto
 ROOT = Path(__file__).resolve().parents[1]
 FORMAT = 1
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
+EST = timezone(timedelta(hours=-5), "EST")
+QUALIFICATION_START_DAYS = (4, 11, 18, 25)
 
 
 def timestamp():
@@ -664,24 +666,48 @@ def submission_api():
     return api
 
 
+def submission_slot(instant):
+    """Return the local round and upload date for an admitted instant."""
+    require(instant.utcoffset() is not None, "Submission clock must have a time zone")
+    est = instant.astimezone(EST)
+    if (est.year, est.month) == (2027, 1):
+        for number, first in enumerate(QUALIFICATION_START_DAYS, 1):
+            if first <= est.day < first + 5:
+                return number, est.date()
+        return None
+    if instant.astimezone(UTC).hour >= 5:
+        return None, est.date()
+    return None
+
+
+def check_submission_portal(api, problems):
+    me = api.me()
+    require(me.get("submissions_left_today", 0) > 0, "No submissions left today")
+    require(set(problems) == {p["slug"] for p in api.problems()}, "Current round coverage differs")
+    return me.get("stage"), me.get("round")
+
+
 def submit(work, image, requirements, api, confirm=input, now=None, wait=time.sleep, attempts=180):
     require(image in {"python-3.12", "python-3.14"}, "Unsupported submission image")
     require(not requirements or all(re.fullmatch(r"[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+", p)
                                     for p in requirements.splitlines()), "Extra packages must be pinned")
     clock = now or (lambda: datetime.now(UTC))
-    require(5 <= clock().astimezone(UTC).hour < 24, "Outside submission window")
+    slot = submission_slot(clock())
+    require(slot is not None, "Outside submission window")
     lock, archive = package(work)
     report = preflight(work)
     require(report["passed"] and report["lock_sha256"] == flow.sha(work / "round-lock.json"), "Preflight unavailable or stale")
-    me = api.me()
-    require(me.get("submissions_left_today", 0) > 0, "No submissions left today")
-    require(set(lock["problems"]) == {p["slug"] for p in api.problems()}, "Current round coverage differs")
+    portal_round = check_submission_portal(api, lock["problems"])
+    require(submission_slot(clock()) == slot, "Submission window changed")
     archive_hash = digest(archive)
     phrase = f"yes {archive_hash[:12]}"
     question = f"Submit {archive_hash} in {image}, packages {requirements or '(none)'}? Type {phrase}: "
     require(confirm(question).strip() == phrase, "Submission declined")
-    require(5 <= clock().astimezone(UTC).hour < 24, "Submission window changed")
+    require(submission_slot(clock()) == slot, "Submission window changed")
     require(package(work) == (lock, archive), "Algorithms changed after confirmation")
+    require(check_submission_portal(api, lock["problems"]) == portal_round,
+            "Portal stage or round changed after confirmation")
+    require(submission_slot(clock()) == slot, "Submission window changed")
     queued = api.submit_main(archive, image, requirements, acknowledge_missing=False)
     submission_id = queued["id"]
     records = ledger(work)

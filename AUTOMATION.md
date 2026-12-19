@@ -77,7 +77,7 @@ python -m pip install --only-binary=:all: --report resolved.json -r all-pins.txt
 python -m pip check
 ```
 
-Use the Python 3.12 operator for the rest of the workflow. Set `BASE` to the full framework base commit and keep any local source patch with the record. The configuration includes a hash of every framework Python module. This example assumes four reviewed image pins. The remaining direct pins become the extra package lines. Use only supported planner declarations. Keep raw pip reports private since they may include index URLs.
+Use the Python 3.12 operator for the rest of the workflow. Set `BASE` to the full framework base commit and keep any local source patch with the record. The configuration includes a hash of every framework Python module. This example assumes four reviewed image pins. The remaining direct pins become the extra package lines. Use only supported planner declarations. The exact extra `pyjobshop==0.0.9` can be recorded in the deployment and installed-version receipt. It adds no solver strategy. Keep raw pip reports private since they may include index URLs.
 
 ```sh
 python -B framework/qualification.py profile resolved.json --image python-3.14 \
@@ -92,7 +92,7 @@ python -B framework/auto.py --root "$work" run
 python -B framework/qualification.py status "$work"
 ```
 
-Copy the expected slugs from the round announcement, one per line. Qualification checks all 15, the organizer checkers and the 10, 60 or 300 second limits. For a final use the checkerless intake below if appropriate, then prepare with `--stage final --round 1` and that stage's roster. Record checker replies before solving. For a rollback, repeat intake and preparation in a fresh directory with its own complete profile. Regenerate requests from that configuration. An existing selection stays fixed.
+For Stage 1, copy the 10 expected slugs from the authenticated round announcement, one per line. Qualification requires the exact announced roster with one directory per slug, organizer instances and checkers, and per-instance limits of 10, 60 or 300 seconds. For a final use the checkerless intake below if appropriate, then prepare with `--stage final --round 1` and that stage's roster. Record checker replies before solving. For a rollback, repeat intake and preparation in a fresh directory with its own complete profile. Regenerate requests from that configuration. An existing selection stays fixed.
 
 Serve pending floor requests first. Follow the chat recording procedure above for every revision, including seed changes. Review the reported errors and the matching rationale in each plan. Resolve missing checked floors before answering improvement requests. Record the quota and current stage separately from the archive. The offline commands have no portal access.
 
@@ -101,7 +101,7 @@ python -B framework/auto.py --root "$work" build "$bundle"
 python -B framework/qualification.py handoff "$bundle" > handoff.json
 ```
 
-Use a fresh bundle directory. Keep its lock, frozen inputs and responses, decision records and replay together with the operator environment, methodology notes and source. Only the reviewed `replay/candidate.zip` is the candidate archive. The handoff includes its digest, package lines, per-task source identities and risks. Review the real round, counter and remaining time before any separately authorized submission. Keep authorization, credentials and private inputs outside public artifacts.
+Use a fresh bundle directory. Keep its lock, frozen inputs and responses, decision records and replay together with the operator environment, methodology notes and source. The build produces `replay/candidate.zip` for evaluation. Before recommending it for upload, complete the [recommendation gate](#recommend-an-archive). The handoff includes the recommendation receipt, archive digest, package lines, per-task source identities and risks. Review the real round, counter and remaining time before any separately authorized submission. Keep authorization, credentials and private inputs outside public artifacts.
 
 After a submission, use an existing ledger entry with a full `id`, UTC `at`, `archive_sha256` and all rows under `result.problems`. The installed package file lists the complete environment, image packages included, with one resolved name==version per line, for example from `python -m pip list --format=freeze`. The receipt compares every declared pin by normalized name and exact version. It is always written; a missing, duplicate or different pin returns exit status 1, so a corrected retry needs a new destination. Write a new private receipt outside the bundle. A bundle built with an older framework needs that framework's checkout.
 
@@ -123,7 +123,7 @@ use PR 19 behavior when they contain `match_audit` and the earlier behavior
 otherwise. Reconstruct a historical request with its recorded inputs and source
 hashes. A different checkout, version or resource policy requires a fresh
 workspace. Run `python -B tests/test_qualification.py` for an offline, synthetic
-15-task round through the handoff and a separate receipt.
+10-task Stage 1 round through the handoff and a separate receipt. The 15-task mixed-budget pressure batch in `tests/auto_batch.py` runs independently of Stage 1 preparation.
 
 ### Input contract
 
@@ -210,7 +210,7 @@ Version 0.39.0 also adds the strategy `graph-colouring`, which 0.41.0 keeps. The
 
 The guides of `scheduling-craft` 0.1.1, released on 16 December, describe its time-only search. The guides of 0.2.0, released on 17 December, read as with 0.1.1. Twelve of them add one note, because the 0.2.0 wheels can run a native search for these models inside the same call, depending on the input and limits: baggage, crew recovery, crew roster, cyclic berth, gantry, lot sizing, personal roster, quay calls, robust appointments, shift roster, surgery and vehicle crew. The note says that the search returns before the time limit but can use most of it, and that the stop reason `completed` is not a proof. A wheel test compares the twelve models with `scheduling_craft.native_searches()`. The guides of 0.4.0, released on 19 December, read as with 0.2.0, including the twelve notes. The lot-sizing guide adds one note: from 0.3.0 on, lot sizing counts each simplex pivot as a move, so a fixed `max_moves` cap allows less search than in 0.2.0, and the time-only form `max_moves=None`, which this accounting does not affect, is the one to use. The HiGHS alternatives and the sink-only calendar deadline of 0.2.0 apply to 0.4.0 as well. Any other version gets no specialized strategy and no guide. Guides also cover image packages at exact pins: `routing-dimensions` for `ortools` 9.15.6755, and `period-routing` and `cardinality-qp` for `highspy` 1.15.1 and 1.16.1. The 38 scheduling models without an earlier guide have one from `scheduling-craft` 0.1.0 on; the four that need `numpy`, `scipy` and `highspy` get theirs only when all three are declared. With the newer pins, the delivery-and-pickup guide also describes the paired search `strategy='dual'`, and every scheduling guide says how to keep the default work cap from ending a search early. With `vrp-craft` 0.6.0 the guides of the earlier strategies are the same as with 0.5.0, and 0.6.0 also enables the dial-a-ride guide (`darp-routing`). Guidance of every earlier guide is unchanged for the older pins. The `pyvrp-routing` guide requires `pyvrp==0.14.1` and covers minimization for compatible point visits with vehicle capacities, time windows, service times, route duration, vehicle types, multiple depots, optional visit penalties and asymmetric costs.
 
-The planner uses only the declared packages. It never inspects the local installation. Check the primary strategy and alternatives in `automation/SLUG/plan.json`. In the model workflow, the candidate's `chat.json` carries `api_guides` in the user message for matching strategies and exact versions, including alternatives. The guides explain how to translate inputs, check native results and bound search time. A repair receives the same API guidance. The floor uses the standard library and receives no API guide.
+The planner uses only the declared packages. It never inspects the local installation. Check the primary strategy and alternatives in `automation/SLUG/plan.json`. In the model workflow, the candidate's `chat.json` carries `api_guides` in the user message for matching strategies and exact versions, including alternatives. The guides explain how to translate inputs, check native results and bound search time. Current candidate and repair requests require documented public functions and signatures for the exact declared package version. If a release has no documented public API for a capability, keep that capability in the generated solver. The floor uses the standard library and receives no API guide.
 
 | Package | Specialized advice | Examples of limits |
 |---|---|---|
@@ -517,7 +517,7 @@ The function tries `scheduling_craft.shuttle.solve` only when `scheduling-craft`
 
 Current candidate requests include a scale check, an independent comparator, a progress check and a domain-informed search start. Floor requests are unchanged. The four sentences describe properties of the returned module. The comparison runs themselves happen outside it. Keep generated stress cases, their seeds, checker reports and raw supervisor logs in the private replay directory. Exercise the largest realistic solver branch, including a tight resource. Keep any planted answers away from the solver.
 
-Run `python -B framework/first_upload.py private/stress.json` per problem. Exit 0 means the review fields are complete and the supplied runs passed operational checks. Exit 1 lists missing or failing evidence under `issues`. Exit 2 reports a malformed manifest. `--max-loss` changes the default tolerance of 0.02 against the yardstick. A poor comparator ratio still warrants investigation. Use the ordinary independent checker and public preflight separately. The review trusts the supplied checker flags and descriptions. It cannot authenticate them or determine which solver branch ran. Keep the raw evidence.
+The recommendation gate runs this audit for every problem without a previous upload. During development, run `python -B framework/first_upload.py private/stress.json` per problem for diagnostics. Exit 0 means the review fields are complete and the supplied runs passed operational checks. Exit 1 lists missing or failing evidence under `issues`. Exit 2 reports a malformed manifest. The standalone command accepts `--max-loss` for diagnostic comparisons. Recommendations require the default 0.02 tolerance. Use the ordinary independent checker and public preflight separately. The review trusts the supplied checker flags and descriptions. It cannot authenticate them or determine which solver branch ran. Keep the raw evidence.
 
 ```json
 {
@@ -541,3 +541,20 @@ Use relative paths below the manifest directory. Absolute paths and `..` are ref
 A checked schedule can still be too costly. A ratio below the default 0.98 threshold against even one independent feasible plan blocks this audit. Use lower or upper bounds for additional reporting only. A bound need not be attainable. After regenerating a method using a comparator, keep a separate comparator for subsequent evaluations.
 
 This change alters the framework digest and the current candidate requests. Prepare existing workspaces again. Frozen bundles still replay.
+
+### Recommend an archive
+
+After packaging and public preflight, snapshot the candidate identity, complete a private plan, and run the gate. Use verification immediately before handing the archive off for upload.
+
+```sh
+python -B framework/recommend.py private/candidate.zip --inputs-root private/inputs
+python -B framework/recommend.py private/candidate.zip private/plan.json --output private/recommendation.json
+python -B framework/recommend.py private/candidate.zip private/plan.json --verify private/recommendation.json
+```
+
+Copy `archive_sha256` and the complete `problems` map from the first command into the plan. Add `version` set to 1, the portal `image`, the `packages` list of exact pins, and `inputs_root`. Under that directory keep each slug's public instances, checker and any sidecars. Paths in the plan are relative to its directory or absolute. Add exactly one evidence field to each problem:
+
+- `first_upload` names a stress manifest for the exact packaged solver. Record the same `solver_sha256`, `inputs_sha256`, `image` and `packages` as the plan. Add `input` and `input_sha256` to every case to identify the generated instance the two methods ran on. Keep each input and log below the manifest directory. For a normalized `task.json`, the stress objective direction and run limits must match the task.
+- `previous_upload` contains `archive`, `archive_sha256` and `submission_id`. Use this only when the operator confirms that the previous archive was uploaded and checked for this same problem. The gate verifies the prior archive hash and slug and reports whether the current solver bytes differ. Keep public replay and the testing plan for any changed solver or wrapper.
+
+An optional `artifacts` object maps names to private files, such as the public replay or testing plan, to include those files in receipt verification. The receipt binds the archive, current input inventory, plan and audit evidence. Any missing or failed audit blocks its creation. Verification reruns the checks and detects changes to those files. Archive creation and recommendation remain offline, and the operator still authorizes any portal submission separately.

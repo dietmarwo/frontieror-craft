@@ -32,7 +32,10 @@ def package_declarations(packages):
             raise ValueError('package declarations must be strings')
         name, separator, version = item.partition('==')
         name = re.sub(r'[-_.]+', '-', name.lower())
-        if name not in PACKAGES or (separator and not VERSION.fullmatch(version)):
+        # Keep this environment-only extra out of the generic backend list.
+        # The reviewed pin may appear in a deployment profile and receipt.
+        pinned_extra = name == 'pyjobshop' and version == '0.0.9'
+        if not pinned_extra and (name not in PACKAGES or (separator and not VERSION.fullmatch(version))):
             raise ValueError(f'unsupported package declaration {item!r}')
         if name in declared:
             raise ValueError(f'duplicate package declaration {name!r}')
