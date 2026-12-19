@@ -101,7 +101,9 @@ def roster(root, stage, slugs):
     actual = sorted(p.name for p in (root / "inputs").iterdir() if p.is_dir())
     require(slugs and sorted(slugs) == actual and all(s.isidentifier() for s in actual),
             "Input roster differs from the expected round slugs")
-    require(stage in ("qualification", "final"), "Unknown stage")
+    require(stage in ("testing", "qualification", "final"), "Unknown stage")
+    if stage == "testing":
+        require(len(actual) == 8, "December Testing requires exactly 8 tasks")
     if stage == "qualification":
         require(len(actual) == 10, "Stage 1 qualification requires exactly 10 tasks")
     tasks = {}
@@ -109,19 +111,27 @@ def roster(root, stage, slugs):
         folder = root / "inputs" / slug
         task = flow.read(folder / "task.json")
         require(task["slug"] == slug, "Mismatched slug")
-        if stage == "qualification":
+        require(not flow.stage1_floor_only(task) or stage == "qualification",
+                f"{slug}: Stage 1 floor-only requires a qualification deployment")
+        if stage in ("qualification", "testing"):
             require(task.get("checker") and (folder / task["checker"]).is_file()
                     and not task.get("checker_mode") and task["instances"],
                     f"{slug} requires organizer instances and checker")
         require(all(flow.plain_name(name) and (folder / name).is_file() for name in task["instances"]),
                 f"{slug} has missing or invalid inputs")
         limits = {name: task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"]}
-        if stage == "qualification":
+        if stage in ("qualification", "testing"):
             require(set(limits.values()) <= {10, 60, 300}, f"{slug} has an unexpected time limit")
         assets = {k: v for k, v in input_files(root, slug).items()
                   if not k.startswith(f"inputs/{slug}/local-checker/")}
         tasks[slug] = {"inputs_sha256": flow.digest(assets), "limits": limits}
     return tasks
+
+
+def validate_automatic(config, stage):
+    """Probes use the separate Testing renderer. Never silently assemble a default wrapper."""
+    validate(config, stage=stage)
+    require(testing_probe.FIELD not in config, "Use the separate Testing probe renderer")
 
 
 def bind(root, settings):
@@ -131,7 +141,7 @@ def bind(root, settings):
         return None
     require(not path.is_symlink(), "Invalid deployment path")
     record = flow.read(path)
-    validate(record["config"])
+    validate_automatic(record["config"], record["stage"])
     require(settings["packages"] == record["config"]["packages"], "Package set changed")
     require(record["tasks"] == roster(root, record["stage"], list(record["tasks"])), "Task changed")
     return flow.digest(record)

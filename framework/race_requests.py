@@ -8,14 +8,14 @@ import tempfile
 import automation
 import flow
 import requests_auto
-from assemble import assemble
-from round import input_files, require, save
+from round import assemble_task, input_files, require, save
 
 
 def draft(root, slug, previous, ideas, packages, out):
     """Create one offline request per hypothesis, without leaking evaluation fixtures."""
     require(isinstance(ideas, dict) and ideas, 'Supply a JSON mapping of names to hypotheses')
     decision, task, checker, instances, _ = automation.describe(root, slug, packages)
+    require(not flow.stage1_floor_only(task), 'A floor-only task cannot enter an improvement race')
     require(task.get('checker') and not task.get('checker_assets'), 'Require a standalone checker')
     source = previous.read_bytes().decode('utf8')
     requests_auto.validate_source(source)
@@ -58,8 +58,8 @@ def record(root, folder, request_id, model, answer):
         stage = Path(scratch) / 'response'
         save(stage / 'reply.json', reply)
         (stage / 'source.py').write_bytes(source.encode('utf8'))
-        assemble(stage / 'source.py', root / 'inputs' / slug / task['checker'],
-                 stage / 'solve.py', task['objective'])
+        require(not flow.stage1_floor_only(task), 'A floor-only task cannot enter an improvement race')
+        assemble_task(stage / 'source.py', task, root / 'inputs' / slug, stage / 'solve.py')
         receipt = dict(request_id=request_id, model=model, hashes=flow.inventory(stage))
         save(stage / 'receipt.json', receipt)
         stage.rename(target)

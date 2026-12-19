@@ -1,6 +1,7 @@
 """Recommend an exact candidate archive from private, problem-level evidence."""
 
 import argparse
+from datetime import datetime
 from functools import cache
 import io
 import json
@@ -11,10 +12,14 @@ import zipfile
 
 import first_upload
 import flow
-from round import digest, require, save
+from round import EST, digest, require, save
+from testing_probe import MARKER
+
+PROBE_CUTOFF = datetime(2026, 12, 28, tzinfo=EST)
+PROBE_MARKER = re.compile(rb"\b" + MARKER.encode("ascii") + rb"\b")
 
 
-def archive_inventory(path):
+def archive_inventory(path, *, reject_probes=False):
     with path.open("rb") as stream:
         data = stream.read(flow.MAX_ARCHIVE_BYTES + 1)
     require(len(data) <= flow.MAX_ARCHIVE_BYTES, "Archive exceeds Main-track size limit")
@@ -31,7 +36,10 @@ def archive_inventory(path):
                     and entry.filename == entry.orig_filename
                     and entry.file_size > 0 and mode in (0, stat.S_IFREG),
                     f"Unexpected or duplicate archive entry {entry.filename!r}")
-            solvers[slug] = digest(packed.read(entry))
+            source = packed.read(entry)
+            require(not reject_probes or PROBE_MARKER.search(source) is None,
+                    f"{slug}: testing probe marker requires a plan with stage set to testing")
+            solvers[slug] = digest(source)
     return digest(data), solvers
 
 
@@ -108,7 +116,7 @@ def _previous(record, slug, known_archives, base, binding):
             "solver_unchanged": solvers[slug] == binding["solver_sha256"]}
 
 
-def review(archive, plan):
+def review(archive, plan, *, now=None):
     """Run the gate and return evidence bound to the exact reviewed artifacts."""
     data = plan.read_bytes()
     selected = json.loads(data)
@@ -123,8 +131,16 @@ def review(archive, plan):
     environment = {"image": image, "packages": packages}
     base = plan.parent
     inputs_root = _path(base, selected.get("inputs_root"))
-    known_archives = cache(archive_inventory)
-    binding = _identities(known_archives(archive.resolve()), inputs_root)
+    instant = datetime.now(EST) if now is None else now
+    require(instant.utcoffset() is not None, "Recommendation clock must have a time zone")
+    reject_probes = instant >= PROBE_CUTOFF and selected.get("stage") != "testing"
+    candidate = archive.resolve()
+
+    @cache
+    def known_archives(path):
+        return archive_inventory(path, reject_probes=reject_probes and path == candidate)
+
+    binding = _identities(known_archives(candidate), inputs_root)
     archive_hash = binding["archive_sha256"]
     require(selected.get("archive_sha256") == archive_hash, "Plan archive hash changed or missing")
     problems = selected.get("problems")
@@ -152,8 +168,8 @@ def review(archive, plan):
     }
 
 
-def verify(archive, plan, receipt):
-    checked = review(archive, plan)
+def verify(archive, plan, receipt, *, now=None):
+    checked = review(archive, plan, now=now)
     require(flow.read(receipt) == checked, "Recommendation receipt is stale or modified")
     return checked
 

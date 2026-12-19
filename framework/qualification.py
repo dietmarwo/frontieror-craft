@@ -17,7 +17,7 @@ from round import require, save
 
 
 def prepare(root, config, stage, number, slugs, attempts=2):
-    deployment.validate(config)
+    deployment.validate_automatic(config, stage)
     require(type(number) is int and number >= 1 and (stage != "qualification" or number <= 4),
             "Invalid round number")
     require(type(attempts) is int and 1 <= attempts <= 5, "Invalid attempt cap")
@@ -84,6 +84,10 @@ def handoff(bundle):
                     "errors": row["errors"],
                     "local_checker": flow.read(frozen / "inputs" / slug / "task.json").get("checker_mode")}
              for slug, row in status.items()}
+    for slug, risk in risks.items():
+        if flow.stage1_floor_only(flow.read(frozen / "inputs" / slug / "task.json")):
+            risk["stage1_floor_only"] = True
+            risk["objective_evidence"] = sorted({row["objective_evidence"] for row in checks[slug]})
     return {**receipt, "risks": risks, "stage": record["stage"], "round": record["round"],
             "deployment_sha256": flow.digest(record), guide_policy.FIELD: config[guide_policy.FIELD],
             "image": config["image"],
@@ -151,7 +155,7 @@ def main():
     p.add_argument("root", type=Path)
     p.add_argument("config", type=Path)
     p.add_argument("slugs", type=Path, help="one expected slug per line")
-    p.add_argument("--stage", choices=["qualification", "final"], required=True)
+    p.add_argument("--stage", choices=["testing", "qualification", "final"], required=True)
     p.add_argument("--round", type=int, required=True)
     p.add_argument("--attempts", type=int, default=2)
     commands.add_parser("status").add_argument("root", type=Path)

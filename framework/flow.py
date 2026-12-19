@@ -83,6 +83,34 @@ def plain_name(name):
             and not any(c in name for c in '/\\\0') and name == Path(name).name)
 
 
+LARGE_SHORT_BYTES = 380_000_000
+LARGE_SHORT_NOTICE = (
+    " A 10 s input is at least 380 MB. Request a separately qualified streaming or bounded-sample"
+    " floor before promotion. The standard wrapper decodes the entire JSON before floor(instance)."
+    " Avoid additional whole-input copies and use only a bounded sample for construction where valid."
+    " Check every original constraint, including unsampled obligations, and the full objective."
+    " If decoding alone misses 5 s, report the standard path ineligible. Do not bypass the checker."
+)
+
+
+def large_short_input(base, task):
+    """Measure real on-disk bytes, including whitespace. No claim about smaller or hidden files."""
+    sizes = ((base / name).stat().st_size for name in task["instances"]
+             if task.get("limits", {}).get(name, task["seconds"]) == 10 and plain_name(name))
+    largest = max(sizes, default=0)
+    return largest if largest >= LARGE_SHORT_BYTES else None
+
+
+def stage1_floor_only(task):
+    """An explicit task policy for submissions with a published feasibility checker."""
+    enabled = task.get("stage1_floor_only", False)
+    check(type(enabled) is bool, "stage1_floor_only must be a boolean")
+    if enabled:
+        check(plain_name(task.get("checker")) and task.get("checker_mode") != "local-independent",
+              "Stage 1 floor-only requires a published independent checker")
+    return enabled
+
+
 def validate_task(slot, task):
     check(isinstance(slot, str) and slot.isidentifier(), 'invalid slug')
     check(isinstance(task, dict) and task.get('slug') == slot, 'invalid slug')
@@ -101,6 +129,7 @@ def prepare(root, slot):
     check((src / 'task.json').is_file(), 'missing task.json')
     task = read(src / 'task.json')
     validate_task(slot, task)
+    check(not stage1_floor_only(task), "Use the supervised round workflow for Stage 1 floor-only")
     for item in task['instances'] + [task['checker']]:
         check((src / item).is_file(), 'missing ' + item)
     payload = dict(version=1, task=task, files=inventory(src), prompt_version=PROMPT_VERSION,
@@ -121,6 +150,7 @@ def request(root, slot):
     token = q.pop('request_id')
     check(token == digest(q), 'modified request')
     validate_task(slot, q.get('task'))
+    check(not stage1_floor_only(q['task']), "Use the supervised round workflow for Stage 1 floor-only")
     check(q.get('files') == inventory(root / 'inputs' / slot), 'changed inputs')
     return token, q['task']
 

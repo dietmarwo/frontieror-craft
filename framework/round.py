@@ -21,7 +21,8 @@ from assemble import assemble
 import capabilities
 import flow
 import local_checker
-from supervisor import elapsed_targets
+import stage1
+from timing import elapsed_targets, validate_timing_profile
 import requests_auto
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,17 +74,25 @@ def input_files(root, slug):
 
 
 def task_paths(task):
+    validate_timing_profile(task.get("timing_profile"))
     names = task["instances"]
     require(bool(names) and len(names) == len(set(names)) and all(flow.plain_name(n) for n in names),
             "Invalid task instance names")
     checker = task.get("checker")
     require(checker is None or flow.plain_name(checker), "Invalid checker filename")
+    flow.stage1_floor_only(task)
     return names, checker
 
 
 def embedded_checker(task, base):
     checker = task.get("checker")
     return base / checker if checker and not task.get("checker_assets") else None
+
+
+def assemble_task(source, task, base, target):
+    assemble(source, embedded_checker(task, base), target, task["objective"],
+             timing_profile=task.get("timing_profile"),
+             stage1_floor_only=flow.stage1_floor_only(task))
 
 
 def freeze(root, model):
@@ -104,6 +113,8 @@ def freeze(root, model):
             task = json.loads(bytes_at(root, base / "task.json"))
             require(request.get("task") == task, f"{slug}: request task differs")
             _, checker = task_paths(task)
+            if flow.stage1_floor_only(task):
+                require(request.get("stage") == "floor", f"{slug}: Stage 1 requires a floor request")
             if local_checker.enabled(task):
                 manifest[local_checker.RESOURCE_FIELD] = local_checker.configured_resources(root)
             selected_path = root / "runs" / slug / "selected.json"
@@ -117,7 +128,7 @@ def freeze(root, model):
             source_hash = digest(bytes_at(root, code))
             if response.get("generation_sha256"):
                 require(response["generation_sha256"] == source_hash, f"{slug}: recorded generation differs")
-            assemble(root / code, embedded_checker(task, root / base), target, task["objective"])
+            assemble_task(root / code, task, root / base, target)
             if response:
                 require(flow.sha(target) == response["sha256"], f"{slug}: assembled bytes differ from recorded solver")
             paths = {request_path.as_posix(): digest(bytes_at(root, request_path)), code.as_posix(): source_hash}
@@ -137,7 +148,7 @@ def freeze(root, model):
 
 def framework_hashes():
     folder = Path(__file__).resolve().parent
-    return {name: flow.sha(folder / name) for name in ("flow.py", "assemble.py", "capabilities.py", "supervisor.py", "round.py", "local_checker.py")}
+    return {name: flow.sha(folder / name) for name in ("flow.py", "assemble.py", "timing.py", "capabilities.py", "supervisor.py", "round.py", "local_checker.py", "stage1.py")}
 
 
 def verify_record(root, manifest):
@@ -170,7 +181,7 @@ def replay(root, work):
         task_paths(task)
         target = work / "algorithms" / slug / "solve.py"
         target.parent.mkdir(parents=True)
-        assemble(root / record["source"], embedded_checker(task, work / "inputs" / slug), target, task["objective"])
+        assemble_task(root / record["source"], task, work / "inputs" / slug, target)
         require(flow.sha(target) == record["algorithm_sha256"], f"{slug}: assembled hash mismatch")
         save(work / "runs" / slug / "replay.json", {
             **record, "elapsed_s": time.monotonic() - started, "at": timestamp(),
@@ -197,9 +208,9 @@ def verify_work(work):
     return lock
 
 
-def runtime_report(log, limit, elapsed, *, legacy=False):
+def runtime_report(log, limit, elapsed, *, legacy=False, floor_only=False, timing_profile=None):
     """Join the final worker milestones with parent status and process time."""
-    soft, hard = elapsed_targets(limit)
+    soft, hard = elapsed_targets(limit, timing_profile)
     events = {}
     for line in log.splitlines():
         try:
@@ -211,7 +222,13 @@ def runtime_report(log, limit, elapsed, *, legacy=False):
     worker = events.get("runtime", {})
     child = events.get("child_exit", {})
     issue = None
-    if child.get("code") != 0 or child.get("floor_only") is not False or child.get("remaining_pids"):
+    budget = events.get("budget", {})
+    if timing_profile and limit == 10 and not all(
+        type(budget.get(k)) in (float, int) and abs(budget[k] - v) <= 1e-5
+        for k, v in (("limit", limit), ("soft", soft), ("hard", hard))
+    ):
+        issue = "wrong or absent conservative timing profile"
+    elif child.get("code") != 0 or child.get("floor_only") is not floor_only or child.get("remaining_pids"):
         issue = "abnormal worker exit or recovery"
     elif legacy:
         # Prior supervisors lack ordered milestones. Still enforce a clean exit.
@@ -220,7 +237,9 @@ def runtime_report(log, limit, elapsed, *, legacy=False):
         if elapsed < hard:
             return None
         issue = "legacy supervisor exceeded the safety budget"
-    elif worker.get("reason") not in ("proof", "returned", "budget", "exhausted", "no_safe_step"):
+    elif floor_only and (worker.get("reason") != "floor_only" or worker.get("count") != 1):
+        issue = "expected one floor publication"
+    elif not floor_only and worker.get("reason") not in ("proof", "returned", "budget", "exhausted", "no_safe_step"):
         issue = "missing worker report"
     else:
         times = [worker.get(k) for k in ("first_s", "last_s", "search_stop_s")]
@@ -254,24 +273,41 @@ def case(work, slug, name, seconds, checker, cause="full", *, resources=None):
         require(elapsed < seconds and not stray and out.is_file(), f"{label}: late, orphaned or missing solution")
         require(flow.sha(inp) == flow.sha(original), f"{label}: modified input")
         answer = flow.read(out)
-        task = {} if checker else flow.read(base / "task.json")
+        task_file = base / "task.json"
+        task = flow.read(task_file) if not checker or task_file.is_file() else {}
+        stage1_floor = flow.stage1_floor_only(task)
+        require(not stage1_floor or checker == task["checker"], f"{label}: published checker required")
         audit = None
-        if local_checker.enabled(task):
+        if not checker and local_checker.enabled(task):
             resources = local_checker.configured_resources(work) if resources is None else resources
             audit = local_checker.audit(base, task, algorithm, inp, out, answer, tmp, label, resources)
         objective = answer.get("objective_value") if isinstance(answer, dict) else None
-        require(audit is not None or (isinstance(objective, (int, float)) and not isinstance(objective, bool) and math.isfinite(objective)),
-                f"{label}: invalid objective")
+        if not stage1_floor:
+            require(audit is not None or (isinstance(objective, (int, float))
+                    and not isinstance(objective, bool) and math.isfinite(objective)), f"{label}: invalid objective")
         if checker:
-            flow.run_limited([sys.executable, "-B", base / checker, "--instance_path", inp,
-                              "--solution_path", out, "--result_path", report], tmp, 60, label + " checker")
-            result = flow.read(report)
-            require(result.get("feasible") is True and result.get("computed_objective_value") == objective,
-                    f"{label}: independent checker rejected output")
+            answer_hash = flow.sha(out) if stage1_floor else None
+            _, _, checker_stray = flow.run_limited(
+                [sys.executable, "-B", base / checker, "--instance_path", inp, "--solution_path", out,
+                 "--result_path", report], tmp, 60, label + " checker")
+            if stage1_floor:
+                require(not checker_stray and flow.sha(inp) == flow.sha(original) and flow.sha(out) == answer_hash,
+                        f"{label}: checker left processes or modified trial files")
+                try:
+                    objective_evidence = stage1.checker_objective_report(
+                        stage1.read_checker_report(report), objective, allow_missing=True)
+                except ValueError as error:
+                    raise ValueError(f"{label}: {error}") from error
+            else:
+                result = flow.read(report)
+                require(result.get("feasible") is True and result.get("computed_objective_value") == objective,
+                        f"{label}: independent checker rejected output")
         row = {"instance": name, "limit": seconds, "elapsed_s": elapsed,
                "peak_process_kib": int(usage.read_text()) if usage.is_file() else None,
                "objective": objective if audit is None else audit["claimed_objective"],
                "independent_checker": bool(checker), "log": log}
+        if stage1_floor:
+            row["objective_evidence"] = objective_evidence
         if audit is not None:
             row["instance_source"] = "synthetic" if name in task["synthetic_instances"] else "organizer"
             row["local_checker_audit"] = audit
@@ -283,7 +319,8 @@ def case(work, slug, name, seconds, checker, cause="full", *, resources=None):
                 supervised = source.readline(160).startswith(b'"""Fixed runtime copied into each standalone')
                 legacy = source.readline(160).strip() != b"# FrontierOR runtime policy v1"
             if supervised:
-                runtime = runtime_report(log, seconds, elapsed, legacy=legacy)
+                runtime = runtime_report(log, seconds, elapsed, legacy=legacy, floor_only=stage1_floor,
+                                         timing_profile=task.get("timing_profile"))
                 if runtime:
                     row["runtime"] = runtime
                     if not runtime["safe"] and "error" not in row:
@@ -442,6 +479,8 @@ def training_request(root, slug, stage, previous=()):
     base = root / "inputs" / slug
     task = flow.read(base / "task.json")
     _, checker = task_paths(task)
+    if flow.stage1_floor_only(task):
+        require(stage in ("analyst", "floor"), "Stage 1 floor-only cannot request a candidate")
     contract = {
         "analyst": "Explain the problem, all hard constraints, exact objective, and two candidate approaches.",
         "floor": "Write a complete Python module defining floor(instance), improve(instance,start,deadline,publish), "
@@ -455,6 +494,13 @@ def training_request(root, slug, stage, previous=()):
         contract[stage] += " " + requests_auto.RUNTIME_API + capabilities.POLICY
     if task.get("checker_assets") and stage != "analyst":
         contract[stage] += " The published checker relies on assets, so define validate(instance, answer) returning a dict with feasible and computed_objective_value."
+    if flow.stage1_floor_only(task) and stage == "floor":
+        contract[stage] += (" Only floor will run. Return a finite numeric objective_value computed from"
+                            " the instance and your returned decisions, in the task's original units.")
+    if flow.large_short_input(base, task):
+        contract[stage] += flow.LARGE_SHORT_NOTICE
+    if task.get("timing_profile"):
+        contract[stage] += " On 10 s calls, plan for 5.60 s search, 5.75 s soft and 7.25 s hard cutoffs."
     prompt = {"instructions": contract[stage] + " Derive all solutions from the input. Use no network or embedded answers.",
               "task": task, "checker": (base / checker).read_text() if checker else None, "prior": list(previous)}
     return {"task": task, "stage": stage, "max_tokens": 12000, "messages": [{"role": "user", "content": json.dumps(prompt)}]}
@@ -500,7 +546,7 @@ def check_source(root, slug, path, floor=False):
         target = tmp / "algorithms" / slug / "solve.py"
         target.parent.mkdir(parents=True)
         base = root / "inputs" / slug
-        assemble(path, embedded_checker(task, base), target, task["objective"])
+        assemble_task(path, task, base, target)
         results = []
         for name in names:
             official = task.get("limits", {}).get(name, task["seconds"])
@@ -552,7 +598,8 @@ def generate(root, slug, config, sender=openrouter):
     require(all("error" not in row for row in check_source(root, slug, floor, floor=True)), f"{slug}: floor gate failed")
     alternatives = [(floor, check_source(root, slug, floor))]
     feedback = []
-    for attempt in range(1, max_attempts + 1):
+    candidate_attempts = 0 if flow.stage1_floor_only(task) else max_attempts
+    for attempt in range(1, candidate_attempts + 1):
         try:
             call("candidate", attempt, [analysis, floor.read_text(), *feedback], "solve.py", True)
             answer = run / f"candidate-{attempt}" / "solve.py"
@@ -567,7 +614,8 @@ def generate(root, slug, config, sender=openrouter):
         feedback.append(json.dumps(results))
     eligible = [(path, results) for path, results in alternatives if all("error" not in row for row in results)]
     require(eligible, f"{slug}: no candidate passed")
-    source, results = max(eligible, key=lambda item: score(task, item[1]))
+    source, results = eligible[0] if flow.stage1_floor_only(task) else max(
+        eligible, key=lambda item: score(task, item[1]))
     target = root / "generation" / (slug + ".py")
     target.parent.mkdir(exist_ok=True, parents=True)
     shutil.copyfile(source, target)
@@ -590,6 +638,8 @@ def record_chat(root, request_path, reply, model, select=False):
     require(request["task"] == task, "Chat request task changed")
     stage = request["stage"]
     require(stage in {"analyst", "floor", "candidate"}, "Unknown chat stage")
+    if flow.stage1_floor_only(task):
+        require(stage in {"analyst", "floor"}, "Stage 1 floor-only cannot record a candidate")
     require(not select or stage in {"floor", "candidate"}, "Only solver replies can be selected")
     request_hash = flow.sha(request_path)
     output = root / "runs" / slug / f"chat-{stage}-{request_hash[:16]}"
@@ -680,24 +730,57 @@ def submission_slot(instant):
     return None
 
 
-def check_submission_portal(api, problems):
+def portal_field(me, path):
+    for key in path:
+        require(isinstance(me, dict) and key in me, "Portal /me field missing from confirmed schema")
+        me = me[key]
+    return me
+
+
+def confirmed_portal_round(schema, local_round):
+    """Bind an operator-confirmed /me schema to the calendar round."""
+    require(local_round is not None, "Confirmed portal schema is only supported in January qualification")
+    require(isinstance(schema, dict) and set(schema) == {
+        "stage_path", "stage_value", "round_path", "round_type",
+    }, "Invalid confirmed portal schema")
+    stage_path, round_path = schema["stage_path"], schema["round_path"]
+    require(all(isinstance(path, list) and path
+                and all(isinstance(key, str) and key for key in path)
+                for path in (stage_path, round_path))
+            and stage_path != round_path, "Invalid confirmed portal field paths")
+    stage = schema["stage_value"]
+    require(type(stage) is int or isinstance(stage, str) and stage.strip(),
+            "Invalid confirmed portal stage value")
+    round_type = schema["round_type"]
+    require(round_type in ("integer", "decimal-string"), "Invalid confirmed portal round type")
+    number = local_round if round_type == "integer" else str(local_round)
+    return ((tuple(stage_path), stage, "stage"), (tuple(round_path), number, "round"))
+
+
+def check_submission_portal(api, problems, confirmed_round=()):
     me = api.me()
     require(me.get("submissions_left_today", 0) > 0, "No submissions left today")
+    for path, expected, label in confirmed_round:
+        observed = portal_field(me, path)
+        require(type(observed) is type(expected) and observed == expected,
+                f"Portal {label} does not match the expected qualification {label}")
     require(set(problems) == {p["slug"] for p in api.problems()}, "Current round coverage differs")
     return me.get("stage"), me.get("round")
 
 
-def submit(work, image, requirements, api, confirm=input, now=None, wait=time.sleep, attempts=180):
+def submit(work, image, requirements, api, confirm=input, now=None, wait=time.sleep, attempts=180, *,
+           portal_schema=None):
     require(image in {"python-3.12", "python-3.14"}, "Unsupported submission image")
     require(not requirements or all(re.fullmatch(r"[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+", p)
                                     for p in requirements.splitlines()), "Extra packages must be pinned")
     clock = now or (lambda: datetime.now(UTC))
     slot = submission_slot(clock())
     require(slot is not None, "Outside submission window")
+    confirmed_round = confirmed_portal_round(portal_schema, slot[0]) if portal_schema is not None else ()
     lock, archive = package(work)
     report = preflight(work)
     require(report["passed"] and report["lock_sha256"] == flow.sha(work / "round-lock.json"), "Preflight unavailable or stale")
-    portal_round = check_submission_portal(api, lock["problems"])
+    portal_round = check_submission_portal(api, lock["problems"], confirmed_round)
     require(submission_slot(clock()) == slot, "Submission window changed")
     archive_hash = digest(archive)
     phrase = f"yes {archive_hash[:12]}"
@@ -705,11 +788,16 @@ def submit(work, image, requirements, api, confirm=input, now=None, wait=time.sl
     require(confirm(question).strip() == phrase, "Submission declined")
     require(submission_slot(clock()) == slot, "Submission window changed")
     require(package(work) == (lock, archive), "Algorithms changed after confirmation")
-    require(check_submission_portal(api, lock["problems"]) == portal_round,
+    require(check_submission_portal(api, lock["problems"], confirmed_round) == portal_round,
             "Portal stage or round changed after confirmation")
     require(submission_slot(clock()) == slot, "Submission window changed")
-    queued = api.submit_main(archive, image, requirements, acknowledge_missing=False)
-    submission_id = queued["id"]
+    try:
+        queued = api.submit_main(archive, image, requirements, acknowledge_missing=False)
+        submission_id = queued["id"]
+        require(type(submission_id) is int or isinstance(submission_id, str) and submission_id.strip(),
+                "Missing submission ID")
+    except Exception:
+        raise ValueError("Upload outcome unknown. Check the portal submission history and quota before retrying.") from None
     records = ledger(work)
     entry = {"id": submission_id, "at": timestamp(), "archive_sha256": archive_hash,
              "algorithms": {s: r["algorithm_sha256"] for s, r in lock["problems"].items()}, "result": queued}
@@ -816,6 +904,8 @@ def main(argv=None):
         if name == "submit":
             command.add_argument("--image", choices=("python-3.12", "python-3.14"), default="python-3.12")
             command.add_argument("--requirements", type=Path)
+            command.add_argument("--confirmed-portal-schema", type=Path,
+                                 help="operator-confirmed /me stage and round field mapping for January")
         if name == "champion":
             command.add_argument("archive", type=Path)
     command = sub.add_parser("request")
@@ -853,7 +943,10 @@ def main(argv=None):
     elif args.mode == "submit":
         require(sys.stdin.isatty(), "Submission requires an interactive terminal for fresh confirmation")
         requirements = args.requirements.read_text().strip() if args.requirements else None
-        print(submit(args.work, args.image, requirements, submission_api())["id"])
+        portal_schema = flow.read(args.confirmed_portal_schema) if args.confirmed_portal_schema else None
+        require(args.confirmed_portal_schema is None or isinstance(portal_schema, dict),
+                "Expected a confirmed portal schema object")
+        print(submit(args.work, args.image, requirements, submission_api(), portal_schema=portal_schema)["id"])
     elif args.mode == "champion":
         champion(args.work, args.archive)
     elif args.mode == "request":

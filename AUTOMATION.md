@@ -558,3 +558,5 @@ Copy `archive_sha256` and the complete `problems` map from the first command int
 - `previous_upload` contains `archive`, `archive_sha256` and `submission_id`. Use this only when the operator confirms that the previous archive was uploaded and checked for this same problem. The gate verifies the prior archive hash and slug and reports whether the current solver bytes differ. Keep public replay and the testing plan for any changed solver or wrapper.
 
 An optional `artifacts` object maps names to private files, such as the public replay or testing plan, to include those files in receipt verification. The receipt binds the archive, current input inventory, plan and audit evidence. Any missing or failed audit blocks its creation. Verification reruns the checks and detects changes to those files. Archive creation and recommendation remain offline, and the operator still authorizes any portal submission separately.
+
+See [qualification operation](QUALIFICATION.md) for the December Testing roster, input-size warning, optional timing profile, checker exception and January portal checks.

@@ -8,6 +8,7 @@ from pathlib import Path
 import flow
 import local_checker
 import round as workflow
+import stage1
 from requests_auto import validate_source
 
 
@@ -87,7 +88,7 @@ def evaluate(root: Path, slug: str, source: Path) -> list[dict]:
     return rows
 
 
-def _review(rows, expected, local=False, *, resources=None):
+def _review(rows, expected, local=False, *, resources=None, stage1_floor=False):
     """Index complete evidence by phase, instance and limit."""
     checked = {}
     if not isinstance(rows, list):
@@ -106,6 +107,8 @@ def _review(rows, expected, local=False, *, resources=None):
             raise ValueError(f"unexpected or duplicate trial case {label}")
         if row.get("independent_checker") is not True:
             raise ValueError(f"missing independent checker pass for {label}")
+        if stage1_floor and row.get("objective_evidence") not in ("computed", "feasibility-only"):
+            raise ValueError(f"missing published checker evidence for {label}")
         if local:
             audit = row.get("local_checker_audit", {})
             if (not local_checker.finite_number(row.get("objective"))
@@ -113,7 +116,7 @@ def _review(rows, expected, local=False, *, resources=None):
                     or audit["claimed_objective"] != row.get("objective")):
                 raise ValueError(f"incomplete local audit evidence for {label}")
         value = row.get("objective")
-        if not local and not _number(value):
+        if not local and not (stage1.finite_objective(value) if stage1_floor else _number(value)):
             raise ValueError(f"invalid objective for {label}")
         if "elapsed_s" in row and (not _number(row["elapsed_s"]) or not 0 <= row["elapsed_s"] < limit):
             raise ValueError(f"invalid elapsed time or timeout for {label}")
@@ -155,6 +158,7 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
     decision = {"winner": None, "reasons": reasons, "eligible": [], "method": None, "scores": scores}
     try:
         workflow.require(task.get("checker") or local_checker.enabled(task), "An independent checker is required")
+        stage1_floor = flow.stage1_floor_only(task)
         cases = _cases(task)
         if local_checker.enabled(task):
             resources = local_checker.resource_policy(local_checker.DEFAULT_RESOURCES if resources is None else resources)
@@ -164,10 +168,11 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
 
     expected = {(phase, name, limit) for phase in PHASES for name, limit in cases[phase]}
     checked = {}
-    for alternative in ALTERNATIVES:
+    for alternative in (("floor",) if stage1_floor else ALTERNATIVES):
         if alternative in alternatives:
             try:
-                checked[alternative] = _review(alternatives[alternative], expected, local_checker.enabled(task), resources=resources)
+                checked[alternative] = _review(alternatives[alternative], expected, local_checker.enabled(task),
+                                               resources=resources, stage1_floor=stage1_floor)
             except ValueError as error:
                 reasons.append(f"{alternative}: {error}")
     decision["eligible"] = list(checked)

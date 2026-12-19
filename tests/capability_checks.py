@@ -100,6 +100,75 @@ if sys.version_info >= (3, 12) and data['version'] == 2: pass
             self.assertTrue(target.exists())
         self.assertIn("capabilities.py", workflow.framework_hashes())
 
+    def test_incompatible_solver_imports(self):
+        for source in (
+            "import ortools, highspy",
+            "import highspy as h\nimport ortools.sat.python.cp_model as cp",
+            "from ortools.sat.python import cp_model as cp\nfrom highspy import Highs as H",
+            "try:\n    import highspy\nexcept ImportError:\n    from ortools.linear_solver import pywraplp",
+            "def floor(instance):\n    import ortools\ndef improve():\n    import highspy",
+            "import ortools\n__import__('highspy._core')",
+            "import builtins as b\nb.__import__('ortools')\nimport highspy",
+            "from builtins import __import__ as load\nload('highspy')\nimport ortools",
+            "import importlib as il\nil.import_module(name='ortools.sat.python.cp_model')\nimport highspy",
+            "from importlib import import_module\n"
+            "import_module('.cp_model', package='ortools.sat.python')\nimport highspy",
+            "from importlib import import_module as load\nload('highspy')\nimport ortools",
+            "import importlib\nload = importlib.import_module\nload('ortools')\nload('highspy')",
+            "import ortools\ndef floor(instance): return load('highspy')\n"
+            "from importlib import import_module as load",
+            "import ortools\nfrom importlib import import_module as load\n"
+            "def backend(): return load('highspy')\nbackend()\nload = None",
+            "import ortools\ndef floor(instance):\n"
+            "    def load_backend(): return load('highspy')\n"
+            "    from importlib import import_module as load\n    return load_backend()",
+            "import ortools\nif enabled:\n    from importlib import import_module as load\n"
+            "else:\n    from site_api import load\nload('high' + ('s' + 'py'))",
+            "import ortools\ntry:\n    from importlib import import_module as load\n"
+            "except ImportError:\n    from site_api import load\nload('highspy')",
+            "import ortools\nimport importlib\n"
+            "load = other if enabled else importlib.import_module\nload('highspy')",
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "separate Python processes"):
+                capabilities.check_solver(ast.parse(source))
+
+    def test_allow_separate_child_scripts_and_benign_references(self):
+        for source in (
+            '"""Use ortools or highspy."""\nimport ortools\n# import highspy\nnotes = "import highspy"',
+            "import ortools\nfrom .highspy import helper",
+            "import ortools\n__import__('highspy', level=1)",
+            "import highspy\nimport ortools_tools",
+            "import highspy\nreader.import_module('ortools')",
+            "import highspy\nfrom importlib.util import find_spec\nfind_spec('ortools')",
+            "import highspy\nfrom importlib import import_module as load\n"
+            "def example(load):\n    return load('ortools')",
+            "import highspy\nclass Reader:\n    from importlib import import_module as load\n"
+            "from site_api import load\nload('ortools')",
+            'import subprocess, sys\nimport highspy\n'
+            'subprocess.run([sys.executable, "-c", "from ortools.sat.python import cp_model"], check=True)',
+            'import subprocess, sys\n'
+            'subprocess.run([sys.executable, "ortools_child.py"], check=True)\n'
+            'subprocess.run([sys.executable, "highspy_child.py"], check=True)',
+        ):
+            with self.subTest(source=source):
+                capabilities.check_solver(ast.parse(source))
+
+    def test_candidate_and_assembly_reject_incompatible_solver_imports(self):
+        source_code = (
+            "import highspy\ndef floor(instance): pass\n"
+            "def improve(instance, start, deadline, publish):\n"
+            "    from ortools.sat.python import cp_model\n"
+        )
+        with self.assertRaisesRegex(ValueError, "separate Python processes"):
+            requests_auto.validate_source(source_code)
+        with tempfile.TemporaryDirectory() as folder:
+            source, checker, target = [Path(folder) / f for f in ("s.py", "c.py", "solve.py")]
+            source.write_text(source_code, encoding="utf-8")
+            checker.write_text("", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "separate Python processes"):
+                assemble.assemble(source, checker, target)
+            self.assertFalse(target.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
