@@ -83,6 +83,11 @@ jobs:
         run: |
           python -B tests/test_vrpddp_initial.py
           python -B tests/test_vrpddp_initial_oracle.py
+      - name: VRPDDP route masters over a fixed pool
+        run: |
+          python -B tests/test_vrpddp_masters.py MasterEngines.test_highs
+          python -B tests/test_vrpddp_masters.py MasterEngines.test_craft
+          python -B tests/test_vrpddp_masters.py MasterFallback
       - name: Crew comparison against the independent optimum
         run: python -B examples/crew_compare.py > /dev/null
 

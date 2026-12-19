@@ -173,6 +173,9 @@ def solve(columns, rows, warm, engine, seconds):
     every service ID exactly once using at most ``rows // 2`` routes. Elapsed
     time includes setup and validation.
     Native limits cover search, with setup charged against the same budget.
+    ``seconds`` must be finite and positive; otherwise the warm cover is
+    returned with status ``budget_exhausted``. An unknown engine raises
+    ``KeyError``.
     """
     began = monotonic()
     backend = _ENGINES[engine]

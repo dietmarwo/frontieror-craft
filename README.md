@@ -179,26 +179,3 @@ Pull requests also run the [pinned Craft integration tests](AUTOMATION.md#using-
 ## License
 
 [MIT](LICENSE)
-
-## Offline route recombination
-
-[The restricted master](examples/vrpddp_masters.py) selects complete routes from a validated pool. Give it one column per route as an integer cost and a sequence of expanded service IDs. Supply a feasible warm cover by zero-based column indices. Only the retained columns are eligible. The caller remains responsible for checking each route against the physical instance and for validating the final solution.
-
-Use one solver per interpreter. The tested versions of HiGHS and OR-Tools may bundle incompatible native libraries. Each backend uses one solver thread. The time limit covers model setup and search, with process startup and termination supervised separately by the caller.
-
-```python
-from examples.vrpddp_masters import solve
-
-columns = [(7, [1, 3]), (6, [2, 4]), (11, [1, 2, 3, 4])]
-result = solve(columns, 4, [0, 1], "highs", 2.0)
-print(result["cost"], result["proved"])
-```
-
-The engines are `highs`, `cp` and `craft`. Run each backend test in its own process from the repository root.
-
-```sh
-for engine in highs cp craft; do
-  python tests/test_vrpddp_masters.py "MasterEngines.test_$engine"
-done
-python tests/test_vrpddp_masters.py MasterFallback
-```
