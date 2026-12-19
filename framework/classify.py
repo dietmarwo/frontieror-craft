@@ -572,6 +572,54 @@ SCHEDULING_DISCRIMINATORS = {
     for strategy in SCHEDULING_STRATEGIES for name in strategy.requires
 }
 
+# Each specialist needs independent evidence about the decisions, state
+# transition and costs. A checker can corroborate the family but cannot
+# establish this contract by itself.
+DISPATCH_MODELS = {
+    "perishable_scenario_tree": (
+        "inventory",
+        (
+            r"scenario tree|branching demand|demand (?:tree|histor(?:y|ies)|paths?)|alternative demand outcomes?|contingent order plans?",
+            r"fefo|first expir\w+ first out|earliest expi\w+|oldest (?:stock|lots?|units?) first",
+            r"perish\w+|shelf life|remaining (?:shelf life|lives|life)|age (?:buckets?|classes?)",
+            r"supplier (?:activat\w+|fees?|fixed charges?|(?:order )?setups?)|fee once|(?:suppliers?|vendors?) (?:rebates?|discounts?)",
+            r"suppliers?|vendors?",
+            r"regular (?:orders?|deliver\w+|capacity)|replenish\w+|procurement",
+        ),
+        {
+            "input_schema": ("days", "demand", "items.[].initial", "items.[].lead",
+                             "suppliers.[].fee", "suppliers.[].threshold", "suppliers.[].rebate",
+                             "cold capacity", "regular capacity", "express capacity", "express days"),
+            "output_schema": ("regular", "express"),
+        },
+        "Branching replenishment decisions, expiry-ordered stock and supplier activation",
+    ),
+    "fixed_route_shuttle": (
+        "scheduling",
+        (
+            r"preselect\w* routes?|predefined routes?|prescribed routes?|fixed routes?|route (?:catalogue|catalog|menu)|catalog(?:ue)? of routes?",
+            r"(?:passengers?|riders?) (?:[a-z]+ ){0,5}(?:board\w*|release[sd]?|arriv\w+)|(?:train|passenger) (?:arrival|release)s?|arrivals? (?:at the station|records?)",
+            r"depart\w+|dispatch\w*",
+            r"return\w* (?:after|to|time)|available again|trip durations?|fixed duration",
+            r"wait\w* (?:and|for)|wait(?:ing)? (?:passenger|times?|minutes?)|wait weight",
+        ),
+        {
+            "input_schema": ("fleet size", "capacity", "last departure", "arrivals.[].time", "arrivals.[].counts",
+                             "routes.[].stops", "routes.[].ride times", "routes.[].duration",
+                             "wait weight", "ride weight"),
+            "output_schema": ("trips.[].vehicle", "trips.[].departure", "trips.[].route", "trips.[].board"),
+        },
+        "Fixed route trips, batch release and reusable vehicle intervals",
+    ),
+}
+DISPATCH_CONFLICTS = {
+    "perishable_scenario_tree": patterns((r"latest expi\w+ first|newest (?:stock|lots?|units?) first",)),
+    "fixed_route_shuttle": patterns((
+        r"(?:choos\w+|decid\w+|optimiz\w+) (?:the )?(?:stop|visit|customer) (?:order|sequence)",
+        r"(?:reorder|permut)\w* (?:the )?(?:stops?|visits?|customers?)",
+    )),
+}
+
 
 def present(pattern, content):
     for match in pattern.finditer(content):
@@ -586,6 +634,55 @@ def detected_features(rules, content):
             if any(all(present(term, content) for term in terms) for terms in alternatives)}
 
 
+def record_paths(data):
+    """Collect bounded paths in a compact schema or concrete input."""
+    paths = set()
+    pending = deque([(data, ())])
+    for _ in range(SCHEMA_NODES):
+        if not pending:
+            break
+        node, path = pending.popleft()
+        if len(path) == SCHEMA_DEPTH:
+            continue
+        if isinstance(node, dict):
+            for key in sorted(node)[:SCHEMA_KEYS]:
+                label = normalize(key[:100])
+                if label and label not in SCHEMA_IGNORED_FIELDS and node[key] is not False:
+                    child = (*path, label)
+                    paths.add(".".join(child))
+                    pending.append((node[key], child))
+        elif isinstance(node, list):
+            pending.extend((child, (*path, "[]")) for child in node[:4])
+    return paths
+
+
+def dispatch_signals(content, field_paths):
+    """Match complete prose or a field contract with domain corroboration."""
+    prose = " | ".join(content[source] for source in ("statement", "input_schema", "output_schema"))
+    for feature, (family, terms, fields, signal) in DISPATCH_MODELS.items():
+        if any(present(term, prose) for term in DISPATCH_CONFLICTS[feature]):
+            continue
+        wording = patterns(terms)
+        fields = {**fields, "instances": fields["input_schema"]}
+        supports = {
+            source for source, required in fields.items()
+            if any(set(required).issubset(paths) for paths in field_paths.get(source, ()))
+        }
+        if all(present(term, prose) for term in wording):
+            supports.update(source for source in ("statement", "input_schema", "output_schema")
+                            if any(present(term, content[source]) for term in wording))
+        elif supports.intersection(("input_schema", "instances")):
+            # A matching input signature still needs an output contract or
+            # prose identifying the decision structure.
+            if "output_schema" not in supports and not present(wording[0], prose):
+                continue
+            if present(wording[0], content["statement"]):
+                supports.add("statement")
+        else:
+            continue
+        yield feature, family, signal, supports
+
+
 def classify(task: dict, instances: list[dict], checker: str) -> dict:
     """Return a ranked, JSON-ready explanation, using only the public evidence."""
     instance_keys = set()
@@ -593,6 +690,7 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
         instance_keys.update(fragments(instance, strings=False))
     statement_terms = fragments(task.get("statement"), strings=True)
     sources = {"statement": statement_terms}
+    field_paths = {"instances": [record_paths(instance) for instance in instances[:4]]}
     structured_signals = {}
     structured_sources = set()
     for source in ("input_schema", "output_schema"):
@@ -600,10 +698,15 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
         if source == "output_schema":
             values.append(task.get("output_json_schema"))
         terms = set()
+        paths = []
         for document in schema_documents(*values):
             if isinstance(document, dict):
                 structured_sources.add(source)
                 fields, schema_terms = schema_fields(document)
+                if "properties" in document:
+                    paths.append({".".join(path) for path in fields if path})
+                else:
+                    paths.append(record_paths(document))
                 terms.update(schema_terms)
                 # Keep the earlier bounded term sample, including $defs, $ref
                 # targets and branches, for other families and constraint
@@ -617,6 +720,7 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
             else:
                 terms.update(fragments(document, strings=True))
         sources[source] = terms - statement_terms
+        field_paths[source] = paths
     sources.update(instances=instance_keys, checker=checker_terms(checker))
     content = {source: " | ".join(sorted(terms)) for source, terms in sources.items()}
 
@@ -639,6 +743,12 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     # do not establish constraints on their own.
     feature_text = " | ".join(sample for source, sample in content.items() if source != "checker")
     features = sorted(detected_features(FEATURE_RULES, feature_text))
+    for feature, family, signal, supports in dispatch_signals(content, field_paths):
+        features.append(feature)
+        for source in sorted(supports):
+            weight = 8 * SOURCE_WEIGHTS[source]
+            evidence.append({"family": family, "source": source, "signal": signal, "weight": weight})
+            scores[family] = scores.get(family, 0) + weight
     matching = [strategy for strategy in SCHEDULING_STRATEGIES if set(strategy.requires).issubset(features)]
     if matching:
         for source, sample in content.items():
@@ -750,7 +860,7 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     return {
         **({"objective": task["objective"]} if task.get("objective") in ("minimize", "maximize") else {}),
         "family": family,
-        "features": features,
+        "features": sorted(set(features)),
         "confidence": confidence,
         "confidence_explanation": {
             "score": score,
