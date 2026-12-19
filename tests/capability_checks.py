@@ -128,6 +128,9 @@ if sys.version_info >= (3, 12) and data['version'] == 2: pass
             "except ImportError:\n    from site_api import load\nload('highspy')",
             "import ortools\nimport importlib\n"
             "load = other if enabled else importlib.import_module\nload('highspy')",
+            # PyJobShop loads OR-Tools CP-SAT on import.
+            "from pyjobshop import Model\nimport highspy",
+            "import highspy\ndef improve():\n    import pyjobshop",
         ):
             with self.subTest(source=source), self.assertRaisesRegex(ValueError, "separate Python processes"):
                 capabilities.check_solver(ast.parse(source))

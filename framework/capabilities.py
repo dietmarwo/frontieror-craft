@@ -39,6 +39,8 @@ class _SolverImports(ast.NodeVisitor):
     """Conservatively check explicit imports anywhere in a single solver module."""
 
     packages = {"ortools", "highspy"}
+    # PyJobShop imports OR-Tools CP-SAT when the package itself is imported.
+    providers = {"ortools": "ortools", "pyjobshop": "ortools", "highspy": "highspy"}
     importers = {"builtins.__import__", "importlib.import_module"}
 
     def __init__(self):
@@ -48,12 +50,13 @@ class _SolverImports(ast.NodeVisitor):
 
     def record(self, name, line):
         package = name.partition(".")[0]
-        if package in self.packages:
-            self.lines.setdefault(package, line)
+        if package in self.providers:
+            self.lines.setdefault(self.providers[package], (package, line))
             if self.packages <= self.lines.keys():
+                (ortools, ortools_line), (_, highs_line) = self.lines["ortools"], self.lines["highspy"]
                 raise ValueError(
-                    f"OR-Tools (ortools, line {self.lines['ortools']}) and HiGHS "
-                    f"(highspy, line {self.lines['highspy']}) must run in separate "
+                    f"OR-Tools ({ortools}, line {ortools_line}) and HiGHS "
+                    f"(highspy, line {highs_line}) must run in separate "
                     "Python processes. Put one backend's imports in a separate child script."
                 )
 

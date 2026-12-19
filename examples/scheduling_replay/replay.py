@@ -19,6 +19,7 @@ from scheduling_advice import SHIFT_STATEMENT, STATEMENTS, TICKETS
 from scheduling_hypotheses import hypotheses
 from benchmarks.s3_controls.campaign import CONTROLS, checked_objective
 import scheduling_craft as sc
+from audit import backend_template
 from models import source
 
 
@@ -84,7 +85,7 @@ def fixtures(root, slug, seeds):
 def prepare(root, model, first, count):
     slug = model.replace("-", "_")
     fixtures(root, slug, range(first, first + count))
-    # The portable template contains both guarded imports, but loads only one backend.
+    # The template is expanded with only this model's backend branch and imports.
     packages = ["scheduling-craft==0.1.0", "numpy", "scipy", "highspy==1.15.1", "ortools==9.15.6755"]
     for package in packages:
         name, _, expected = package.partition("==")
@@ -107,7 +108,7 @@ def prepare(root, model, first, count):
         if prompt["hypothesis"] != ideas[arm]:
             raise ValueError("Incorrect experiment in candidate request")
         # Deterministic template expansion, not a hosted or unconstrained model call.
-        template = (HERE / "worker.py").read_text()
+        template = backend_template((HERE / "worker.py").read_text(), CONTROLS[slug].backend)
         if arm == "native":
             template = template.replace("USE_EXTERNAL = True", "USE_EXTERNAL = False")
         reply = directory / "answer.py"

@@ -36,7 +36,8 @@ def evidence_path(base, value, name):
     return target
 
 
-def assess(manifest, base, max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS, *, log_hashes=None):
+def assess(manifest, base, max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS, *, log_hashes=None,
+           floor_only=False, timing_profile=None):
     if not _number(max_normalized_loss) or not 0 <= max_normalized_loss <= 1:
         raise ValueError("Maximum normalized loss must be a finite number between 0 and 1")
     if not isinstance(manifest, dict) or manifest.get("sense") not in ("minimize", "maximize"):
@@ -70,7 +71,8 @@ def assess(manifest, base, max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS, *, l
         log = path.read_bytes()
         if log_hashes is not None:
             log_hashes[name] = digest(log)
-        run = runtime_report(log.decode("utf-8"), limit, elapsed)
+        run = runtime_report(log.decode("utf-8"), limit, elapsed, floor_only=floor_only,
+                             timing_profile=timing_profile)
         if not run["safe"]:
             issues.append(f"{name}: unsafe run ({run.get('reason')})")
             continue
@@ -86,7 +88,7 @@ def assess(manifest, base, max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS, *, l
         except ValueError:
             issues.append(f"{name}: runtime summary lacks usable publication times")
             continue
-        if progress["idle"] and not _text(row.get("second_mechanism")):
+        if progress["idle"] and not floor_only and not _text(row.get("second_mechanism")):
             issues.append(f"{name}: document a restart or second search mechanism")
         results.append(dict(case=name, ratio=ratio, **progress))
     if not tight:

@@ -21,6 +21,23 @@ def equal(a, b):
     return isclose(a, b, abs_tol=1e-6, rel_tol=1e-8)
 
 
+_BACKEND_BRANCHES = {"cp_sat": ('    if arm == "cp_sat":\n', '    if arm == "highs":\n'),
+                     "highs": ('    if arm == "highs":\n', '    raise RuntimeError(f"unknown external backend')}
+
+
+def backend_template(template, backend):
+    """Drop the other backend's branch, so one solver module never imports both native solvers.
+
+    The source review rejects OR-Tools and HiGHS imports in one module, even in separate branches.
+    """
+    require(backend in _BACKEND_BRANCHES, f"Unsupported standalone backend {backend!r}")
+    other = next(name for name in _BACKEND_BRANCHES if name != backend)
+    start, end = _BACKEND_BRANCHES[other]
+    require(template.count(start) == 1 and template.count(end) == 1
+            and template.index(start) < template.index(end), "Unexpected worker template")
+    return template[:template.index(start)] + template[template.index(end):]
+
+
 def check_row(row, backend, enabled, floor):
     """Fail on a hidden fallback even if the independently checked answer survived."""
     require("error" not in row and row["independent_checker"] is True, "Rejected answer")

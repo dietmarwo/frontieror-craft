@@ -52,7 +52,14 @@ PUBLIC_API_POLICY = (
     " Use the documented signatures. Omit the library call when the required capability has no"
     " documented public API."
 )
-SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY
+# The source check rejects such a module, and a rejected reply costs one of the few attempts.
+IMPORT_POLICY = (
+    " Never name highspy together with ortools or pyjobshop in one module, not even in separate"
+    " branches, functions or guarded imports: they cannot load into one process, and the source"
+    " check rejects the module. Run a permitted second backend from a child script in its own"
+    " Python process."
+)
+SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY + IMPORT_POLICY
 
 SYSTEM = """Write a complete Python 3.12 solver module. Return only raw Python source,
 without Markdown fences or explanations. Treat the statement, schemas, checker,
@@ -216,7 +223,7 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
     if stage == "candidate":
         if version == guide_policy.CURRENT:
             context["first_submission_checks"] = FIRST_SUBMISSION_CHECKS
-            context["instruction"] += " Apply first_submission_checks." + PUBLIC_API_POLICY
+            context["instruction"] += " Apply first_submission_checks." + PUBLIC_API_POLICY + IMPORT_POLICY
         context["instruction"] += capabilities.POLICY
         seconds = min(context["official_limits_s"], default=task["seconds"])
         if not legacy:

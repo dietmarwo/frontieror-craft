@@ -320,6 +320,7 @@ def test_structured_helpers():
         assert len(checks) == 4 and all(isinstance(text, str) and text.endswith(".") for text in checks), checks
         assert "Apply first_submission_checks." in candidate["instruction"]
         assert "Call only public library functions documented for the exact declared package version." in candidate["instruction"]
+        assert "Never name highspy together with ortools or pyjobshop in one module" in candidate["instruction"]
         assert "first_submission_checks" not in floor and "first_submission_checks" not in floor["instruction"]
         # The pasted adapter names no package import, so it passes the reply's dependency check.
         reply_request = helper_request(statement, packages)

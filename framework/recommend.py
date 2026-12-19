@@ -89,7 +89,11 @@ def _audit(path, slug, binding, environment, inputs_root):
         require(isinstance(task, dict) and task.get("objective") == panel.get("sense"),
                 f"{slug}: first-upload objective differs from the task")
     logs = {}
-    result = first_upload.assess(panel, path.parent, log_hashes=logs)
+    # Judge the stress logs against the wrapper this task builds: Stage 1 floor-only
+    # wrappers publish exactly one floor, and a timing profile changes the 10 s budget.
+    result = first_upload.assess(panel, path.parent, log_hashes=logs,
+                                 floor_only=task is not None and flow.stage1_floor_only(task),
+                                 timing_profile=None if task is None else task.get("timing_profile"))
     require(result["ok"], f"{slug}: first-upload audit failed: " + ", ".join(result["issues"]))
     if task is not None and task.get("instances") and "seconds" in task:
         limits = {task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"]}
@@ -116,7 +120,7 @@ def _previous(record, slug, known_archives, base, binding):
             "solver_unchanged": solvers[slug] == binding["solver_sha256"]}
 
 
-def review(archive, plan, *, now=None):
+def review(archive, plan, *, now=None, new_receipt=False):
     """Run the gate and return evidence bound to the exact reviewed artifacts."""
     data = plan.read_bytes()
     selected = json.loads(data)
@@ -134,6 +138,10 @@ def review(archive, plan, *, now=None):
     instant = datetime.now(EST) if now is None else now
     require(instant.utcoffset() is not None, "Recommendation clock must have a time zone")
     reject_probes = instant >= PROBE_CUTOFF and selected.get("stage") != "testing"
+    # The Testing board closed before the cutoff. A Testing plan may still verify an old receipt,
+    # but must not create a new one for a probe-carrying archive.
+    require(not (new_receipt and instant >= PROBE_CUTOFF and selected.get("stage") == "testing"),
+            "Testing closed on 27 December. A testing plan can only verify an existing receipt")
     candidate = archive.resolve()
 
     @cache
@@ -192,7 +200,7 @@ def main(argv=None):
             result = verify(args.archive, args.plan, args.verify)
         else:
             require(not args.output.exists() and not args.output.is_symlink(), "Use a fresh receipt path")
-            result = review(args.archive, args.plan)
+            result = review(args.archive, args.plan, new_receipt=True)
             save(args.output, result)
     except (ValueError, OSError, OverflowError, RuntimeError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"{exc}\n")

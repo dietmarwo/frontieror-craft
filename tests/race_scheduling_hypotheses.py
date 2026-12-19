@@ -9,7 +9,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "framework"), str(ROOT / "examples")]
 
 sys.path.insert(0, str(ROOT / "examples/scheduling_replay"))
-from audit import check_row
+import ast
+
+from audit import backend_template, check_row
+import capabilities
 import flow
 import race_requests
 from scheduling_advice import SHIFT_STATEMENT, STATEMENTS, TICKETS, synthetic_request
@@ -117,6 +120,20 @@ class SchedulingHypothesesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_row(dict(row, log="\n".join([lines[0], lines[1], lines[3], lines[-1]]),
                            objective=12), "cp_sat", True, 12)
+
+    def test_worker_template_passes_source_review_per_backend(self):
+        template = (ROOT / "examples/scheduling_replay/worker.py").read_text()
+        with self.assertRaisesRegex(ValueError, "separate Python processes"):
+            capabilities.check_solver(ast.parse(template))
+        for backend, kept, dropped in (("cp_sat", "ortools", "highspy"), ("highs", "highspy", "ortools")):
+            with self.subTest(backend=backend):
+                expanded = backend_template(template, backend)
+                capabilities.check_solver(ast.parse(expanded))
+                self.assertIn(f"import {kept}" if kept == "highspy" else f"from {kept}", expanded)
+                self.assertNotIn(dropped, expanded)
+                self.assertIn('raise RuntimeError(f"unknown external backend', expanded)
+        with self.assertRaises(ValueError):
+            backend_template(template, "native")
 
     def test_unsupported_requests(self):
         for model, (_, external) in TICKETS.items():

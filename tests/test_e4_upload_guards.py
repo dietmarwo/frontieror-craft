@@ -51,6 +51,11 @@ class RecommendationCutoff(unittest.TestCase):
             selected["stage"] = "testing"
             flow.save(plan, selected)
             self.assertEqual(recommend.review(archive, plan, now=cutoff)["status"], "recommended")
+            # After the board closed a Testing plan cannot create a new receipt.
+            self.assertEqual(recommend.review(archive, plan, now=before, new_receipt=True)["status"],
+                             "recommended")
+            with self.assertRaisesRegex(ValueError, "can only verify an existing receipt"):
+                recommend.review(archive, plan, now=cutoff, new_receipt=True)
 
 
 class SyntheticPortal:
