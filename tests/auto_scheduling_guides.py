@@ -348,7 +348,7 @@ class SchedulingGuideTests(unittest.TestCase):
                 # A version without a guide for this model gives no advice at all.
                 guides = candidate_guides(selected, pins, seconds=seconds, legacy=True)
                 return guides[0]["guidance"] if guides else ""
-            for current in ("0.1.1", "0.2.0"):
+            for current in ("0.1.1", "0.2.0", "0.4.0"):
                 with self.subTest(key=key, version=current):
                     self.assertIn(solver + " in a second process", advice(version=current))
                     self.assertIn(scope, advice(version=current))
@@ -360,7 +360,7 @@ class SchedulingGuideTests(unittest.TestCase):
                     self.assertNotIn(scope, advice(version=current, external="0.0.1"))
             with self.subTest(key=key):
                 # Releases that are not accepted give no advice at all.
-                for unknown in ("0.1.2", "0.2.1"):
+                for unknown in ("0.1.2", "0.2.1", "0.3.0", "0.4.1"):
                     self.assertEqual(advice(version=unknown), "")
                 if pkg == "highspy":
                     for older in ("0.1.0", "0.1.0a4"):
@@ -393,6 +393,32 @@ class SchedulingGuideTests(unittest.TestCase):
                     for older in ("0.1.0", "0.1.0a4"):
                         self.assertNotIn(NATIVE_SEARCH, text(model, older, seconds) or "")
 
+    def test_0_4_0_reads_as_0_2_0_with_the_pivot_note(self):
+        from craft_guides import GUIDES, OPTIONAL_SCHEDULING, PIVOT_WORK, SCHEDULING
+
+        def text(model, version, seconds, packages, legacy):
+            selected = dict(primary=dict(id=model, backend="scheduling-craft"), alternatives=[])
+            guides = candidate_guides(selected, ["scheduling-craft==" + version, *packages], seconds=seconds,
+                                      confidence="high", legacy=legacy)
+            return guides[0]["guidance"] if guides else None
+
+        models = [model for model, ((backend, _), _) in GUIDES.items() if backend == SCHEDULING[0]]
+        extras = ([], list(MIP_PACKAGES), [*MIP_PACKAGES[:2], "highspy==1.15.1", "ortools==9.15.6755"],
+                  [*MIP_PACKAGES[:2], "highspy==1.16.1", "ortools==9.15.6755"])
+        for model in models:
+            for seconds, packages, legacy in ((s, p, l) for s in (None, 10, 60, 300) for p in extras
+                                              for l in (False, True)):
+                with self.subTest(model=model, seconds=seconds, packages=packages, legacy=legacy):
+                    new, old = (text(model, version, seconds, packages, legacy) for version in ("0.4.0", "0.2.0"))
+                    self.assertEqual(new is None, old is None)
+                    if new is None:
+                        continue
+                    # Only lot sizing gains a note: its move cap counts simplex pivots from 0.3.0 on.
+                    self.assertEqual(new.replace(PIVOT_WORK, ""), old)
+                    self.assertEqual(PIVOT_WORK in new, model == "lot-sizing")
+                    self.assertEqual("max_moves=None" in new, model not in OPTIONAL_SCHEDULING)
+                    self.assertNotIn(PIVOT_WORK, old)
+
     def test_highs_requests_use_qualified_guides(self):
         from scheduling_strategies import SECOND_PROCESS
 
@@ -402,7 +428,7 @@ class SchedulingGuideTests(unittest.TestCase):
             objective = "maximize" if model == "tree-profit" else "minimize"
             task = dict(statement=STATEMENTS[model][0], objective=objective, seconds=60,
                         instances=["instance.json"])
-            for pin, release in ((pin, release) for pin in ("1.15.1", "1.16.1") for release in ("0.1.1", "0.2.0")):
+            for pin, release in ((pin, release) for pin in ("1.15.1", "1.16.1") for release in ("0.1.1", "0.2.0", "0.4.0")):
                 with self.subTest(model=model, highspy=pin, release=release):
                     packages = [f"scheduling-craft=={release}", f"highspy=={pin}", "numpy", "scipy"]
                     profile = classify(task, [], "")

@@ -5,7 +5,9 @@ from math import inf
 import os
 from pathlib import Path
 import sys
+from time import monotonic
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 from capabilities import missing_native_mip
@@ -24,7 +26,8 @@ def box(objective, upper, *, sense="minimize"):
 
 
 class WheelSmoke(unittest.TestCase):
-    @unittest.skipUnless(version("vrp-craft") in ("0.6.0", "0.6.1", "0.6.2"), "dial-a-ride API starts at vrp-craft 0.6.0")
+    @unittest.skipUnless(version("vrp-craft") in ("0.6.0", "0.6.1", "0.6.2", "0.7.0"),
+                         "dial-a-ride API starts at vrp-craft 0.6.0")
     def test_darp_checked_warm_start(self):
         from vrp_craft import darp
 
@@ -42,7 +45,8 @@ class WheelSmoke(unittest.TestCase):
         self.assertEqual(darp.solve(data, workers=1, time_limit=0, warm_start=warm), warm)
         self.assertIsNone(darp.solve(data, time_limit=0))
 
-    @unittest.skipUnless(version("scheduling-craft") == "0.2.0", "native_searches() starts at scheduling-craft 0.2.0")
+    @unittest.skipUnless(version("scheduling-craft") in ("0.2.0", "0.4.0"),
+                         "native_searches() starts at scheduling-craft 0.2.0")
     def test_native_search_note_matches_the_wheel(self):
         from craft_guides import NATIVE_SEARCH_IDS
 
@@ -184,7 +188,7 @@ class WheelSmoke(unittest.TestCase):
                          [4, 4])
         self.assertEqual(result.objective, 2)
 
-    @unittest.skipUnless(version("lp-ip-craft") == "0.39.0", "colouring and sparse cliques start at 0.39.0")
+    @unittest.skipUnless(version("lp-ip-craft") in ("0.39.0", "0.41.0"), "colouring and sparse cliques start at 0.39.0")
     def test_colouring_and_sparse_clique(self):
         # The calls that the 0.39.0 binary-assignment and binary-clique guides describe.
         n = 5
@@ -208,7 +212,7 @@ class WheelSmoke(unittest.TestCase):
         self.assertNotEqual(heuristic.stop_reason, "proved")
         self.assertEqual(weighted.check(heuristic.selected_ids), heuristic.objective)
 
-    @unittest.skipUnless(version("lp-ip-craft") == "0.39.0", "colouring starts at 0.39.0")
+    @unittest.skipUnless(version("lp-ip-craft") in ("0.39.0", "0.41.0"), "colouring starts at 0.39.0")
     def test_graph_colouring_guide_steps(self):
         # The steps of the graph-colouring guide on string vertex IDs with duplicate edges.
         import random
@@ -720,6 +724,155 @@ class WheelSmoke(unittest.TestCase):
                     dict(capacity=1, pull_out=[5, 3, 2], pull_in=[2, 4, 2])],
             connections=[{"from": 0, "to": 1, "cost": 1}, {"from": 0, "to": 2, "cost": 2}],
         ), 2 + 1 + 4 + 2 + 2)
+
+
+# Tiny instances made up for these checks, in the field names of the library docs.
+PERISHABLE = {
+    "days": 2, "cold_capacity": 6, "regular_capacity": [4, 4], "express_capacity": [2, 2],
+    "express_days": 1, "express_fee": 3, "suppliers": [{"fee": 2, "threshold": 3, "rebate": 1}],
+    "items": [{"initial": [1, 0], "pack": 1, "volume": 1, "supplier": 0, "lead": 0, "minimum": 1,
+               "regular": 2, "express": 4, "hold": 1, "expire": 3, "lost": 9}],
+    "demand": [[2], [1], [3], [0], [2], [1]],
+}
+SHUTTLE = {
+    "fleet_size": 2, "capacity": 4, "last_departure": 10, "wait_weight": 2, "ride_weight": 1,
+    "arrivals": [{"time": 0, "counts": [2, 1]}, {"time": 2, "counts": [1, 2]}, {"time": 5, "counts": [2, 0]}],
+    "routes": [{"stops": [0], "ride_times": [2], "duration": 4},
+               {"stops": [0, 1], "ride_times": [2, 3], "duration": 6}],
+}
+# A valid but weak timetable: the first trip leaves waiting passengers behind.
+WEAK_TRIPS = [{"vehicle": 0, "departure": 0, "route": 1, "board": [1, 0]},
+              {"vehicle": 1, "departure": 2, "route": 1, "board": [1, 3]},
+              {"vehicle": 0, "departure": 6, "route": 0, "board": [3]}]
+HELPERS = (version("lp-ip-craft"), version("scheduling-craft"), version("vrp-craft")) == ("0.41.0", "0.4.0", "0.7.0")
+
+
+def perishable_check(instance, answer):
+    from lp_ip_craft import perishable
+    try:
+        return dict(feasible=True, computed_objective_value=perishable.evaluate(instance, answer))
+    except ValueError:
+        return dict(feasible=False, computed_objective_value=None)
+
+
+def shuttle_check(instance, answer):
+    """Independent check: fleet intervals, horizon, capacity, release queues and cost."""
+    routes, arrivals = instance["routes"], instance["arrivals"]
+    width = len(arrivals[0]["counts"])
+    boarded, busy, cost = [], {}, 0
+    try:
+        for trip in answer["trips"]:
+            route, vehicle, start = routes[trip["route"]], trip["vehicle"], trip["departure"]
+            board = trip["board"]
+            if not (0 <= vehicle < instance["fleet_size"] and 0 <= start <= instance["last_departure"]
+                    and len(board) == len(route["stops"]) and min(board) >= 0
+                    and 0 < sum(board) <= instance["capacity"]):
+                return dict(feasible=False, computed_objective_value=None)
+            busy.setdefault(vehicle, []).append((start, start + route["duration"]))
+            for stop, ride, count in zip(route["stops"], route["ride_times"], board):
+                boarded.append((start, stop, count))
+                cost += count * (instance["wait_weight"] * start + instance["ride_weight"] * ride)
+    except (KeyError, IndexError, TypeError):
+        return dict(feasible=False, computed_objective_value=None)
+    for intervals in busy.values():
+        intervals.sort()
+        if any(end > nxt for (_, end), (nxt, _) in zip(intervals, intervals[1:])):
+            return dict(feasible=False, computed_objective_value=None)
+    for stop in range(width):
+        events = sorted([(a["time"], 0, a["counts"][stop]) for a in arrivals]
+                        + [(time, 1, -count) for time, s, count in boarded if s == stop])
+        queue = 0
+        for _, _, change in events:
+            queue += change
+            if queue < 0:
+                return dict(feasible=False, computed_objective_value=None)
+        if queue:
+            return dict(feasible=False, computed_objective_value=None)
+    cost -= instance["wait_weight"] * sum(a["time"] * sum(a["counts"]) for a in arrivals)
+    return dict(feasible=True, computed_objective_value=cost)
+
+
+def checked_answer(check, instance, answer):
+    report = check(instance, answer)
+    assert report["feasible"], answer
+    return dict(answer, objective_value=report["computed_objective_value"])
+
+
+@unittest.skipUnless(HELPERS, "the structured helpers ship with lp-ip-craft 0.41.0, scheduling-craft 0.4.0 "
+                              "and vrp-craft 0.7.0")
+class StructuredHelpers(unittest.TestCase):
+    """The helper calls that a request describes, directly and through structured_candidate."""
+
+    def test_described_fields(self):
+        from portfolio import HELPER_NOTES
+        for name, instance in (("lp_ip_craft.perishable.solve", PERISHABLE),
+                               ("scheduling_craft.shuttle.solve", SHUTTLE),
+                               ("vrp_craft.fixed_route.assign", SHUTTLE)):
+            for field in [*instance, *instance[next(k for k in ("items", "routes") if k in instance)][0]]:
+                self.assertIn(field, HELPER_NOTES[name], (name, field))
+
+    def test_perishable(self):
+        from copy import deepcopy
+        from lp_ip_craft import perishable
+        from structured_candidate import structured_candidate
+
+        original = deepcopy(PERISHABLE)
+        plan = perishable.solve(PERISHABLE, time_limit=0.5, seed=0)
+        self.assertEqual(set(plan), {"regular", "express", "objective_value"})
+        self.assertEqual(perishable.evaluate(PERISHABLE, plan), plan["objective_value"])
+        self.assertEqual(PERISHABLE, original)
+        nodes = (1 << PERISHABLE["days"]) - 1
+        weak = checked_answer(perishable_check, PERISHABLE, {"regular": [[0]] * nodes, "express": [[0]] * nodes})
+        self.assertLessEqual(plan["objective_value"], weak["objective_value"])
+        events = []
+        best = structured_candidate("perishable_scenario_tree", PERISHABLE, weak, perishable_check,
+                                    ["lp-ip-craft==0.41.0"], monotonic() + 1.0, events=events)
+        self.assertEqual(perishable_check(PERISHABLE, best)["computed_objective_value"], best["objective_value"])
+        self.assertLessEqual(best["objective_value"], weak["objective_value"])
+        self.assertIn(events, ([("inventory", "improved")], [("inventory", "retained")]))
+        with mock.patch.dict(sys.modules, {"lp_ip_craft.perishable": None}):
+            self.assertIs(structured_candidate("perishable_scenario_tree", PERISHABLE, weak, perishable_check,
+                                               ["lp-ip-craft"], monotonic() + 1.0), weak)
+
+    def test_shuttle_and_boarding_post_pass(self):
+        from copy import deepcopy
+        from scheduling_craft import shuttle
+        from vrp_craft.fixed_route import assign
+        from structured_candidate import structured_candidate
+
+        original = deepcopy(SHUTTLE)
+        weak = checked_answer(shuttle_check, SHUTTLE, {"trips": deepcopy(WEAK_TRIPS)})
+        solved = shuttle.solve(SHUTTLE, time_limit=0.5, seed=0)
+        self.assertIsNotNone(solved)
+        self.assertEqual(shuttle.evaluate(SHUTTLE, solved), solved["objective_value"])
+        self.assertEqual(shuttle_check(SHUTTLE, solved)["computed_objective_value"], solved["objective_value"])
+        self.assertEqual(shuttle.evaluate(SHUTTLE, weak), weak["objective_value"])
+        # The post-pass keeps every slot and changes boarding only.
+        slots = [{key: trip[key] for key in ("vehicle", "departure", "route")} for trip in WEAK_TRIPS]
+        boarding = assign(SHUTTLE, slots, time_limit=0.5)
+        self.assertEqual([{key: trip[key] for key in ("vehicle", "departure", "route")}
+                          for trip in boarding["trips"]], slots)
+        self.assertEqual(shuttle_check(SHUTTLE, boarding)["computed_objective_value"], boarding["objective_value"])
+        self.assertLess(boarding["objective_value"], weak["objective_value"])
+        self.assertIsNone(assign(SHUTTLE, slots[:1], time_limit=0.5))
+        self.assertEqual(SHUTTLE, original)
+        for names, stages in ((["vrp-craft==0.7.0"], ["assignment"]),
+                              (["ortools==9.15.6755", "scheduling-craft==0.4.0", "vrp-craft==0.7.0"],
+                               ["dispatch", "assignment"])):
+            with self.subTest(names=names):
+                events = []
+                best = structured_candidate("fixed_route_shuttle", SHUTTLE, weak, shuttle_check, names,
+                                            monotonic() + 1.5, events=events)
+                self.assertEqual([stage for stage, _ in events], stages)
+                self.assertEqual(shuttle_check(SHUTTLE, best)["computed_objective_value"], best["objective_value"])
+                self.assertLessEqual(best["objective_value"], boarding["objective_value"])
+                self.assertEqual(weak["trips"], WEAK_TRIPS)
+        with mock.patch.dict(sys.modules, {"vrp_craft.fixed_route": None, "scheduling_craft.shuttle": None}):
+            events = []
+            self.assertIs(structured_candidate("fixed_route_shuttle", SHUTTLE, weak, shuttle_check,
+                                               ["ortools", "scheduling-craft", "vrp-craft"], monotonic() + 1.0,
+                                               events=events), weak)
+            self.assertEqual([status for _, status in events], ["ModuleNotFoundError"] * 2)
 
 
 if __name__ == "__main__":

@@ -142,6 +142,10 @@ class SchedulingCompatibility(unittest.TestCase):
                          ["missing_dependencies"])
         self.assertEqual(decision(*CASES["calendar_sink"], packages=["scheduling-craft==0.1.0"])["match"]["blockers"],
                          ["pin_mismatch"])
+        # The sink-only deadline field starts at 0.2.0; 0.4.0 keeps it and 0.3.0 is not accepted.
+        for release, blockers in (("0.2.0", []), ("0.4.0", []), ("0.3.0", ["pin_mismatch"]), ("0.1.1", ["pin_mismatch"])):
+            packages = ["ortools==9.15.6755", "scheduling-craft==" + release]
+            self.assertEqual(decision(*CASES["calendar_sink"], packages=packages)["match"]["blockers"], blockers)
         self.assertIn("unsupported_constraints",
                       decision(*CASES["sum_completion"], objective="maximize")["match"]["blockers"])
         statement, model = CASES["completion_deadline"]

@@ -19,9 +19,12 @@ case "${1:-}" in
   H37) pins=requirements-craft.txt; highs=1.16.1 ;;
   H38) pins=requirements-craft-h38.txt; highs=1.16.1 ;;
   H39) pins=requirements-craft-h39.txt; highs=1.16.1 ;;
+  # P39B and H39B: the pins that were current from 17 to 19 December.
+  P39B) pins=requirements-craft-h39b.txt; highs=1.15.1 ;;
+  H39B) pins=requirements-craft-h39b.txt; highs=1.16.1 ;;
   C15) pins=requirements-craft-current.txt; highs=1.15.1 ;;
   C16) pins=requirements-craft-current.txt; highs=1.16.1 ;;
-  *) echo "Usage: $0 {base|P37|P38|P39|H37|H38|H39|C15|C16}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {base|P37|P38|P39|P39B|H37|H38|H39|H39B|C15|C16}" >&2; exit 2 ;;
 esac
 export CRAFT_REQUIREMENTS="$root/tests/$pins"
 schedule_pin=$(sed -n 's/^scheduling-craft==//p' "$CRAFT_REQUIREMENTS")
