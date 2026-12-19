@@ -383,3 +383,29 @@ python -B tests/test_vrpddp_exchange_witnesses.py
 Both decisions use exact rational arithmetic, print the verdict in the JSON
 `advance` field and exit nonzero on malformed or incomplete input. Keep inputs,
 witnesses, results and solver logs outside the repository.
+
+### Check VRPDDP initial-route races
+
+The P8 cold-start race (vrp-craft `initial` mode) is kept for reproduction
+only; its candidate missed the ten-second gate. Two importable modules re-check
+its records offline. They have no command line.
+
+- `examples/race_vrpddp_initial.py`: `order` gives the run schedule, `verify`
+  walks expanded depot-free routes on the integer matrix, and
+  `decide(rows, independent_checks=...)` applies the gate with exact fractions.
+  Each row holds `case`, `layout` (`C` or `U`), `arm` (`c v r t e g m`), `ms`
+  (2000 or 10000), integer `cost` and the booleans `imported`, `valid` and
+  `late`. A start that was not imported stays in the analysis. `persistence`
+  needs SciPy.
+- `examples/audit_vrpddp_initial.py`: `verify_round` rebuilds one recorded
+  merge round (candidate graph, cheapest legal interleavings, disjoint
+  selection, exact matching on components of at most 14 paths). `highs_matching`
+  needs highspy and only proves optimality over the edges it is given.
+
+The bootstrap intervals in the execution log are not computed by these
+modules. With the pinned solvers from `examples/requirements.txt` installed, run
+
+```sh
+python -B tests/test_vrpddp_initial.py
+python -B tests/test_vrpddp_initial_oracle.py
+```
