@@ -44,6 +44,7 @@ jobs:
           python -B tests/auto_scheduling_guides.py
           python -B tests/test_scheduling_compatibility.py
           python -B tests/auto_portfolio.py
+          python -B tests/auto_structured_candidate.py
           python -B tests/capability_checks.py
           python -B tests/auto_requests.py
           python -B tests/test_guide_policy.py

@@ -182,7 +182,7 @@ The default capability is Python's standard library. Repeat `--package` to decla
 
 The planner recognizes two structured minimization models from the statement and schema relationships. A perishable inventory model with a demand tree, first-expiring-first-out sales and supplier activation gets `perishable-scenario-tree-cp-sat`. Preserve one order decision per observed history, the age buckets and due orders inherited by each child, and the original supplier and express charges. Dispatch of reusable shuttles on a catalogue of fixed routes gets `fixed-route-shuttle-cp-sat`. Model passengers released in batches, time-indexed boardings and overlapping trips. Assign concrete vehicle IDs after the trip schedule is feasible. These paths use a declared `ortools` backend and keep a task-specific standard-library construction for short limits and missing backends.
 
-The candidate request's portfolio translations include these modelling constraints. If a helper package is permitted, the request may also describe a lazy, guarded call to `lp_ip_craft.perishable.solve`, `scheduling_craft.shuttle.solve` or `vrp_craft.fixed_route.assign`. A package declaration or release pin does not verify any of these entry points. The opt-in adapter in `framework/structured_candidate.py` keeps the independent floor and validates the decoded candidate before publication.
+The candidate request's portfolio translations include these modelling constraints. The request names a lazy, guarded call to `lp_ip_craft.perishable.solve`, `scheduling_craft.shuttle.solve` or `vrp_craft.fixed_route.assign` only for an exact pin listed in `STRUCTURED_HELPER_PINS` in `framework/portfolio.py`. No published release is listed yet. Even a listed pin does not prove that the installed module is present, so the call stays guarded. As for every other external model, CP-SAT leads only with high confidence and more than ten seconds. The opt-in adapter in `framework/structured_candidate.py` keeps the independent floor and validates the decoded candidate before publication.
 
 At ten seconds or below, or with medium confidence, a Python constructor comes first. Low confidence keeps a general strategy. A declared dependency is a planning assumption. The parser checks direct imports against declarations. Dynamic imports and installed versions still require a controlled test environment. Package names do not install packages, guarantee performance or certify that a model followed the strategy.
 
@@ -491,7 +491,9 @@ only; this tool never selects an upload. Keep the rows outside the repository.
 python -B tests/test_paired_stagnation.py
 ```
 
-For an opt-in replay after mapping the instance to the helper's schema, include the self-contained function from that module in the generated source. Call it inside the supervised improvement step. Supply the original, independently validated floor, an absolute monotonic deadline and only package names permitted by the target, with pins stripped. The dispatch helper may use OR-Tools internally and therefore requires both package declarations. The assignment pass also works on a previously constructed timetable when dispatch is unavailable.
+### Call optional structured-model helpers
+
+For an opt-in replay after mapping the instance to the helper's schema, include the self-contained function from that module in the generated source. Call it inside the supervised improvement step. Supply the original, independently validated floor, an absolute monotonic deadline and only package names permitted by the target. Pins are ignored. The dispatch helper may use OR-Tools internally and therefore requires both package declarations. The assignment pass also works on a previously constructed timetable when dispatch is unavailable.
 
 ```python
 events = []
@@ -502,4 +504,4 @@ candidate = structured_candidate(
 publish(candidate)
 ```
 
-Use `perishable_scenario_tree` with `["lp-ip-craft"]` for inventory. The helper expects minimization, an `objective_value` field and a validator returning `feasible` and `computed_objective_value`. The supervisor remains responsible for the hard deadline. A recommendation alone never imports a solver or changes a submitted file.
+Use `perishable_scenario_tree` with `["lp-ip-craft"]` for inventory. The helper expects minimization, an `objective_value` field and a validator returning `feasible` and `computed_objective_value`. The helper cannot interrupt a library call: a late answer is discarded, but the call returns only when the library returns. Publish the floor first. The supervisor remains responsible for the hard deadline. The generated solver must contain the function source, because the archive holds only the solver, supervisor and checker. A recommendation alone never imports a solver or changes a submitted file.

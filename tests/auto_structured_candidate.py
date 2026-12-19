@@ -4,7 +4,7 @@ import sys
 from types import ModuleType
 import unittest
 from unittest.mock import patch
-from time import monotonic
+from time import monotonic, sleep
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'framework'))
 from structured_candidate import structured_candidate
@@ -67,6 +67,28 @@ class Adapter(unittest.TestCase):
         self.assertEqual(self.events, [('dispatch', 'improved'), ('assignment', 'TimeoutError')])
         self.assertEqual(best, answer(8))
         self.assertEqual(self.inc, answer(10))
+
+    def test_pinned_names_and_numeric_reports(self):
+        with patch.dict(sys.modules, modules(lp_ip_craft__perishable__solve=lambda *a, **k: answer(4))):
+            self.assertEqual(self.inventory(['lp_ip_craft==0.40.0']), answer(4))
+
+        class Scalar(float):
+            pass
+        numeric = lambda instance, output: dict(feasible=True, computed_objective_value=Scalar(output['cost']))
+        boolean = lambda *a, **k: answer(True)
+        with patch.dict(sys.modules, modules(lp_ip_craft__perishable__solve=boolean)):
+            best = structured_candidate('perishable_scenario_tree', {}, self.inc, numeric, ['lp-ip-craft'],
+                                        monotonic() + 1, events=self.events)
+        self.assertIs(best, self.inc)
+        self.assertEqual(self.events[-1], ('inventory', 'ValueError'))
+
+    def test_late_answer_is_discarded(self):
+        def slow(*a, time_limit, **k):
+            sleep(time_limit + 0.05)
+            return answer(1)
+        with patch.dict(sys.modules, modules(lp_ip_craft__perishable__solve=slow)):
+            self.assertIs(self.inventory(seconds=0.05), self.inc)
+        self.assertEqual(self.events, [('inventory', 'late')])
 
     def test_invalid_floor(self):
         self.inc['bad'] = True

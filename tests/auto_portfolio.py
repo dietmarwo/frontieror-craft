@@ -7,8 +7,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'framework'))
 from classify import classify
 from craft_guides import candidate_guides
+import portfolio
 from portfolio import PACKAGES, select
 from requests_auto import build
+from unittest import mock
 
 
 def profile(family, *features, confidence='high'):
@@ -47,13 +49,25 @@ class PortfolioTests(unittest.TestCase):
                     self.assertEqual(problem['family'], 'inventory')
                     self.assertIn('perishable_scenario_tree', problem['features'])
                     plan = select(problem, ['ortools', 'lp-ip-craft==0.1.0'], 60)
-                    self.assertEqual(plan['primary']['id'], 'perishable-scenario-tree-cp-sat')
-                    self.assertIn('successive min', ' '.join(plan['primary']['translation']))
-                    self.assertIn('lp_ip_craft.perishable.solve', ' '.join(plan['primary']['translation']))
+                    # CP-SAT leads only with high confidence; otherwise the construction comes first.
+                    ranked = [plan['primary'], *plan['alternatives']]
+                    self.assertEqual([s['id'] for s in ranked].index('perishable-scenario-tree-cp-sat'),
+                                     0 if problem['confidence'] == 'high' else 1)
+                    model = next(s for s in ranked if s['id'] == 'perishable-scenario-tree-cp-sat')
+                    self.assertIn('successive min', ' '.join(model['translation']))
                     self.assertIn('branch-state simulation', plan['floor'])
+                    for pin in ('0.1.0', '0.39.0', '0.40.0'):
+                        unreleased = select(problem, ['ortools', 'lp-ip-craft==' + pin], 60)
+                        self.assertNotIn('lp_ip_craft.perishable', str(unreleased))
+                    with mock.patch.dict(portfolio.STRUCTURED_HELPER_PINS, {'lp-ip-craft': ('0.1.0',)}):
+                        released = select(problem, ['ortools', 'lp-ip-craft==0.1.0'], 60)
+                        released_model = next(s for s in [released['primary'], *released['alternatives']]
+                                              if s['id'] == model['id'])
+                        self.assertIn('lp_ip_craft.perishable.solve', ' '.join(released_model['translation']))
+                        self.assertNotIn('lp_ip_craft.perishable', str(select(problem, ['ortools', 'lp-ip-craft'], 60)))
                     without_cp = select(problem, ['lp-ip-craft==0.1.0'], 60)
                     self.assertEqual(backends(without_cp), ['python'])
-                    audit = next(row for row in without_cp['match_audit'] if row['id'] == plan['primary']['id'])
+                    audit = next(row for row in without_cp['match_audit'] if row['id'] == model['id'])
                     self.assertEqual(audit['missing_dependencies'], ['ortools'])
 
     def test_shuttle_dispatch_request(self):
@@ -66,21 +80,35 @@ class PortfolioTests(unittest.TestCase):
         problem = classify(task, [], '')
         self.assertEqual(problem['family'], 'scheduling')
         self.assertIn('fixed_route_shuttle', problem['features'])
+        self.assertEqual(problem['confidence'], 'medium')
         packages = ['ortools==9.15.6755', 'scheduling-craft==0.2.0', 'vrp-craft==0.6.2']
-        selected = select(problem, packages, 60)
-        self.assertEqual(selected['primary']['id'], 'fixed-route-shuttle-cp-sat')
-        self.assertEqual(backends(selected), ['ortools', 'python'])
-        request = build(task, '', [], problem, selected, packages, {}, {}, 'candidate', 1,
-                        floor='def floor(instance):\n    return dict(trips=[])\n')
-        guidance = ' '.join(json.loads(request['messages'][1]['content'])['portfolio']['primary']['translation'])
-        for text in ('half-open trip intervals', 'cumulative boardings', 'scheduling_craft.shuttle.solve',
-                     'vrp_craft.fixed_route.assign', 'entry point is callable'):
-            self.assertIn(text, guidance)
-        without_helpers = select(problem, ['ortools'], 60)
-        self.assertNotIn('scheduling_craft.shuttle', str(without_helpers))
-        without_cp = select(problem, ['scheduling-craft', 'vrp-craft'], 60)
-        self.assertNotIn('scheduling_craft.shuttle', str(without_cp))
-        self.assertIn('vrp_craft.fixed_route.assign', ' '.join(without_cp['primary']['translation']))
+        published = select(problem, packages, 60)
+        # Medium confidence keeps the construction first, as for every other external model.
+        self.assertEqual([s['id'] for s in [published['primary'], *published['alternatives']]],
+                         ['construct-and-improve', 'fixed-route-shuttle-cp-sat'])
+        self.assertEqual(select(dict(problem, confidence='high'), packages, 60)['primary']['id'],
+                         'fixed-route-shuttle-cp-sat')
+        for pins in (packages, ['ortools', 'scheduling-craft==0.3.0', 'vrp-craft==0.6.2'],
+                     ['ortools', 'scheduling-craft', 'vrp-craft']):
+            request = build(task, '', [], problem, select(problem, pins, 60), pins, {}, {}, 'candidate', 1,
+                            floor='def floor(instance):\n    return dict(trips=[])\n')
+            self.assertNotRegex(request['messages'][1]['content'], 'scheduling_craft[.]shuttle|vrp_craft[.]fixed_route')
+        with mock.patch.dict(portfolio.STRUCTURED_HELPER_PINS,
+                             {'scheduling-craft': ('0.2.0',), 'vrp-craft': ('0.6.2',)}):
+            selected = select(problem, packages, 60)
+            self.assertEqual(backends(selected), ['python', 'ortools'])
+            request = build(task, '', [], problem, selected, packages, {}, {}, 'candidate', 1,
+                            floor='def floor(instance):\n    return dict(trips=[])\n')
+            context = json.loads(request['messages'][1]['content'])['portfolio']
+            guidance = ' '.join(context['alternatives'][0]['translation'])
+            for text in ('half-open trip intervals', 'cumulative boardings', 'scheduling_craft.shuttle.solve',
+                         'vrp_craft.fixed_route.assign', 'entry point is callable'):
+                self.assertIn(text, guidance)
+            without_helpers = select(problem, ['ortools'], 60)
+            self.assertNotIn('scheduling_craft.shuttle', str(without_helpers))
+            without_cp = select(problem, ['scheduling-craft==0.2.0', 'vrp-craft==0.6.2'], 60)
+            self.assertNotIn('scheduling_craft.shuttle', str(without_cp))
+            self.assertIn('vrp_craft.fixed_route.assign', ' '.join(without_cp['primary']['translation']))
         self.assertEqual(select(problem, [], 60)['primary']['backend'], 'python')
         self.assertEqual(select(problem, packages, 10)['primary']['backend'], 'python')
 

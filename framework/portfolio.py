@@ -371,15 +371,27 @@ CAPABILITIES = (
 DISPATCH_CP_SAT = frozenset(option.id for option in CAPABILITIES if DISPATCH_FEATURES.intersection(option.requires))
 
 
+# Exact releases that ship the optional structured-model entry points. No
+# published release has them yet, so a package name or any other pin never
+# advertises lp_ip_craft.perishable, scheduling_craft.shuttle or
+# vrp_craft.fixed_route. Add a version here only after checking its wheel.
+STRUCTURED_HELPER_PINS = {'lp-ip-craft': (), 'scheduling-craft': (), 'vrp-craft': ()}
+
+
+def helper_released(declared, package):
+    pin = declared.get(package)
+    return pin is not None and pin.lower().removeprefix('v') in STRUCTURED_HELPER_PINS[package]
+
+
 def dispatch_translation(feature, declared):
-    """Advertise optional helpers only when the package is permitted."""
+    """Advertise optional helpers only for exact pins known to contain them."""
     calls = []
-    if feature == PERISHABLE_TREE and 'lp-ip-craft' in declared:
+    if feature == PERISHABLE_TREE and helper_released(declared, 'lp-ip-craft'):
         calls.append('lp_ip_craft.perishable.solve(instance, time_limit=remaining, seed=0)')
     if feature == FIXED_ROUTE_SHUTTLE:
-        if declared.keys() >= {'scheduling-craft', 'ortools'}:
+        if 'ortools' in declared and helper_released(declared, 'scheduling-craft'):
             calls.append('scheduling_craft.shuttle.solve(instance, time_limit=remaining, seed=0)')
-        if 'vrp-craft' in declared:
+        if helper_released(declared, 'vrp-craft'):
             calls.append('vrp_craft.fixed_route.assign(instance, trips, time_limit=remaining)')
     if not calls:
         return []
@@ -626,16 +638,14 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
     # time and strong evidence, try the most specific compatible search first.
     leading = [option for option in optional.values() if option['id'] != 'tour-oracle']
     trailing = [option for option in optional.values() if option['id'] == 'tour-oracle']
-    prefer_dispatch = bool(leading and leading[0]['id'] in DISPATCH_CP_SAT)
-    ranked = ([*leading, python, *trailing] if not short and (profile.get('confidence') == 'high' or prefer_dispatch)
+    ranked = ([*leading, python, *trailing] if not short and profile.get('confidence') == 'high'
               else [python, *optional.values()])
     fallback_reason = (
         'The classifier could not establish one model family.' if uncertain else
         'Resolve contradictory model requirements before specializing.' if contradictions else
         'No standalone optional optimizer matched all detected constraints and declarations.' if not leading else
         'Publish a checked construction before optional search within this deadline.' if short else
-        'Publish a checked construction while confirming the inferred formulation.' if
-        profile.get('confidence') != 'high' and not prefer_dispatch else
+        'Publish a checked construction while confirming the inferred formulation.' if profile.get('confidence') != 'high' else
         'Retain a checked construction if translation, optimization or validation fails.'
     )
     for match in audit:

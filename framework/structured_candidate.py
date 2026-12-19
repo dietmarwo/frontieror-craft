@@ -12,25 +12,34 @@ def structured_candidate(feature, instance, incumbent, validate, packages, deadl
     This function is self-contained for use in a generated solver.
     """
     from copy import deepcopy
+    import re
     from math import isfinite
+    from numbers import Real
     from time import monotonic
 
     def record(stage, status):
         if events is not None:
             events.append((stage, status))
 
+    def number(value):
+        # Accept NumPy scalars from a validator, never bool or NaN.
+        return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value)
+
     def checked(candidate):
         report = validate(instance, candidate)
         value = report.get('computed_objective_value')
-        if (report.get('feasible') is not True or type(value) not in (int, float)
-                or not isfinite(value) or type(candidate.get('objective_value')) not in (int, float)
+        feasible = report.get('feasible')
+        feasible = feasible is True or (type(feasible).__module__ == 'numpy'
+                                        and type(feasible).__name__ in ('bool', 'bool_') and bool(feasible))
+        if (not feasible or not number(value) or not number(candidate.get('objective_value'))
                 or candidate['objective_value'] != value):
             raise ValueError('invalid candidate or inconsistent objective')
         return value
 
     if not isfinite(deadline) or isinstance(packages, str):
         raise ValueError('expected a finite deadline and a collection of package names')
-    allowed = set(packages)
+    # Accept declarations such as 'lp_ip_craft==0.40.0' as well as bare names.
+    allowed = {re.sub(r'[-_.]+', '-', str(name).partition('==')[0].strip().lower()) for name in packages}
     best = incumbent
     cost = checked(incumbent)
     actions = []
