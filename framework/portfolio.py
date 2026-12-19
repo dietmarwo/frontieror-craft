@@ -123,6 +123,47 @@ SCHEDULE = JOB_SHOP + ('time_windows', 'setup_times', 'machine_eligibility', 'no
 MIP_FAMILIES = ('assignment', 'exact_cover', 'facility_location', 'integer', 'inventory', 'knapsack', 'linear',
                 'network_design', 'network_flow', 'packing')
 
+PERISHABLE_TREE = 'perishable_scenario_tree'
+FIXED_ROUTE_SHUTTLE = 'fixed_route_shuttle'
+DISPATCH_FEATURES = frozenset((PERISHABLE_TREE, FIXED_ROUTE_SHUTTLE))
+DISPATCH_GUIDANCE = {
+    PERISHABLE_TREE: (
+        'inventory',
+        'Simulate a complete policy over the demand tree',
+        'Try zero orders first when lost sales are penalized and the initial inventory meets all hard rules. '
+        'Walk the full tree to validate this floor. If it fails, construct a complete policy with explicit '
+        'branch-state simulation and bounded repair. Maintain expiry buckets, pending deliveries and remaining '
+        'express days on each path. Reject any move that overfills stock in any affected descendant.',
+        'Use one integer order quantity per decision node, product and ordering mode. Share each node decision '
+        'before demand branches. Link each regular arrival to the ancestor order at its lead-time offset. '
+        'For each demand edge allocate sales by successive min of remaining demand and available units, oldest '
+        'first. Link leftover lots to the correct child age buckets and distinguish holding from expiry and final '
+        'disposal. Model inbound order volume and storage immediately before sales separately. '
+        'Use indicator equivalences for minimum regular packs, supplier activation and rebate thresholds; '
+        'bound and reify the discounted pack counts. Link express activation to positive orders and carry the day '
+        'quota along each path. When costs are summed over paths, multiply node and edge costs by the number of '
+        'leaves that share them. Use finite integer bounds and check objective/coefficient ranges before solving.',
+    ),
+    FIXED_ROUTE_SHUTTLE: (
+        'scheduling',
+        'Construct and color fixed-route departures',
+        'Schedule positive-load trips from the catalogue, track released queues by destination and maintain '
+        'a heap of vehicle return times. Check coverage by the last permissible departure and release and reuse '
+        'at ties. Preserve a checked floor while repairing trips. Provide a bounded feasibility search when '
+        'greedy departures strand passengers or leave too few vehicles for later releases.',
+        'Index departures by allowed time and route, with bounded integer trip counts and boarding counts per '
+        'destination. Bound aggregate boardings between one per trip and capacity per trip, and disaggregate '
+        'into positive-load trips. Enforce cumulative boardings through each minute at most cumulative arrivals '
+        'for that destination and exact final coverage. Enforce fleet capacity on half-open trip intervals '
+        '[departure, departure + duration), permitting a return and departure at the same minute. Keep the '
+        'departure cutoff separate from delivery and return. Assign vehicle IDs after dispatch by interval '
+        'coloring, freeing every vehicle whose return is at or before the next departure. Waiting cost with '
+        'complete coverage is weighted departure-time sum minus the fixed arrival-time sum. Add each boarding '
+        'times its route-specific cumulative ride time to the objective. Explore bounded neighborhoods around a '
+        'checked schedule when the full route-by-minute model is too large.',
+    ),
+}
+
 ROUTING_RICH = CVRP + EUCLIDEAN + ('integer', 'time_windows', 'heterogeneous_fleet', 'required_edges', 'service_times',
                        'route_duration', 'multiple_depots', 'asymmetric_costs')
 PYVRP_PINS = ('0.14.1',)
@@ -147,7 +188,7 @@ RECOURSE = ('integer', 'binary', 'two_stage', 'continuous_recourse', 'stochastic
 GENERIC_EXCLUSIONS = frozenset(ROUTING_UNCERTAINTY + (
     'stochastic', 'unrecognized_uncertainty', 'travel_uncertainty', 'two_stage',
     'continuous_recourse', 'integer_recourse', 'budgeted_rows', 'nonlinear', 'quadratic', 'geometric_packing', 'clique', 'colouring_variant',
-))
+)) | DISPATCH_FEATURES
 
 # The specialized APIs below have a fixed objective direction. A transform
 # would require an independent, problem-specific check before recommending it.
@@ -155,7 +196,7 @@ MINIMIZATION = frozenset((
     'divisible-delivery-pickup', 'fixed-fleet-cvrp', 'rich-routing', 'pyvrp-routing', 'routing-dimensions', 'fixed-job-shop', 'duty-partition',
     'parallel-completion', 'parallel-load', 'project-rcpsp', 'project-calendar', 'nurse-roster',
     'cardinality-qp', 'shift-roster', 'partition-repair', 'scenario-recourse', 'period-routing', 'darp-routing',
-    'graph-colouring',
+    'graph-colouring', 'perishable-scenario-tree-cp-sat', 'fixed-route-shuttle-cp-sat',
 )) | {strategy.id for strategy in SCHEDULING_STRATEGIES if strategy.id != 'tree-profit'}
 
 
@@ -312,8 +353,56 @@ CAPABILITIES = (
     Capability('scipy-linear-model', 'scipy', MIP_FAMILIES, 'Bounded sparse linear or mixed-integer optimization',
                'Use the declared SciPy release for a verified linear formulation, retaining integrality where '
                'required. Account for sparse model construction in the time budget.'),
+    Capability('perishable-scenario-tree-cp-sat', 'ortools', ('inventory',),
+               'Scenario-tree CP-SAT with expiry-ordered stock and supplier activation',
+               'The declared CP-SAT backend can model integer node orders, lot transitions and reified charges.',
+               requires=(PERISHABLE_TREE,),
+               supports=(PERISHABLE_TREE, 'integer', 'binary', 'stochastic', 'scenarios', 'demand_scenarios',
+                         'integer_recourse')),
+    Capability('fixed-route-shuttle-cp-sat', 'ortools', ('scheduling',),
+               'Fixed-route trip dispatch CP-SAT with reusable fleet intervals',
+               'Integer dispatch chooses departure times, catalogue routes and boardings subject to release and fleet limits.',
+               requires=(FIXED_ROUTE_SHUTTLE,),
+               supports=(FIXED_ROUTE_SHUTTLE, 'integer', 'binary', 'ride_time', 'fixed_fleet',
+                         'homogeneous_fleet', 'single_depot', 'release_dates', 'route_duration',
+                         'capacitated_vehicle_routing', 'deadline_exception', 'passenger_queue')),
 )
 
+DISPATCH_CP_SAT = frozenset(option.id for option in CAPABILITIES if DISPATCH_FEATURES.intersection(option.requires))
+
+
+# Exact releases that ship the optional structured-model entry points. No
+# published release has them yet, so a package name or any other pin never
+# advertises lp_ip_craft.perishable, scheduling_craft.shuttle or
+# vrp_craft.fixed_route. Add a version here only after checking its wheel.
+STRUCTURED_HELPER_PINS = {'lp-ip-craft': (), 'scheduling-craft': (), 'vrp-craft': ()}
+
+
+def helper_released(declared, package):
+    pin = declared.get(package)
+    return pin is not None and pin.lower().removeprefix('v') in STRUCTURED_HELPER_PINS[package]
+
+
+def dispatch_translation(feature, declared):
+    """Advertise optional helpers only for exact pins known to contain them."""
+    calls = []
+    if feature == PERISHABLE_TREE and helper_released(declared, 'lp-ip-craft'):
+        calls.append('lp_ip_craft.perishable.solve(instance, time_limit=remaining, seed=0)')
+    if feature == FIXED_ROUTE_SHUTTLE:
+        if 'ortools' in declared and helper_released(declared, 'scheduling-craft'):
+            calls.append('scheduling_craft.shuttle.solve(instance, time_limit=remaining, seed=0)')
+        if helper_released(declared, 'vrp-craft'):
+            calls.append('vrp_craft.fixed_route.assign(instance, trips, time_limit=remaining)')
+    if not calls:
+        return []
+    return [
+        'Optional helper calls to consider if the actual installed API matches the original contract: '
+        + ' or '.join(calls) + '.',
+        'Import each optional module lazily inside improve. Treat ImportError as unavailable, and verify the '
+        'entry point is callable and its contract and arguments match before use. A permitted package or '
+        'version pin does not establish module availability. Keep the checked floor and run the standalone '
+        'strategy when a helper is absent, fails, times out or yields an invalid candidate.',
+    ]
 
 
 def translation(family):
@@ -464,6 +553,10 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
     short = seconds <= SHORT_LIMIT
 
     method, floor = PYTHON['unknown' if uncertain else family]
+    dispatch = next((feature for feature, guide in DISPATCH_GUIDANCE.items()
+                     if not uncertain and family == guide[0] and feature in features), None)
+    if dispatch:
+        _, method, floor, model = DISPATCH_GUIDANCE[dispatch]
     if not uncertain and family == 'knapsack' and not features.intersection(
             ('quadratic', 'fractional_selection', 'nonlinear', 'stochastic', 'robust')):
         floor += (' For plain 0-1 knapsack with nonnegative integer weights and integer capacity, '
@@ -504,11 +597,20 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
             match['status'] = 'superseded'
             match['selected_instead'] = optional[option.backend]['id']
             continue
+        guidance = translation(family) + mapping_guidance(match.get('constraint_mappings', {}).values())
+        if option.id in DISPATCH_CP_SAT:
+            guidance.extend([
+                model,
+                'Import ortools.sat.python.cp_model lazily inside improve and keep the Python fallback if '
+                'the import fails. Use one search worker, bound each call by remaining_time() and reserve time '
+                'for decoding and original-contract validation. Read values only from a feasible or optimal result.',
+                *dispatch_translation(dispatch, declared),
+            ])
         optional[option.backend] = dict(id=option.id, backend=option.backend, method=option.method,
-                                        reason=option.reason,
-                                        translation=translation(family) + mapping_guidance(
-                                            match.get('constraint_mappings', {}).values()))
+                                        reason=option.reason, translation=guidance)
     python['translation'] = translation('unknown' if uncertain else family)
+    if dispatch:
+        python['translation'].extend([floor, *dispatch_translation(dispatch, declared)])
 
     # The paired point-routing comparison only covers time windows. Change
     # the relative order of these two compatible guides in that class.

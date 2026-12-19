@@ -1,4 +1,5 @@
 """Exercise offline strategy eligibility and ranking on synthetic profiles."""
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -6,7 +7,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'framework'))
 from classify import classify
 from craft_guides import candidate_guides
+import portfolio
 from portfolio import PACKAGES, select
+from requests_auto import build
+from unittest import mock
 
 
 def profile(family, *features, confidence='high'):
@@ -22,6 +26,134 @@ def backends(plan):
 
 
 class PortfolioTests(unittest.TestCase):
+    def test_perishable_dispatch_contract(self):
+        statement = (
+            'Plan procurement for bakery stock on a scenario tree. Use FEFO against sampled demand. '
+            'Shelf life is measured in days. Supplier activation and optional regular deliveries are '
+            'charged at each information node.'
+        )
+        input_schema = {
+            'days': 'integer', 'demand': 'integer matrix', 'items': [{'initial': [], 'lead': 1}],
+            'suppliers': [{'fee': 4, 'threshold': 10, 'rebate': 1}], 'cold_capacity': 'integer',
+            'regular_capacity': [], 'express_capacity': [], 'express_days': 'integer',
+        }
+        output_schema = {'regular': 'integer matrix', 'express': 'integer matrix'}
+        for task, instances in (
+            ({'statement': statement}, []),
+            ({'input_schema': input_schema, 'output_schema': output_schema}, []),
+            ({'output_schema': output_schema}, [input_schema]),
+        ):
+            for checker in ('', "def checker(instance):\n    return instance['demand']"):
+                with self.subTest(task=task, case_count=len(instances), checker=bool(checker)):
+                    problem = classify(task, instances, checker)
+                    self.assertEqual(problem['family'], 'inventory')
+                    self.assertIn('perishable_scenario_tree', problem['features'])
+                    plan = select(problem, ['ortools', 'lp-ip-craft==0.1.0'], 60)
+                    # CP-SAT leads only with high confidence; otherwise the construction comes first.
+                    ranked = [plan['primary'], *plan['alternatives']]
+                    self.assertEqual([s['id'] for s in ranked].index('perishable-scenario-tree-cp-sat'),
+                                     0 if problem['confidence'] == 'high' else 1)
+                    model = next(s for s in ranked if s['id'] == 'perishable-scenario-tree-cp-sat')
+                    self.assertIn('successive min', ' '.join(model['translation']))
+                    self.assertIn('branch-state simulation', plan['floor'])
+                    for pin in ('0.1.0', '0.39.0', '0.40.0'):
+                        unreleased = select(problem, ['ortools', 'lp-ip-craft==' + pin], 60)
+                        self.assertNotIn('lp_ip_craft.perishable', str(unreleased))
+                    with mock.patch.dict(portfolio.STRUCTURED_HELPER_PINS, {'lp-ip-craft': ('0.1.0',)}):
+                        released = select(problem, ['ortools', 'lp-ip-craft==0.1.0'], 60)
+                        released_model = next(s for s in [released['primary'], *released['alternatives']]
+                                              if s['id'] == model['id'])
+                        self.assertIn('lp_ip_craft.perishable.solve', ' '.join(released_model['translation']))
+                        self.assertNotIn('lp_ip_craft.perishable', str(select(problem, ['ortools', 'lp-ip-craft'], 60)))
+                    without_cp = select(problem, ['lp-ip-craft==0.1.0'], 60)
+                    self.assertEqual(backends(without_cp), ['python'])
+                    audit = next(row for row in without_cp['match_audit'] if row['id'] == model['id'])
+                    self.assertEqual(audit['missing_dependencies'], ['ortools'])
+
+    def test_shuttle_dispatch_request(self):
+        statement = (
+            'Passengers arrive in batches and board shuttles at the station. Dispatch trips from a catalogue '
+            'of routes, each with a fixed duration. Minimize waiting time and time spent riding.'
+        )
+        task = dict(statement=statement, objective='minimize', instances=[], seconds=60,
+                    checker_mode='local-independent')
+        problem = classify(task, [], '')
+        self.assertEqual(problem['family'], 'scheduling')
+        self.assertIn('fixed_route_shuttle', problem['features'])
+        self.assertEqual(problem['confidence'], 'medium')
+        packages = ['ortools==9.15.6755', 'scheduling-craft==0.2.0', 'vrp-craft==0.6.2']
+        published = select(problem, packages, 60)
+        # Medium confidence keeps the construction first, as for every other external model.
+        self.assertEqual([s['id'] for s in [published['primary'], *published['alternatives']]],
+                         ['construct-and-improve', 'fixed-route-shuttle-cp-sat'])
+        self.assertEqual(select(dict(problem, confidence='high'), packages, 60)['primary']['id'],
+                         'fixed-route-shuttle-cp-sat')
+        for pins in (packages, ['ortools', 'scheduling-craft==0.3.0', 'vrp-craft==0.6.2'],
+                     ['ortools', 'scheduling-craft', 'vrp-craft']):
+            request = build(task, '', [], problem, select(problem, pins, 60), pins, {}, {}, 'candidate', 1,
+                            floor='def floor(instance):\n    return dict(trips=[])\n')
+            self.assertNotRegex(request['messages'][1]['content'], 'scheduling_craft[.]shuttle|vrp_craft[.]fixed_route')
+        with mock.patch.dict(portfolio.STRUCTURED_HELPER_PINS,
+                             {'scheduling-craft': ('0.2.0',), 'vrp-craft': ('0.6.2',)}):
+            selected = select(problem, packages, 60)
+            self.assertEqual(backends(selected), ['python', 'ortools'])
+            request = build(task, '', [], problem, selected, packages, {}, {}, 'candidate', 1,
+                            floor='def floor(instance):\n    return dict(trips=[])\n')
+            context = json.loads(request['messages'][1]['content'])['portfolio']
+            guidance = ' '.join(context['alternatives'][0]['translation'])
+            for text in ('half-open trip intervals', 'cumulative boardings', 'scheduling_craft.shuttle.solve',
+                         'vrp_craft.fixed_route.assign', 'entry point is callable'):
+                self.assertIn(text, guidance)
+            without_helpers = select(problem, ['ortools'], 60)
+            self.assertNotIn('scheduling_craft.shuttle', str(without_helpers))
+            without_cp = select(problem, ['scheduling-craft==0.2.0', 'vrp-craft==0.6.2'], 60)
+            self.assertNotIn('scheduling_craft.shuttle', str(without_cp))
+            self.assertIn('vrp_craft.fixed_route.assign', ' '.join(without_cp['primary']['translation']))
+        self.assertEqual(select(problem, [], 60)['primary']['backend'], 'python')
+        self.assertEqual(select(problem, packages, 10)['primary']['backend'], 'python')
+
+    def test_shuttle_dispatch_schema_paths(self):
+        def typed(example):
+            if isinstance(example, dict):
+                return {'type': 'object',
+                        'properties': {key: typed(value) for key, value in example.items()}}
+            if isinstance(example, list):
+                return {'type': 'array', 'items': typed(example[0])}
+            return {'type': 'integer'}
+
+        data = {'fleet_size': 3, 'capacity': 8, 'last_departure': 42, 'wait_weight': 5, 'ride_weight': 2,
+                'arrivals': [{'time': 9, 'counts': [6]}],
+                'routes': [{'stops': [0], 'ride_times': [3], 'duration': 7}]}
+        result = {'trips': [{'vehicle': 0, 'departure': 9, 'route': 0, 'board': [6]}]}
+        problem = classify({'input_schema': typed(data), 'output_schema': typed(result)}, [], '')
+        self.assertEqual((problem['family'], problem['confidence']), ('scheduling', 'high'))
+        self.assertIn('fixed_route_shuttle', problem['features'])
+        data['duration'] = data['routes'][0].pop('duration')
+        malformed = classify({'input_schema': typed(data), 'output_schema': typed(result)}, [], '')
+        self.assertNotIn('fixed_route_shuttle', malformed['features'])
+
+    def test_dispatch_near_misses(self):
+        statements = (
+            'Deterministic inventory planning for perishable stock. Receive regular deliveries, '
+            'sell by FEFO and pay supplier activation fees.',
+            'Procurement on a scenario tree with supplier activation fees and regular deliveries. '
+            'Use a balance for durable inventory.',
+            'Inventory replenishment on a scenario tree for baked goods with a short shelf life. '
+            'Sell earliest expiry first and pay a fee once per express day.',
+            'Passengers released at each stop board vehicles for individual deliveries. Choose visit order '
+            'to minimize waiting time and ride time. Each vehicle returns to its depot.',
+            'Passengers arrive at the station before departures. Begin from a catalogue of routes '
+            'but choose the stop sequence to reduce waiting time and fixed duration.',
+            'Schedule fixed routes for inspection crews. Each job has a fixed duration and release time.',
+        )
+        for statement in statements:
+            with self.subTest(statement=statement):
+                problem = classify({'statement': statement}, [], '')
+                self.assertTrue({'perishable_scenario_tree', 'fixed_route_shuttle'}.isdisjoint(problem['features']))
+                selected = select(problem, ['ortools'], 60)
+                self.assertNotIn(selected['primary']['id'],
+                                 ('perishable-scenario-tree-cp-sat', 'fixed-route-shuttle-cp-sat'))
+
     def test_match_audit_separates_model_mismatch_and_uncertainty(self):
         problem = profile('scheduling', 'job_shop', 'weighted_tardiness', 'machine_eligibility')
         problem['objective'] = 'maximize'
