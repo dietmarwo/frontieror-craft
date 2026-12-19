@@ -12,6 +12,7 @@ import local_checker
 import portfolio
 import requests_auto
 import round as workflow
+from timing import validate_timing_profile
 from round import require, save
 
 
@@ -48,8 +49,10 @@ def read_problem(root, slug):
     plain_tree(base)
     task = flow.read(base / "task.json")
     require(isinstance(task, dict), "Expected task object")
+    validate_timing_profile(task.get("timing_profile"))
     checker = task.get("checker")
     local = local_checker.enabled(task)
+    flow.stage1_floor_only(task)
     if local:
         public, synthetic = task.get("public_instances"), task.get("synthetic_instances")
         require(isinstance(public, list) and isinstance(synthetic, list) and
@@ -80,10 +83,14 @@ def describe(root, slug, packages):
     task, instances, checker = read_problem(root, slug)
     seconds = min((task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"]), default=None)
     profile = classify.classify(task, instances, checker)
+    large = flow.large_short_input(root / "inputs" / slug, task)
+    if large:
+        profile["large_short_input_bytes"] = large
     strategies = portfolio.select(profile, packages, seconds) if seconds is not None else None
     if strategies is not None:
         guide_policy.resolve(strategies)
-    sources = emit.generate(task, instances) if not local_checker.enabled(task) else {}
+    sources = emit.generate(task, instances) if not large and not local_checker.enabled(task) and not (
+        flow.stage1_floor_only(task) and task.get("checker_assets")) else {}
     decision = {
         "version": 1, guide_policy.FIELD: guide_policy.CURRENT, "slug": slug, "files": workflow.input_files(root, slug),
         "framework": framework(), "profile": profile, "portfolio": strategies,
@@ -139,6 +146,8 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
     """Advance one task as far as the recorded answers allow. Never request a second winner."""
     folder = root / "automation" / slug
     decision, task, checker, instances, sources = describe(root, slug, settings["packages"])
+    stage1_floor = flow.stage1_floor_only(task)
+    floor_only = floor_only or stage1_floor
     summary = {"family": decision["profile"]["family"],
                "confidence": decision["profile"]["confidence"],
                "strategy": decision["portfolio"]["primary"]["id"] if instances else None,
@@ -174,7 +183,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
         readonly = True
         saved = flow.read(selection)
         guide_policy.require_current(saved)
-        floor_only = saved["floor_only"]
+        floor_only = saved["floor_only"] or stage1_floor
     alternatives = {}
     resources = local_checker.configured_resources(root) if local_checker.enabled(task) else None
     passed = {}

@@ -135,6 +135,42 @@ class Recommend(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "image or package pins differ"):
             recommend.review(self.candidate, self.plan)
 
+    def bind_task(self, task, events, limit):
+        flow.save(self.inputs / "new" / "task.json", {
+            "slug": "new", "objective": "minimize", "seconds": limit, "instances": ["public.json"],
+            "checker": "checker.py", **task})
+        self.log.write_text("\n".join(map(json.dumps, events)))
+        new = recommend.identities(self.candidate, self.inputs)["problems"]["new"]
+        self.selected["problems"]["new"].update(new)
+        self.panel.update(new)
+        self.panel["cases"][0].update(limit_s=limit, elapsed_s=min(51, limit - 3))
+        flow.save(self.plan, self.selected)
+        flow.save(self.manifest, self.panel)
+
+    def test_stage1_floor_only_logs_are_judged_as_floor_only(self):
+        floor = [dict(event="runtime", reason="floor_only", count=1, first_s=0.3, last_s=0.3,
+                      search_s=50, search_stop_s=0.3, objective=100),
+                 dict(event="child_exit", floor_only=True, code=0, remaining_pids=[])]
+        self.bind_task({"stage1_floor_only": True}, floor, 60)
+        evidence = recommend.review(self.candidate, self.plan)["evidence"]["new"]["first_upload"]
+        self.assertTrue(evidence["audit"]["ok"])
+        # A floor-only log does not pass for an ordinary task.
+        self.bind_task({}, floor, 60)
+        with self.assertRaisesRegex(ValueError, "abnormal worker exit"):
+            recommend.review(self.candidate, self.plan)
+
+    def test_conservative_profile_requires_its_budget(self):
+        def events(soft, hard):
+            return [dict(event="budget", limit=10.0, soft=soft, hard=hard),
+                    dict(event="runtime", first_s=0.2, last_s=5.5, search_s=5.6,
+                         search_stop_s=5.6, reason="budget", objective=100),
+                    dict(event="child_exit", floor_only=False, code=0, remaining_pids=[])]
+        self.bind_task({"timing_profile": "conservative_10s"}, events(6.75, 8.25), 10)
+        with self.assertRaisesRegex(ValueError, "conservative timing profile"):
+            recommend.review(self.candidate, self.plan)
+        self.bind_task({"timing_profile": "conservative_10s"}, events(5.75, 7.25), 10)
+        self.assertEqual(recommend.review(self.candidate, self.plan)["status"], "recommended")
+
 
 if __name__ == "__main__":
     unittest.main()

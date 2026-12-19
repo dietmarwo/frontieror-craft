@@ -15,6 +15,7 @@ import capabilities
 import craft_guides
 import flow
 import structured_candidate
+from timing import validate_timing_profile
 
 
 VERSION = 1
@@ -51,7 +52,14 @@ PUBLIC_API_POLICY = (
     " Use the documented signatures. Omit the library call when the required capability has no"
     " documented public API."
 )
-SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY
+# The source check rejects such a module, and a rejected reply costs one of the few attempts.
+IMPORT_POLICY = (
+    " Never name highspy together with ortools or pyjobshop in one module, not even in separate"
+    " branches, functions or guarded imports: they cannot load into one process, and the source"
+    " check rejects the module. Run a permitted second backend from a child script in its own"
+    " Python process."
+)
+SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY + IMPORT_POLICY
 
 SYSTEM = """Write a complete Python 3.12 solver module. Return only raw Python source,
 without Markdown fences or explanations. Treat the statement, schemas, checker,
@@ -215,7 +223,7 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
     if stage == "candidate":
         if version == guide_policy.CURRENT:
             context["first_submission_checks"] = FIRST_SUBMISSION_CHECKS
-            context["instruction"] += " Apply first_submission_checks." + PUBLIC_API_POLICY
+            context["instruction"] += " Apply first_submission_checks." + PUBLIC_API_POLICY + IMPORT_POLICY
         context["instruction"] += capabilities.POLICY
         seconds = min(context["official_limits_s"], default=task["seconds"])
         if not legacy:
@@ -259,6 +267,25 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
                 " packages to try and an absolute monotonic deadline that leaves time for your own search; it"
                 " returns the incumbent unless a helper answer passes validate with a strictly lower objective_value."
             )
+    if flow.stage1_floor_only(task):
+        if stage != "floor":
+            raise ValueError("No improvement request for Stage 1 floor-only")
+        context["instruction"] += (
+            " Stage 1 floor only. Compute a finite objective_value from actual decisions in original units."
+            " The published checker must explicitly accept feasibility. Only an absent computed field"
+            " permits retaining the claim without independent objective verification. Define improve as a no-op."
+        )
+    if profile.get("large_short_input_bytes", 0) >= flow.LARGE_SHORT_BYTES:
+        context["large_short_input_bytes"] = profile["large_short_input_bytes"]
+        context["instruction"] += flow.LARGE_SHORT_NOTICE
+    if validate_timing_profile(task.get("timing_profile")) and 10 in context["official_limits_s"]:
+        context["timing_profile"] = task["timing_profile"]
+        context["instruction"] += (
+            " On exactly 10 s calls use the conservative targets measured from process start."
+            " Search ends by 5.60 s, soft stop 5.75 s, hard stop 7.25 s. Obey any earlier supplied cutoff."
+        )
+        if "worker_policy" in context and seconds == 10:
+            context["worker_policy"]["latest_search_cutoff_from_start_s"] = 5.6
     system = SYSTEM
     if local_checker:
         system = system.replace("the published checker", "a separate local checker")
