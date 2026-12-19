@@ -190,6 +190,17 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
             " before returning the floor or publishing any improvement. Use the published checker as independent validation."
             " If an optimizer models a relaxation, use it for a subproblem or proposal and repair the full original witness."
         )
+    if version == guide_policy.CURRENT:
+        context["first_submission_checks"] = [
+            "Scale and feasibility. Exercise the largest plausible branch and a tight-resource case. "
+            "Provide a checked recovery construction if a greedy choice strands work.",
+            "Independent yardstick. Compare against a structurally different feasible policy or solver "
+            "and compute a valid bound when cheap. Keep test data outside the source.",
+            "Idle budget. Record the last improving publication. If more than half the budget passes "
+            "without progress, try a different mechanism or restart unless optimality is certified.",
+            "Starting solution. Use a domain-informed initial plan for search, even when a trivial "
+            "feasible answer is published first for safety.",
+        ]
     if stage == "candidate":
         context["instruction"] += capabilities.POLICY
         seconds = min(context["official_limits_s"], default=task["seconds"])

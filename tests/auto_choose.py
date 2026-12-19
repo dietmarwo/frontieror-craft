@@ -2,11 +2,12 @@
 
 import sys
 import tempfile
+from math import isclose
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
-from choose import choose, evaluate
+from choose import _floor_ratio, choose, evaluate
 import round as workflow
 
 
@@ -50,10 +51,11 @@ def ranking():
     floor, candidate = evidence(0, -3, -2), evidence(1, -2, -5)
     rows = {"floor": floor, "candidate": candidate}
     result = choose(TASK, rows)
-    assert result["winner"] == "candidate" and result["scores"] == {"floor": 0, "candidate": 2}, result
+    assert result["winner"] == "candidate" and result["scores"] == {"floor": 1, "candidate": 1.75}, result
     minimizing = {**TASK, "objective": "minimize", "references": {"a.json": 0}}
     result = choose(minimizing, rows)
-    assert result["winner"] == "floor" and result["method"] == "paired-objectives", result
+    assert result["winner"] == "floor" and result["method"] == "floor-ratio", result
+    assert result["worst_candidate_score"] == 0, result
 
     # Complete references can favor the larger of two paired improvements.
     rows = {"floor": evidence(10, 9, 9), "candidate": evidence(0, 10, 10)}
@@ -67,6 +69,9 @@ def ranking():
     rows = {"floor": evidence(1e300, 10, 10), "candidate": evidence(1e-300, 10, 10)}
     result = choose({**TASK, "objective": "minimize", "references": {"a.json": 1e300, "b.json": 10}}, rows)
     assert result["winner"] == "candidate", result
+    rows = {"floor": evidence(10, -4, -4, .02), "candidate": evidence(10, -4, -4, .01)}
+    result = choose({**TASK, "references": {"a.json": 10, "b.json": -4}}, rows)
+    assert result["winner"] == "candidate" and "normalized_time" in result, result
 
     # Floor-run objectives and relative speed have no effect on equal full runs.
     floor, candidate = evidence(0, 0, 0, .02), evidence(0, 0, 0)
@@ -77,6 +82,7 @@ def ranking():
         [], candidate[:-1], candidate + [candidate[0]],
         [{**candidate[0], "independent_checker": False}, *candidate[1:]],
         [{**candidate[0], "objective": float("nan")}, *candidate[1:]],
+        [*candidate[:-1], {**candidate[-1], "objective": float("inf")}],
         [{**candidate[0], "objective": True}, *candidate[1:]],
         [{**candidate[0], "limit": 10}, *candidate[1:]],
         [{**candidate[0], "phase": "unknown"}, *candidate[1:]],
@@ -87,6 +93,45 @@ def ranking():
         assert result["winner"] == "floor" and result["eligible"] == ["floor"], result
         assert choose(TASK, {"candidate": invalid})["winner"] is None
     assert choose({**TASK, "checker": None}, {"floor": floor})["winner"] is None
+
+
+def floor_ratio_ranking():
+    floor = evidence(100, 100, 100)
+    result = choose(TASK, {"floor": floor, "candidate": evidence(200, 97, 100)})
+    assert result["winner"] == "floor" and result["scores"]["candidate"] > 1, result
+    assert result["worst_candidate_score"] == .97 and "fell below" in result["reasons"][-1], result
+    result = choose(TASK, {"floor": floor, "candidate": evidence(200, 98, 100)})
+    assert result["winner"] == "candidate" and result["worst_candidate_score"] == .98, result
+    result = choose(TASK, {"floor": floor, "candidate": evidence(200, 97, 100)}, max_normalized_loss=.03)
+    assert result["winner"] == "candidate", result
+
+    floor = evidence(-100, 1e300, 0)
+    candidate = evidence(-110, 1e-300, 1e300)
+    result = choose({**TASK, "objective": "minimize"}, {"floor": floor, "candidate": candidate})
+    assert result["winner"] == "candidate" and result["scores"]["candidate"] == 1.55, result
+    assert result["worst_candidate_score"] == 1.1, result
+    assert _floor_ratio(10**400, 1e300, "maximize") == 2
+    assert isclose(_floor_ratio(10**400, 1e300, "minimize"), 1e-100, abs_tol=0)
+
+    # Four small wins do not compensate for two losses, one of them large.
+    floor_values = (18768, 48544, 45470, 67896, 21280, 51768)
+    candidate_values = (25200, 47912, 44638, 64508, 21668, 50396)
+    names = [f"case{i}.json" for i in range(len(floor_values))]
+    task = {**TASK, "instances": names, "limits": {}, "objective": "minimize"}
+
+    def rows(values):
+        return [{"phase": phase, "instance": name, "limit": limit, "objective": value,
+                 "independent_checker": True}
+                for name, value in zip(names, values) for phase, limit in (("floor", 1), ("full", 10))]
+
+    assert sum(candidate < floor for candidate, floor in zip(candidate_values, floor_values)) == 4
+    alternatives = {"floor": rows(floor_values), "candidate": rows(candidate_values)}
+    result = choose(task, alternatives)
+    assert result["winner"] == "floor" and result["method"] == "floor-ratio", result
+    assert isclose(result["scores"]["candidate"], .9730716654465877), result
+    assert isclose(result["worst_candidate_score"], .7447619047619047), result
+    result = choose(task, alternatives, max_normalized_loss=1)
+    assert result["winner"] == "floor" and "higher floor-ratio score" in result["reasons"][-1], result
 
 
 def trials(base):
@@ -161,6 +206,7 @@ def validate(instance, answer):
 
 if __name__ == "__main__":
     ranking()
+    floor_ratio_ranking()
     with tempfile.TemporaryDirectory() as folder:
         trials(Path(folder))
     print("Supervised trial coverage, checker requirement, source integrity and objective selection passed")

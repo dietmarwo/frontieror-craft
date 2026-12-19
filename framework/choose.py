@@ -2,6 +2,7 @@
 
 import math
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 import flow
@@ -13,6 +14,7 @@ from requests_auto import validate_source
 PHASES = ("floor", "full")
 ALTERNATIVES = ("floor", "candidate")
 TRIAL_ERRORS = (OSError, ValueError, KeyError, TypeError, SyntaxError, OverflowError)
+DEFAULT_MAX_NORMALIZED_LOSS = 0.02
 
 
 def _number(value):
@@ -131,7 +133,20 @@ def _ratio(value, reference, sense):
         return 2.0
 
 
-def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None) -> dict:
+def _floor_ratio(value, floor, sense):
+    try:
+        return _ratio(value, floor, sense)
+    except OverflowError:
+        # Local checker evidence accepts integers larger than a float can hold.
+        # The usual ratio handles ties, zeros and sign changes before division.
+        worse = value > floor if sense == "minimize" else value < floor
+        smaller, larger = sorted((abs(value), abs(floor)))
+        ratio = Fraction(smaller) / Fraction(larger)
+        return float(ratio if worse else min(2, 1 / ratio))
+
+
+def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
+           max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS) -> dict:
     """Choose by full-run quality after every floor and full case passes."""
     reasons, scores = [], {}
     decision = {"winner": None, "reasons": reasons, "eligible": [], "method": None, "scores": scores}
@@ -173,11 +188,20 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None) -
         for alternative, values in checked.items():
             scores[alternative] = math.fsum(_ratio(values[key], references[key[1]], sense) for key in full) / len(full)
     else:
-        method = "paired-objectives"
-        direction = 1 if sense == "maximize" else -1
+        method = "floor-ratio"
+        if not _number(max_normalized_loss) or not 0 <= max_normalized_loss <= 1:
+            reasons.append("Maximum normalized loss must be a finite number between 0 and 1")
+            return decision
         floor, candidate = (checked[alternative] for alternative in ALTERNATIVES)
-        scores["floor"] = sum(direction * floor[key] > direction * candidate[key] for key in full)
-        scores["candidate"] = sum(direction * candidate[key] > direction * floor[key] for key in full)
+        ratios = [_floor_ratio(candidate[key], floor[key], sense) for key in full]
+        scores.update(floor=1.0, candidate=math.fsum(ratios) / len(ratios))
+        worst = min(ratios)
+        decision["worst_candidate_score"] = worst
+        minimum = 1 - max_normalized_loss
+        if worst < minimum:
+            decision.update(winner="floor", method=method)
+            reasons.append(f"Candidate's worst floor-ratio score {worst:.6g} fell below {minimum:.6g}")
+            return decision
 
     winner = max(ALTERNATIVES, key=scores.__getitem__)
     decision.update(winner=winner, method=method)
