@@ -72,6 +72,7 @@ jobs:
           python -B tests/race_legacy.py
           python -B tests/race_failure_gate.py
           python -B tests/race_vrpddp_families.py
+          python -B tests/test_paired_stagnation.py
           python -B tests/test_race_vrptw_families.py
           python -B tests/race_scheduling_hypotheses.py
           python -B examples/scheduling_advice.py > /dev/null
