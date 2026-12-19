@@ -26,6 +26,7 @@ jobs:
           python -B tests/supervisor09.py
           python -B tests/runtime_policy.py
           python -B tests/test_phase_trace.py
+          python -B tests/test_first_upload.py
           python -B tests/test_vrpddp_panels.py
           python -B tests/test_vrpddp_fragments.py
           python -B tests/test_vrpddp_exchanges.py

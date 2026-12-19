@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
-from choose import _floor_ratio, choose, evaluate
+from choose import oriented_ratio, choose, evaluate
 import round as workflow
 
 
@@ -110,8 +110,8 @@ def floor_ratio_ranking():
     result = choose({**TASK, "objective": "minimize"}, {"floor": floor, "candidate": candidate})
     assert result["winner"] == "candidate" and result["scores"]["candidate"] == 1.55, result
     assert result["worst_candidate_score"] == 1.1, result
-    assert _floor_ratio(10**400, 1e300, "maximize") == 2
-    assert isclose(_floor_ratio(10**400, 1e300, "minimize"), 1e-100, abs_tol=0)
+    assert oriented_ratio(10**400, 1e300, "maximize") == 2
+    assert isclose(oriented_ratio(10**400, 1e300, "minimize"), 1e-100, abs_tol=0)
 
     # Four small wins do not compensate for two losses, one of them large.
     floor_values = (18768, 48544, 45470, 67896, 21280, 51768)
@@ -132,6 +132,41 @@ def floor_ratio_ranking():
     assert isclose(result["worst_candidate_score"], .7447619047619047), result
     result = choose(task, alternatives, max_normalized_loss=1)
     assert result["winner"] == "floor" and "higher floor-ratio score" in result["reasons"][-1], result
+
+    # The reason names the losing instance, and only the official-limit run counts.
+    floor = evidence(100, 100, 100)
+    result = choose(TASK, {"floor": floor, "candidate": evidence(200, 97, 100)})
+    assert "on b.json fell below" in result["reasons"][-1], result
+    result = choose(TASK, {"floor": floor, "candidate": evidence(200, 100, 1)})
+    assert result["winner"] == "candidate" and result["worst_candidate_score"] == 1, result
+
+    # Opposite signs and a zero against a nonzero value score 0 or 2.
+    for sense, better, worse in (("maximize", 5, -5), ("minimize", -5, 5)):
+        assert oriented_ratio(better, worse, sense) == 2 and oriented_ratio(worse, better, sense) == 0
+    assert oriented_ratio(0, 7, "minimize") == 2 and oriented_ratio(0, 7, "maximize") == 0
+    assert oriented_ratio(0, -7, "minimize") == 0 and oriented_ratio(0, -7, "maximize") == 2
+    assert oriented_ratio(0, 0, "minimize") == 1 and oriented_ratio(-3, -3, "maximize") == 1
+    # Integers beyond the float range, both signs.
+    huge = 10**400
+    assert oriented_ratio(huge, 2 * huge, "minimize") == 2 and oriented_ratio(2 * huge, huge, "minimize") == .5
+    assert oriented_ratio(-huge, -2 * huge, "maximize") == 2 and oriented_ratio(-2 * huge, -huge, "maximize") == .5
+    assert isclose(oriented_ratio(-3 * huge, -2 * huge, "minimize"), 1.5)
+    assert oriented_ratio(huge, -huge, "minimize") == 0 and oriented_ratio(-huge, huge, "minimize") == 2
+
+    for invalid in (True, -.1, 1.5, float("nan"), "0.02", None):
+        try:
+            choose(TASK, {"floor": floor, "candidate": floor}, max_normalized_loss=invalid)
+        except ValueError as error:
+            assert "normalized loss" in str(error), error
+        else:
+            raise AssertionError(f"Accepted maximum normalized loss {invalid!r}")
+    # The same validation applies when complete references exist.
+    try:
+        choose({**TASK, "references": {"a.json": 10, "b.json": 5}}, {"floor": floor}, max_normalized_loss=2)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted an invalid loss limit with references")
 
 
 def trials(base):

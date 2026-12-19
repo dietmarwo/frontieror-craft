@@ -182,6 +182,9 @@ def test_api_guides():
     assert "unordered pair once" in guides[2]["guidance"]
     assert context(attempt=2, packages=list(reversed(pins)))["api_guides"] == guides
     assert "api_guides" not in context(stage="floor", floor=None)
+    # A portfolio recorded before the current guide policy gets no first-submission checks.
+    assert "first_submission_checks" not in context(stage="candidate", floor=FLOOR)
+    assert "first_submission_checks" not in context(stage="candidate", floor=FLOOR)["instruction"]
     assert "api_guides" not in context(packages=["vrp-craft==0.4.1", "scheduling-craft"])
 
     # Newer exact pins keep the same guides and add what their release introduced.
@@ -311,6 +314,12 @@ def test_structured_helpers():
             assert all(len(note) <= 1100 for note in block["helpers"])
             assert len(json.dumps(block)) + len(source) <= 8000
         assert "structured_helpers" not in helper_context(statement, packages, stage="floor")
+        # Current candidate requests carry the four first-submission checks; floor requests do not.
+        candidate, floor = helper_context(statement, packages), helper_context(statement, packages, stage="floor")
+        checks = candidate["first_submission_checks"]
+        assert len(checks) == 4 and all(isinstance(text, str) and text.endswith(".") for text in checks), checks
+        assert "Apply first_submission_checks." in candidate["instruction"]
+        assert "first_submission_checks" not in floor and "first_submission_checks" not in floor["instruction"]
         # The pasted adapter names no package import, so it passes the reply's dependency check.
         reply_request = helper_request(statement, packages)
         pasted = data["structured_candidate_source"] + "\n\n" + FLOOR

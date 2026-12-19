@@ -2,6 +2,10 @@
 
 The caller supplies private independent evidence. This does not replace official
 checker replay, archive verification or the operator's submission decision.
+
+A malformed manifest (wrong types, duplicate names, bad timing or log path) raises
+ValueError and exits with status 2. Missing or failing evidence is listed under
+"issues" and exits with status 1.
 """
 
 import argparse
@@ -10,7 +14,7 @@ import math
 from pathlib import Path
 
 import phase_trace
-from choose import DEFAULT_MAX_NORMALIZED_LOSS, _floor_ratio
+from choose import DEFAULT_MAX_NORMALIZED_LOSS, _number, oriented_ratio
 from round import runtime_report
 
 
@@ -18,11 +22,9 @@ def _text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def _number(value):
-    return type(value) in (int, float) and math.isfinite(value)
-
-
-def assess(manifest, base):
+def assess(manifest, base, max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS):
+    if not _number(max_normalized_loss) or not 0 <= max_normalized_loss <= 1:
+        raise ValueError("Maximum normalized loss must be a finite number between 0 and 1")
     if not isinstance(manifest, dict) or manifest.get("sense") not in ("minimize", "maximize"):
         raise ValueError("Set sense to minimize or maximize")
     rows = manifest.get("cases")
@@ -41,25 +43,35 @@ def assess(manifest, base):
         seen.add(name)
         if row.get("large") is True and row.get("tight") is True:
             tight = True
+        limit, elapsed = row.get("limit_s"), row.get("elapsed_s")
+        if not all(_number(v) and v > 0 for v in (limit, elapsed)) or not _text(row.get("log")):
+            raise ValueError(f"{name}: invalid timing or log path")
+        path = Path(row["log"])
+        if path.is_absolute() or ".." in path.parts:
+            raise ValueError(f"{name}: log path must stay below the manifest directory")
         if row.get("checked") is not True or not _number(row.get("cost")):
             issues.append(f"{name}: no independently verified answer")
             continue
         if row.get("yardstick_checked") is not True or not _number(row.get("yardstick_cost")):
             issues.append(f"{name}: verify independent cost")
             continue
-        limit, elapsed = row.get("limit_s"), row.get("elapsed_s")
-        if not all(_number(v) and v > 0 for v in (limit, elapsed)) or not _text(row.get("log")):
-            raise ValueError(f"{name}: invalid timing or log path")
-        log = (base / row["log"]).read_text(encoding="utf-8")
+        log = (base / path).read_text(encoding="utf-8")
         run = runtime_report(log, limit, elapsed)
-        if not run["safe"] or run.get("objective") != row["cost"] or elapsed >= limit:
-            issues.append(f"{name}: unsafe run or objective mismatch")
+        if not run["safe"]:
+            issues.append(f"{name}: unsafe run ({run.get('reason')})")
             continue
-        ratio = _floor_ratio(row["cost"], row["yardstick_cost"], manifest["sense"])
-        if ratio < 1 - DEFAULT_MAX_NORMALIZED_LOSS:
+        if run.get("objective") != row["cost"]:
+            issues.append(f"{name}: logged objective differs from the checked cost")
+            continue
+        ratio = oriented_ratio(row["cost"], row["yardstick_cost"], manifest["sense"])
+        if ratio < 1 - max_normalized_loss:
             issues.append(f"{name}: ratio {ratio:.6g} below independent yardstick tolerance")
         # Use the final runtime milestone. Individual publication messages are throttled.
-        progress = phase_trace.publication_progress(run)
+        try:
+            progress = phase_trace.publication_progress(run)
+        except ValueError:
+            issues.append(f"{name}: runtime summary lacks usable publication times")
+            continue
         if progress["idle"] and not _text(row.get("second_mechanism")):
             issues.append(f"{name}: document a restart or second search mechanism")
         results.append(dict(case=name, ratio=ratio, **progress))
@@ -73,9 +85,12 @@ def assess(manifest, base):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
+    parser.add_argument("--max-loss", type=float, default=DEFAULT_MAX_NORMALIZED_LOSS,
+                        help="largest accepted loss in normalized score against the yardstick")
     args = parser.parse_args()
     try:
-        result = assess(json.loads(args.manifest.read_text(encoding="utf-8")), args.manifest.parent)
+        result = assess(json.loads(args.manifest.read_text(encoding="utf-8")), args.manifest.parent,
+                        args.max_loss)
     except (OSError, ValueError, OverflowError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, allow_nan=False))

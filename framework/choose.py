@@ -133,7 +133,8 @@ def _ratio(value, reference, sense):
         return 2.0
 
 
-def _floor_ratio(value, floor, sense):
+def oriented_ratio(value, floor, sense):
+    """Capped oriented ratio that also accepts integers too large for a float."""
     try:
         return _ratio(value, floor, sense)
     except OverflowError:
@@ -148,6 +149,8 @@ def _floor_ratio(value, floor, sense):
 def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
            max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS) -> dict:
     """Choose by full-run quality after every floor and full case passes."""
+    if not _number(max_normalized_loss) or not 0 <= max_normalized_loss <= 1:
+        raise ValueError("Maximum normalized loss must be a finite number between 0 and 1")
     reasons, scores = [], {}
     decision = {"winner": None, "reasons": reasons, "eligible": [], "method": None, "scores": scores}
     try:
@@ -186,21 +189,20 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
     if isinstance(references, dict) and all(_number(references.get(name)) for _, name, _ in full):
         method = "reference-ratio"
         for alternative, values in checked.items():
-            scores[alternative] = math.fsum(_ratio(values[key], references[key[1]], sense) for key in full) / len(full)
+            scores[alternative] = math.fsum(
+                oriented_ratio(values[key], references[key[1]], sense) for key in full) / len(full)
     else:
         method = "floor-ratio"
-        if not _number(max_normalized_loss) or not 0 <= max_normalized_loss <= 1:
-            reasons.append("Maximum normalized loss must be a finite number between 0 and 1")
-            return decision
         floor, candidate = (checked[alternative] for alternative in ALTERNATIVES)
-        ratios = [_floor_ratio(candidate[key], floor[key], sense) for key in full]
+        ratios = [oriented_ratio(candidate[key], floor[key], sense) for key in full]
         scores.update(floor=1.0, candidate=math.fsum(ratios) / len(ratios))
         worst = min(ratios)
         decision["worst_candidate_score"] = worst
         minimum = 1 - max_normalized_loss
         if worst < minimum:
             decision.update(winner="floor", method=method)
-            reasons.append(f"Candidate's worst floor-ratio score {worst:.6g} fell below {minimum:.6g}")
+            name = full[ratios.index(worst)][1]
+            reasons.append(f"Candidate's worst floor-ratio score {worst:.6g} on {name} fell below {minimum:.6g}")
             return decision
 
     winner = max(ALTERNATIVES, key=scores.__getitem__)
