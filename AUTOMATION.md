@@ -268,7 +268,7 @@ The first maximizes value. The other two minimize cost and makespan respectively
 
 For other schemas, the model writes `floor(instance)` returning a complete solution and `improve(instance, start, deadline, publish)`. Times are absolute monotonic timestamps. Call `publish(answer)` on improvements, and use `prove(reason)` only with a valid global proof. The supervisor cannot independently verify the proof itself. For an asset-dependent checker, also supply `validate(instance, answer)` returning `feasible` and `computed_objective_value`. The full published checker still runs independently in the trials.
 
-Each alternative faces the same floor-only tests at the smaller of one second and 10 percent of the official limit, then full runs at 10 seconds and the official limit. Identical limits are deduplicated. Any missing or failed row disqualifies the alternative. Rank quality using only the official-limit run for each instance. With complete references, compare the mean unrounded oriented ratio, capped at two. Only an exact tie uses lower mean elapsed time as a fraction of each limit. With partial or absent references the automatic workflow compares paired wins and keeps the floor on a tie.
+Each alternative faces the same floor-only tests at the smaller of one second and 10 percent of the official limit, then full runs at 10 seconds and the official limit. Identical limits are deduplicated. Any missing or failed row disqualifies the alternative. Rank quality using only the official-limit run for each instance. With complete references, compare the mean unrounded oriented ratio, capped at two. Only an exact tie uses lower mean elapsed time as a fraction of each limit. With partial or absent references, use the passing floor as the reference on every official case. Keep it if the candidate ties or loses on the mean, or if any candidate ratio falls below 0.98. The threshold is a normalized score of 0.98 on the worst case. For a positive cost that is about 2.04 percent more cost than the floor. The guard is strict on purpose: a candidate that is much better on most cases and 3 percent worse on one is rejected. The reference path uses the same overflow-safe ratio.
 
 ### Using the time budget
 
@@ -512,3 +512,32 @@ publish(candidate)
 ```
 
 The function tries `scheduling_craft.shuttle.solve` only when `scheduling-craft` and `ortools` are both named, then `vrp_craft.fixed_route.assign` on the better timetable when `vrp-craft` is named. Name only `vrp-craft` for the post-pass. Use `perishable_scenario_tree` with `["lp-ip-craft"]` for inventory. Pins in the names are ignored. The instance and incumbent use the helper's format, and the validator returns `feasible` and `computed_objective_value` in the helper's objective units; for the inventory helper this is the sum over all paths of the tree. The function expects minimization and returns the incumbent unless a helper answer passes the validator with a strictly lower `objective_value`. It cannot interrupt a library call: a late answer is discarded, but the call returns only when the library returns. Publish the incumbent first. The supervisor remains responsible for the hard deadline. A recommendation alone never imports a solver or changes a submitted file.
+
+### Four checks for the first upload
+
+Current candidate requests include a scale check, an independent comparator, a progress check and a domain-informed search start. Floor requests are unchanged. The four sentences describe properties of the returned module. The comparison runs themselves happen outside it. Keep generated stress cases, their seeds, checker reports and raw supervisor logs in the private replay directory. Exercise the largest realistic solver branch, including a tight resource. Keep any planted answers away from the solver.
+
+Run `python -B framework/first_upload.py private/stress.json` per problem. Exit 0 means the review fields are complete and the supplied runs passed operational checks. Exit 1 lists missing or failing evidence under `issues`. Exit 2 reports a malformed manifest. `--max-loss` changes the default tolerance of 0.02 against the yardstick. A poor comparator ratio still warrants investigation. Use the ordinary independent checker and public preflight separately. The review trusts the supplied checker flags and descriptions. It cannot authenticate them or determine which solver branch ran. Keep the raw evidence.
+
+```json
+{
+  "sense": "minimize",
+  "start_policy": "Construct a resource-feasible plan with the domain's dispatch rule",
+  "yardstick": "Independent priority-rule plan checked in the original model",
+  "cases": [
+    {
+      "case": "large-tight", "large": true, "tight": true,
+      "log": "large-tight/solver.log", "checked": true, "cost": 101,
+      "yardstick_checked": true, "yardstick_cost": 108,
+      "elapsed_s": 51.2, "limit_s": 60,
+      "second_mechanism": "Restarted from a perturbed incumbent after the first descent"
+    }
+  ]
+}
+```
+
+Use relative paths below the manifest directory. Absolute paths and `..` are refused. An unchecked answer, unsafe exit, missing independent measurement or missing large tight case prevents clearance. The last checked publication comes from the parent-relative runtime summary because publication logs can be throttled. If more than half the safe search budget remains after the last improvement, record a second mechanism actually attempted or investigate the stall. A certified optimum is exempt. This diagnostic measures absence of published improvement, which can include productive search and time inside a library call. Never infer CPU idleness solely from the timestamps.
+
+A checked schedule can still be too costly. A ratio below the default 0.98 threshold against even one independent feasible plan blocks this audit. Use lower or upper bounds for additional reporting only. A bound need not be attainable. After regenerating a method using a comparator, keep a separate comparator for subsequent evaluations.
+
+This change alters the framework digest and the current candidate requests. Prepare existing workspaces again. Frozen bundles still replay.

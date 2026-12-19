@@ -133,6 +133,21 @@ def _advertised_helpers(strategies):
     return [name for name, call in HELPER_CALLS.items() if call in text]
 
 
+# The module itself must satisfy these; the comparison runs happen outside it.
+FIRST_SUBMISSION_CHECKS = [
+    "Scale and feasibility. Make every branch handle the largest plausible instance and a tight resource "
+    "within the time limit. If a greedy choice can strand work, include a checked recovery construction, "
+    "so that a feasible instance always gets an answer.",
+    "Independent yardstick. Keep the method comparable with a structurally different feasible policy or "
+    "solver; that comparison runs outside this module. Compute a valid bound only when cheap, and call "
+    "prove only with a global certificate. Embed no test data.",
+    "Idle budget. If no improvement has been published for more than half of the search budget, switch to "
+    "a different mechanism or restart, unless optimality is certified or useful search is exhausted.",
+    "Starting solution. Start the search from a domain-informed plan, even when floor publishes a trivial "
+    "feasible answer first.",
+]
+
+
 def build(task: dict, checker: str, instances: list[dict], profile: dict, portfolio: dict,
           packages: list[str], files: dict[str, str], framework: dict[str, str],
           stage: str, attempt: int, floor: str | None = None,
@@ -191,6 +206,9 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
             " If an optimizer models a relaxation, use it for a subproblem or proposal and repair the full original witness."
         )
     if stage == "candidate":
+        if version == guide_policy.CURRENT:
+            context["first_submission_checks"] = FIRST_SUBMISSION_CHECKS
+            context["instruction"] += " Apply first_submission_checks."
         context["instruction"] += capabilities.POLICY
         seconds = min(context["official_limits_s"], default=task["seconds"])
         if not legacy:

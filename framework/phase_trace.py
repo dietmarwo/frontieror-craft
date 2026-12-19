@@ -124,6 +124,19 @@ def audit(events, *, cutoff_s, max_workers=1, allow_overlap=False, allow_empty=F
                 overlap_s=overlap, peak_active=peak_active, peak_workers=peak_workers)
 
 
+def publication_progress(run):
+    """Measure silence against usable search time, including unused time on early return."""
+    first, last, cutoff = (run.get(k) for k in ("first_s", "last_s", "search_s"))
+    if not all(_time(x) for x in (first, last, cutoff)) or cutoff <= 0 or first > last:
+        raise ValueError("Invalid supervisor publication times")
+    # A final checked publication may land in the short window after the search cutoff.
+    stop = run.get("search_stop_s", cutoff)
+    if not _time(stop) or last > max(cutoff, stop):
+        raise ValueError("Invalid supervisor publication times")
+    return {"first_s": first, "last_s": last, "search_s": cutoff,
+            "idle": last < cutoff / 2 and run.get("reason") != "proof"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
