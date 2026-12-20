@@ -121,6 +121,49 @@ class CompetitiveGapTests(unittest.TestCase):
         self.assertEqual(gap["completed_resets"], [])
         self.assertIsNotNone(gap["outstanding_reset"])
 
+    def test_blocked_challenge_does_not_clear_reset(self):
+        self.adapter.write_text(ADAPTER.replace(
+            'cost = 1000 if scenario.startswith("gap-")',
+            'cost = 970 if scenario == "gap-challenge" and phase == "development" '
+            'else 1000 if scenario.startswith("gap-")',
+        ).replace(
+            'valid=scenario not in ("unsafe", "gap-unsafe")',
+            'valid=scenario not in ("unsafe", "gap-unsafe") and '
+            '(scenario, phase) != ("gap-challenge", "challenge")',
+        ))
+        result = self.run_campaign("gap-challenge")
+        self.assertEqual(read(self.work / "r2-summary.json")["finalist"], "architecture-2")
+        self.assertEqual(result["stop"], "budget")
+        self.assertIsNone(result["holdout"])
+        gap = result["competitive_gap"]
+        self.assertEqual(gap["completed_resets"], [])
+        self.assertIsNotNone(gap["outstanding_reset"])
+
+    def test_deferrals_are_ignored_without_gap(self):
+        config = test_discovery.DiscoveryIntegrationTests.config(
+            self, "gap-deferred", patience=3, max_rounds=4)
+        result = Session(self.work).run(config)
+        self.assertNotIn("competitive_gap", result)
+        self.assertEqual((result["stop"], result["flat"]), ("budget", 0))
+        self.assertEqual(result["pending"], ["low-priority"])
+        self.assertNotIn("competitive_gap", read(self.work / "r1-summary.json"))
+
+    def test_meaningful_gain_rearms_and_pending_reset_blocks_patience(self):
+        tracker = CompetitiveGap(GAP)
+        stall = dict(promoted=None, results=[])
+        tracker.observe(dict(stall, round=1), set())
+        tracker.observe(dict(stall, round=2), {"architecture"})
+        self.assertTrue(tracker.allows_patience())
+        tracker.observe(dict(stall, round=3), set())
+        self.assertIsNone(tracker.outstanding)
+        gain = dict(round=4, promoted="change", challenge={"mean_gain": .02},
+                    results=[dict(id="change", development={"mean_gain": .02})])
+        self.assertFalse(tracker.observe(gain, set()))
+        tracker.observe(dict(stall, round=5), set())
+        self.assertEqual(tracker.outstanding, {"triggered_round": 5, "next_round": 6})
+        self.assertEqual(len(tracker.completed), 1)
+        self.assertFalse(tracker.allows_patience())
+
     def test_small_promotions_are_local_stalls(self):
         tracker = CompetitiveGap(GAP)
         report = dict(round=1, promoted="change", challenge={"mean_gain": .005},
@@ -143,6 +186,10 @@ class CompetitiveGapTests(unittest.TestCase):
         tracker.observe(dict(report, round=2), set())
         self.assertEqual(tracker.status()["outstanding_reset"]["next_round"], 3)
         for settings in ({}, dict(GAP, target_score=True), dict(GAP, tolerance=-1),
-                         dict(GAP, meaningful_gain=0), dict(GAP, trigger_rounds=0)):
+                         dict(GAP, meaningful_gain=0), dict(GAP, trigger_rounds=0),
+                         dict(GAP, trigger_rounds=True), dict(GAP, trigger_rounds=1.0),
+                         dict(GAP, incumbent_score=float("nan")),
+                         dict(GAP, target_score=float("inf")), dict(GAP, tolerance="0.01"),
+                         dict(GAP, unknown=1), [GAP]):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 CompetitiveGap(settings)
