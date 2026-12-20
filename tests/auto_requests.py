@@ -245,8 +245,13 @@ def test_api_guides():
     assert [(guide["id"], guide["version"]) for guide in lp_latest] == [("quadratic-selection", "0.41.0")]
     assert lp_latest[0]["guidance"] == lp_new[0]["guidance"]
     assert "native_mip_probe" in context(packages=["lp-ip-craft==0.41.0"])
-    for skipped in ("0.40.0", "0.41.1"):
+    for skipped in ("0.40.0", "0.41.1", "0.42.1"):
         assert "api_guides" not in context(packages=["lp-ip-craft==" + skipped])
+    # LP-IP-craft 0.42.0 changes only the opt-in perishable modules, so its guide reads as with 0.41.0.
+    lp_042 = context(packages=["lp-ip-craft==0.42.0"])
+    assert [(guide["id"], guide["version"]) for guide in lp_042["api_guides"]] == [("quadratic-selection", "0.42.0")]
+    assert lp_042["api_guides"][0]["guidance"] == lp_latest[0]["guidance"]
+    assert "native_mip_probe" in lp_042
     time_only = context(packages=["scheduling-craft==0.1.1"])["api_guides"][0]
     assert "max_moves=None" in time_only["guidance"] and "max_moves=work" not in time_only["guidance"]
     assert "max_moves=None" not in current[1]["guidance"]
@@ -257,6 +262,11 @@ def test_api_guides():
     # scheduling-craft 0.4.0 keeps the call of 0.2.0 for this model as well.
     later = context(packages=["scheduling-craft==0.4.0"])["api_guides"][0]
     assert (later["id"], later["version"], later["guidance"]) == (time_only["id"], "0.4.0", time_only["guidance"])
+    # scheduling-craft 0.5.0 changes only the opt-in shuttle modules: its guides read as with 0.4.0.
+    newest = context(packages=["scheduling-craft==0.5.0"])["api_guides"][0]
+    assert (newest["id"], newest["version"], newest["guidance"]) == (time_only["id"], "0.5.0", time_only["guidance"])
+    for skipped in ("0.3.0", "0.4.1", "0.5.1"):
+        assert "api_guides" not in context(packages=["scheduling-craft==" + skipped])
     assert "api_guides" not in context(portfolio=PORTFOLIO)
 
 
@@ -264,7 +274,8 @@ def test_structured_helpers():
     import inspect
     import re
     from classify import classify
-    from portfolio import HELPER_NOTES, select
+    import portfolio
+    from portfolio import HELPER_ADVICE, HELPER_NOTES, SHUTTLE_HELPER_USAGE, select
     from structured_candidate import structured_candidate
 
     inventory = ("Plan contingent order plans for a pharmacy over a branching demand tree. Medicines are "
@@ -299,20 +310,44 @@ def test_structured_helpers():
         (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.4.0"], "fixed_route_shuttle",
          ["scheduling_craft.shuttle.solve"]),
     )
+    # lp-ip-craft 0.42.0 and scheduling-craft 0.5.0 ship the same entry points with a start argument.
+    newer = (
+        (inventory, ["lp-ip-craft==0.42.0", "highspy==1.15.1", "numpy"], "perishable_scenario_tree",
+         ["lp_ip_craft.perishable.solve"]),
+        (inventory, ["lp-ip-craft==0.42.0", "highspy"], "perishable_scenario_tree", ["lp_ip_craft.perishable.solve"]),
+        (inventory, ["lp-ip-craft==0.42.0"], "perishable_scenario_tree", ["lp_ip_craft.perishable.solve"]),
+        (inventory, ["ortools==9.15.6755", "lp-ip-craft==0.42.0", "highspy==1.15.1"], "perishable_scenario_tree",
+         ["lp_ip_craft.perishable.solve"]),
+        (inventory, ["pyjobshop==0.0.9", "lp-ip-craft==0.42.0", "highspy==1.15.1"], "perishable_scenario_tree",
+         ["lp_ip_craft.perishable.solve"]),
+        (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.5.0", "vrp-craft==0.7.0"], "fixed_route_shuttle",
+         ["scheduling_craft.shuttle.solve", "vrp_craft.fixed_route.assign"]),
+        (shuttle, ["scheduling-craft==0.5.0", "vrp-craft==0.7.0"], "fixed_route_shuttle",
+         ["vrp_craft.fixed_route.assign"]),
+        (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.5.0"], "fixed_route_shuttle",
+         ["scheduling_craft.shuttle.solve"]),
+    )
     source = inspect.getsource(structured_candidate)
-    for statement, packages, feature, helpers in advertised:
+    for statement, packages, feature, helpers in advertised + newer:
+        declared = portfolio.package_declarations(packages)
         for seconds in (10, 60, 300):
             data = helper_context(statement, packages, seconds=seconds)
             assert data["structured_candidate_source"] == source
             block = data["structured_helpers"]
             assert block["feature"] == feature
-            assert block["helpers"] == [HELPER_NOTES[name] for name in helpers]
+            assert block["helpers"] == [portfolio.helper_note(name, declared) for name in helpers]
+            assert block["advice"] == portfolio.helper_advice(helpers, declared)
+            if (statement, packages, feature, helpers) in advertised:
+                # The notes and advice for the earlier pins keep their bytes.
+                assert block["helpers"] == [HELPER_NOTES[name] for name in helpers]
+                assert block["advice"] == HELPER_ADVICE + ("" if feature == "perishable_scenario_tree"
+                                                           else " " + SHUTTLE_HELPER_USAGE)
             assert "main line" in block["advice"] and "your own incumbent" in block["advice"]
             assert ("Name only 'vrp-craft'" in block["advice"]) == (feature == "fixed_route_shuttle")
             assert "paste the self-contained structured_candidate_source" in data["instruction"]
             # Bounded additions: the adapter source plus a few lines per helper.
-            assert all(len(note) <= 1100 for note in block["helpers"])
-            assert len(json.dumps(block)) + len(source) <= 8000
+            assert all(len(note) <= 2500 for note in block["helpers"])
+            assert len(json.dumps(block)) + len(source) <= 12000
         assert "structured_helpers" not in helper_context(statement, packages, stage="floor")
         # Current candidate requests carry the four first-submission checks; floor requests do not.
         candidate, floor = helper_context(statement, packages), helper_context(statement, packages, stage="floor")
@@ -332,6 +367,45 @@ def test_structured_helpers():
                         (HELPER_NOTES["vrp_craft.fixed_route.assign"], ("post-pass", "2.7%", "never made"))):
         for fact in facts:
             assert fact in note, fact
+    # The 0.42.0 inventory note depends on the declared backends: the LP start needs HiGHS without OR-Tools.
+    note = portfolio.helper_note
+    solve = "lp_ip_craft.perishable.solve"
+    with_lp = note(solve, {"lp-ip-craft": "0.42.0", "highspy": "1.15.1", "numpy": None})
+    for fact in ("starting_plan", "never returns a costlier plan", "lp_start", "build_stages(instance)",
+                 "60 s or more", "at most 10 s", "23%", "always pass the stage model", "valid but weak",
+                 "stopping rule", "OR-Tools or PyJobShop", "outer deadline", "library authors measured",
+                 "24 unseen generated trees at 60 s", "7.78%", "{regular, express}", "objective_value key"):
+        assert fact.lower() in with_lp.lower(), fact
+    assert with_lp.startswith(portfolio.PERISHABLE_START_NOTE)
+    for declared, reason in (({"lp-ip-craft": "0.42.0"}, portfolio.PERISHABLE_NO_HIGHS),
+                             ({"lp-ip-craft": "0.42.0", "numpy": None}, portfolio.PERISHABLE_NO_HIGHS),
+                             ({"lp-ip-craft": "0.42.0", "highspy": None, "ortools": "9.15.6755"},
+                              portfolio.PERISHABLE_HIGHS_CONFLICT),
+                             ({"lp-ip-craft": "v0.42.0", "highspy": "1.16.1", "pyjobshop": "0.0.9"},
+                              portfolio.PERISHABLE_HIGHS_CONFLICT)):
+        text = note(solve, declared)
+        assert text == portfolio.PERISHABLE_START_NOTE + reason, declared
+        assert "build_stages" not in text and "7.78%" not in text and "left out" in text
+        assert portfolio.helper_advice([solve], declared) == HELPER_ADVICE + " " + portfolio.INVENTORY_START_USAGE
+    assert portfolio.helper_advice([solve], {"lp-ip-craft": "0.42.0", "highspy": None}) == (
+        HELPER_ADVICE + " " + portfolio.INVENTORY_START_USAGE + portfolio.INVENTORY_LP_USAGE)
+    for declared in ({"lp-ip-craft": "0.41.0"}, {"lp-ip-craft": "0.41.0", "highspy": "1.15.1"}):
+        assert note(solve, declared) == HELPER_NOTES[solve]
+        assert portfolio.helper_advice([solve], declared) == HELPER_ADVICE
+    # The 0.5.0 shuttle note: initial, recovery, None still possible; the flow modules are not advertised.
+    dispatch = "scheduling_craft.shuttle.solve"
+    shuttle_note = note(dispatch, {"scheduling-craft": "0.5.0", "ortools": "9.15.6755"})
+    for fact in ("initial=None", "returned when nothing better is found", "near-saturated",
+                 "None remains possible", "must not share a process with the CP-SAT phase", "not advertised"):
+        assert fact in shuttle_note, fact
+    assert shuttle_note.count("shuttle_flow") == 1 and "hybrid" not in shuttle_note
+    assert note(dispatch, {"scheduling-craft": "0.4.0", "ortools": None}) == HELPER_NOTES[dispatch]
+    assert portfolio.helper_advice([dispatch], {"scheduling-craft": "0.5.0", "ortools": None}) == (
+        HELPER_ADVICE + " " + SHUTTLE_HELPER_USAGE + portfolio.SHUTTLE_START_USAGE)
+    assert portfolio.helper_advice(["vrp_craft.fixed_route.assign"], {"scheduling-craft": "0.5.0"}) == (
+        HELPER_ADVICE + " " + SHUTTLE_HELPER_USAGE)
+    for text in (with_lp, shuttle_note, *(note(dispatch, {"scheduling-craft": v}) for v in ("0.4.0", "0.5.0"))):
+        assert "shuttle_hybrid" not in text
     # Every other pin, or a missing pin, leaves the request free of helper names.
     for statement, packages in (
         (inventory, ["ortools==9.15.6755", "lp-ip-craft==0.39.0"]),
@@ -339,6 +413,8 @@ def test_structured_helpers():
         (inventory, ["ortools==9.15.6755", "lp-ip-craft"]),
         (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.2.0", "vrp-craft==0.6.2"]),
         (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.3.0", "vrp-craft==0.6.2"]),
+        (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.5.1", "vrp-craft==0.6.2"]),
+        (inventory, ["highspy==1.15.1", "lp-ip-craft==0.42.1"]),
         (shuttle, ["ortools==9.15.6755", "scheduling-craft", "vrp-craft"]),
         (shuttle, ["scheduling-craft==0.4.0"]),
         (shuttle, ["ortools==9.15.6755"]),
@@ -346,10 +422,11 @@ def test_structured_helpers():
         message = helper_request(statement, packages)["messages"][1]["content"]
         assert not names.search(message), (packages, names.findall(message))
     # Helper pins on a task without the two features add nothing either.
-    plain = ["ortools==9.15.6755", "lp-ip-craft==0.41.0", "scheduling-craft==0.4.0",
-             "vrp-craft==0.7.0"]
-    message = request(packages=plain, stage="candidate", floor=FLOOR)["messages"][1]["content"]
-    assert not names.search(message)
+    for plain in (["ortools==9.15.6755", "lp-ip-craft==0.41.0", "scheduling-craft==0.4.0", "vrp-craft==0.7.0"],
+                  ["ortools==9.15.6755", "lp-ip-craft==0.42.0", "scheduling-craft==0.5.0", "vrp-craft==0.7.0"],
+                  ["highspy==1.15.1", "lp-ip-craft==0.42.0"]):
+        message = request(packages=plain, stage="candidate", floor=FLOOR)["messages"][1]["content"]
+        assert not names.search(message)
 
 
 if __name__ == "__main__":

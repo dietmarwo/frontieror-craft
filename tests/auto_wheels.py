@@ -1,6 +1,6 @@
 """Known-answer smoke tests for the three exact native wheels."""
 from dataclasses import replace
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from math import inf
 import os
 from pathlib import Path
@@ -45,7 +45,7 @@ class WheelSmoke(unittest.TestCase):
         self.assertEqual(darp.solve(data, workers=1, time_limit=0, warm_start=warm), warm)
         self.assertIsNone(darp.solve(data, time_limit=0))
 
-    @unittest.skipUnless(version("scheduling-craft") in ("0.2.0", "0.4.0"),
+    @unittest.skipUnless(version("scheduling-craft") in ("0.2.0", "0.4.0", "0.5.0"),
                          "native_searches() starts at scheduling-craft 0.2.0")
     def test_native_search_note_matches_the_wheel(self):
         from craft_guides import NATIVE_SEARCH_IDS
@@ -188,7 +188,8 @@ class WheelSmoke(unittest.TestCase):
                          [4, 4])
         self.assertEqual(result.objective, 2)
 
-    @unittest.skipUnless(version("lp-ip-craft") in ("0.39.0", "0.41.0"), "colouring and sparse cliques start at 0.39.0")
+    @unittest.skipUnless(version("lp-ip-craft") in ("0.39.0", "0.41.0", "0.42.0"),
+                         "colouring and sparse cliques start at 0.39.0")
     def test_colouring_and_sparse_clique(self):
         # The calls that the 0.39.0 binary-assignment and binary-clique guides describe.
         n = 5
@@ -212,7 +213,7 @@ class WheelSmoke(unittest.TestCase):
         self.assertNotEqual(heuristic.stop_reason, "proved")
         self.assertEqual(weighted.check(heuristic.selected_ids), heuristic.objective)
 
-    @unittest.skipUnless(version("lp-ip-craft") in ("0.39.0", "0.41.0"), "colouring starts at 0.39.0")
+    @unittest.skipUnless(version("lp-ip-craft") in ("0.39.0", "0.41.0", "0.42.0"), "colouring starts at 0.39.0")
     def test_graph_colouring_guide_steps(self):
         # The steps of the graph-colouring guide on string vertex IDs with duplicate edges.
         import random
@@ -744,7 +745,9 @@ SHUTTLE = {
 WEAK_TRIPS = [{"vehicle": 0, "departure": 0, "route": 1, "board": [1, 0]},
               {"vehicle": 1, "departure": 2, "route": 1, "board": [1, 3]},
               {"vehicle": 0, "departure": 6, "route": 0, "board": [3]}]
-HELPERS = (version("lp-ip-craft"), version("scheduling-craft"), version("vrp-craft")) == ("0.41.0", "0.4.0", "0.7.0")
+INSTALLED = (version("lp-ip-craft"), version("scheduling-craft"), version("vrp-craft"))
+HELPERS = INSTALLED in (("0.41.0", "0.4.0", "0.7.0"), ("0.42.0", "0.5.0", "0.7.0"))
+STARTS = INSTALLED == ("0.42.0", "0.5.0", "0.7.0")
 
 
 def perishable_check(instance, answer):
@@ -799,7 +802,7 @@ def checked_answer(check, instance, answer):
 
 
 @unittest.skipUnless(HELPERS, "the structured helpers ship with lp-ip-craft 0.41.0, scheduling-craft 0.4.0 "
-                              "and vrp-craft 0.7.0")
+                              "and vrp-craft 0.7.0, and with lp-ip-craft 0.42.0 and scheduling-craft 0.5.0")
 class StructuredHelpers(unittest.TestCase):
     """The helper calls that a request describes, directly and through structured_candidate."""
 
@@ -873,6 +876,169 @@ class StructuredHelpers(unittest.TestCase):
                                                ["ortools", "scheduling-craft", "vrp-craft"], monotonic() + 1.0,
                                                events=events), weak)
             self.assertEqual([status for _, status in events], ["ModuleNotFoundError"] * 2)
+
+
+def installed(name):
+    try:
+        version(name)
+    except PackageNotFoundError:
+        return False
+    return True
+
+
+# Run in a fresh interpreter that never loads OR-Tools: HiGHS 1.15.1 and OR-Tools 9.15.6755 cannot
+# share a process. The script prints one JSON line.
+LP_START_SCRIPT = r"""
+import json, sys
+from time import monotonic
+sys.path.insert(0, sys.argv[1])
+from lp_ip_craft import perishable, perishable_lp
+from structured_candidate import structured_candidate
+
+instance, weak = json.loads(sys.argv[2]), json.loads(sys.argv[3])
+
+def check(instance, answer):
+    try:
+        return dict(feasible=True, computed_objective_value=perishable.evaluate(instance, answer))
+    except ValueError:
+        return dict(feasible=False, computed_objective_value=None)
+
+model = perishable_lp.build_stages(instance)
+bound = model.solve(2.0, method="dual")
+start = perishable.lp_start(instance, time_limit=2.0, model=model,
+                            starting_plan={"regular": weak["regular"], "express": weak["express"]})
+searched = perishable.solve(instance, time_limit=0.5, seed=0, starting_plan=start.plan)
+original = perishable.solve
+
+def capped(instance, time_limit=1.0, seed=0, *, starting_plan=None, on_incumbent=None):
+    # Keep the test short: the adapter gives the library search the rest of its 31 s.
+    return original(instance, min(time_limit, 0.5), seed, starting_plan=starting_plan, on_incumbent=on_incumbent)
+
+perishable.solve = capped
+runs = {}
+for names in (["lp-ip-craft", "highspy"], ["lp-ip-craft", "highspy", "ortools"]):
+    events = []
+    before = monotonic()
+    best = structured_candidate("perishable_scenario_tree", instance, weak, check, names, monotonic() + 31,
+                                events=events)
+    runs[",".join(names)] = dict(events=events, best=best, check=check(instance, best),
+                                 seconds=monotonic() - before)
+print(json.dumps(dict(
+    bound=bound.bound, start=start.plan, start_cost=perishable.evaluate(instance, start.plan),
+    build_error=start.build_error, solves=[entry.status for entry in start.solves],
+    searched=searched["objective_value"], runs=runs,
+    loaded=sorted(name for name in ("ortools", "pyjobshop", "highspy") if name in sys.modules))))
+"""
+
+
+@unittest.skipUnless(STARTS, "starting_plan, lp_start and initial ship with lp-ip-craft 0.42.0 and "
+                             "scheduling-craft 0.5.0")
+class StartedHelpers(unittest.TestCase):
+    """The start arguments and the LP-guided start that the 0.42.0 and 0.5.0 notes describe."""
+
+    def setUp(self):
+        nodes = (1 << PERISHABLE["days"]) - 1
+        self.weak = checked_answer(perishable_check, PERISHABLE,
+                                   {"regular": [[0]] * nodes, "express": [[0]] * nodes})
+
+    def test_described_fields(self):
+        from portfolio import helper_note
+        declared = {"lp-ip-craft": "0.42.0", "scheduling-craft": "0.5.0", "highspy": "1.15.1", "ortools": None}
+        for name, instance in (("lp_ip_craft.perishable.solve", PERISHABLE),
+                               ("scheduling_craft.shuttle.solve", SHUTTLE)):
+            for field in [*instance, *instance[next(k for k in ("items", "routes") if k in instance)][0]]:
+                self.assertIn(field, helper_note(name, declared), (name, field))
+
+    def test_perishable_starting_plan(self):
+        from lp_ip_craft import perishable
+        from structured_candidate import structured_candidate
+
+        start = {"regular": self.weak["regular"], "express": self.weak["express"]}
+        self.assertEqual(perishable.solve(PERISHABLE, time_limit=0, starting_plan=start)["objective_value"],
+                         self.weak["objective_value"])
+        improved = perishable.solve(PERISHABLE, time_limit=0.5, seed=0, starting_plan=start)
+        self.assertLessEqual(improved["objective_value"], self.weak["objective_value"])
+        self.assertEqual(perishable.evaluate(PERISHABLE, improved), improved["objective_value"])
+        self.assertEqual(start["regular"], self.weak["regular"])
+        # An exact int objective_value is accepted; any other value, or an invalid plan, is not.
+        perishable.solve(PERISHABLE, time_limit=0, starting_plan=dict(start, objective_value=self.weak["objective_value"]))
+        for bad in (dict(start, objective_value=float(self.weak["objective_value"])),
+                    dict(start, regular=[[99]] * len(start["regular"]))):
+            with self.assertRaises(ValueError):
+                perishable.solve(PERISHABLE, time_limit=0, starting_plan=bad)
+        # The adapter passes the checked incumbent as starting_plan.
+        calls = []
+        original = perishable.solve
+
+        def spy(instance, time_limit=1.0, seed=0, *, starting_plan=None, on_incumbent=None):
+            calls.append(starting_plan)
+            return original(instance, time_limit, seed, starting_plan=starting_plan, on_incumbent=on_incumbent)
+
+        events = []
+        with mock.patch.object(perishable, "solve", spy):
+            best = structured_candidate("perishable_scenario_tree", PERISHABLE, self.weak, perishable_check,
+                                        ["lp-ip-craft==0.42.0"], monotonic() + 1.0, events=events)
+        self.assertEqual(calls, [start])
+        self.assertLessEqual(best["objective_value"], self.weak["objective_value"])
+        self.assertEqual(perishable_check(PERISHABLE, best)["computed_objective_value"], best["objective_value"])
+        self.assertIn(events, ([("inventory", "improved")], [("inventory", "retained")]))
+
+    def test_shuttle_initial(self):
+        from copy import deepcopy
+        from scheduling_craft import shuttle
+        from structured_candidate import structured_candidate
+
+        weak = checked_answer(shuttle_check, SHUTTLE, {"trips": deepcopy(WEAK_TRIPS)})
+        self.assertEqual(shuttle.solve(SHUTTLE, time_limit=0, initial=weak)["objective_value"], weak["objective_value"])
+        solved = shuttle.solve(SHUTTLE, time_limit=0.5, seed=0, initial=weak)
+        self.assertLessEqual(solved["objective_value"], weak["objective_value"])
+        self.assertEqual(shuttle_check(SHUTTLE, solved)["computed_objective_value"], solved["objective_value"])
+        self.assertEqual(weak["trips"], WEAK_TRIPS)
+        with self.assertRaises(ValueError):
+            shuttle.solve(SHUTTLE, time_limit=0, initial=dict(weak, objective_value=weak["objective_value"] + 1))
+        calls = []
+        original = shuttle.solve
+
+        def spy(instance, time_limit=1.0, seed=0, *, initial=None):
+            calls.append(initial)
+            return original(instance, time_limit, seed, initial=initial)
+
+        events = []
+        with mock.patch.object(shuttle, "solve", spy):
+            best = structured_candidate("fixed_route_shuttle", SHUTTLE, dict(weak, objective_value=float(
+                weak["objective_value"])), shuttle_check, ["ortools", "scheduling-craft"], monotonic() + 1.0,
+                events=events)
+        self.assertEqual(calls, [weak])
+        self.assertLessEqual(best["objective_value"], weak["objective_value"])
+        self.assertEqual(shuttle_check(SHUTTLE, best)["computed_objective_value"], best["objective_value"])
+        self.assertEqual([stage for stage, _ in events], ["dispatch"])
+
+    @unittest.skipUnless(installed("highspy") and installed("numpy"), "the LP start needs highspy and NumPy")
+    def test_lp_start_without_ortools(self):
+        import json
+        import subprocess
+
+        framework = str(Path(__file__).resolve().parents[1] / "framework")
+        result = subprocess.run([sys.executable, "-c", LP_START_SCRIPT, framework, json.dumps(PERISHABLE),
+                                 json.dumps(self.weak)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertIsNone(data["build_error"])
+        self.assertTrue(data["solves"], data)
+        self.assertLessEqual(data["bound"], data["searched"] + 1e-6)
+        self.assertLessEqual(data["start_cost"], self.weak["objective_value"])
+        self.assertEqual(data["start"]["objective_value"], data["start_cost"])
+        self.assertLessEqual(data["searched"], data["start_cost"])
+        self.assertEqual(data["loaded"], ["highspy"])
+        lp = data["runs"]["lp-ip-craft,highspy"]
+        self.assertEqual([stage for stage, _ in lp["events"]], ["lp_start", "inventory"])
+        self.assertIn(lp["events"][0][1], ("improved", "retained"))
+        self.assertTrue(lp["check"]["feasible"])
+        self.assertEqual(lp["check"]["computed_objective_value"], lp["best"]["objective_value"])
+        self.assertLessEqual(lp["best"]["objective_value"], self.weak["objective_value"])
+        self.assertLess(lp["seconds"], 31)
+        # OR-Tools named: no LP start.
+        self.assertEqual([stage for stage, _ in data["runs"]["lp-ip-craft,highspy,ortools"]["events"]], ["inventory"])
 
 
 if __name__ == "__main__":

@@ -1,9 +1,9 @@
-"""Strategy contracts for scheduling-craft 0.1.0 to 0.4.0."""
+"""Strategy contracts for scheduling-craft 0.1.0 to 0.5.0."""
 
 from dataclasses import dataclass
 
 
-SCHEDULING_GUIDE_PINS = ("0.1.0", "0.1.1", "0.2.0", "0.4.0")
+SCHEDULING_GUIDE_PINS = ("0.1.0", "0.1.1", "0.2.0", "0.4.0", "0.5.0")
 MIP_PACKAGES = ("numpy", "scipy", "highspy")
 
 
@@ -438,7 +438,7 @@ CURRENT_SECOND_PROCESS_PINS = {
 
 def second_process_pins(identifier, scheduling_version):
     tested = (SECOND_PROCESS[identifier][1],)
-    if scheduling_version in ("0.1.1", "0.2.0", "0.4.0"):
+    if scheduling_version in ("0.1.1", "0.2.0", "0.4.0", "0.5.0"):
         return tested + CURRENT_SECOND_PROCESS_PINS.get(identifier, ())
     return tested
 

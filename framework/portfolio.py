@@ -177,8 +177,8 @@ PYVRP_ROUTING = CVRP + EUCLIDEAN + (
 ROUTING_UNCERTAINTY = ('robust', 'robust_capacity', 'budgeted_uncertainty', 'demand_scenarios', 'scenarios')
 ROUTING_CONTRADICTIONS = (('fixed_fleet', 'unlimited_fleet'), ('homogeneous_fleet', 'heterogeneous_fleet'),
                           ('single_depot', 'multiple_depots'), ('symmetric_costs', 'asymmetric_costs'))
-SCHEDULING_PINS = ('0.1.0', '0.1.1', '0.2.0', '0.4.0', '0.1.0a4', '0.1.0-alpha.4')
-LP_PINS = ('0.37.0', '0.38.0', '0.39.0', '0.41.0')
+SCHEDULING_PINS = ('0.1.0', '0.1.1', '0.2.0', '0.4.0', '0.5.0', '0.1.0a4', '0.1.0-alpha.4')
+LP_PINS = ('0.37.0', '0.38.0', '0.39.0', '0.41.0', '0.42.0')
 SELECTION_FAMILIES = ('knapsack', 'integer', 'graph', 'packing', 'assignment')
 SELECTION = ('integer', 'binary', 'binary_selection', 'conflicts', 'independent_set', 'set_packing',
              'multidimensional')
@@ -293,7 +293,7 @@ CAPABILITIES = (
     Capability('graph-colouring', 'lp-ip-craft', ('graph', 'integer', 'assignment'), 'Minimum graph colouring',
                'Give every vertex every colour with unit opening costs and the edges as conflicts. '
                'Recount colours and recheck every edge after decoding.',
-               requires=('graph_coloring',), supports=COLOURING, pins=('0.41.0', '0.39.0')),
+               requires=('graph_coloring',), supports=COLOURING, pins=('0.42.0', '0.41.0', '0.39.0')),
     Capability('binary-clique', 'lp-ip-craft', ('graph', 'integer'), 'Maximum weighted clique',
                'Supply allowed clique edges and nonnegative vertex weights for a maximization objective.',
                requires=('clique',), supports=('clique', 'integer', 'binary', 'binary_selection', 'graph_coloring'),
@@ -375,9 +375,16 @@ DISPATCH_CP_SAT = frozenset(option.id for option in CAPABILITIES if DISPATCH_FEA
 
 
 # Exact releases that ship the optional structured-model entry points, each checked
-# against its wheel: lp_ip_craft.perishable (0.41.0), scheduling_craft.shuttle (0.4.0)
-# and vrp_craft.fixed_route (0.7.0). A package name or any other pin never advertises them.
-STRUCTURED_HELPER_PINS = {'lp-ip-craft': ('0.41.0',), 'scheduling-craft': ('0.4.0',), 'vrp-craft': ('0.7.0',)}
+# against its wheel: lp_ip_craft.perishable (0.41.0, 0.42.0), scheduling_craft.shuttle
+# (0.4.0, 0.5.0) and vrp_craft.fixed_route (0.7.0). A package name or any other pin never
+# advertises them.
+STRUCTURED_HELPER_PINS = {'lp-ip-craft': ('0.41.0', '0.42.0'), 'scheduling-craft': ('0.4.0', '0.5.0'),
+                          'vrp-craft': ('0.7.0',)}
+HELPER_PACKAGES = {
+    'lp_ip_craft.perishable.solve': 'lp-ip-craft',
+    'scheduling_craft.shuttle.solve': 'scheduling-craft',
+    'vrp_craft.fixed_route.assign': 'vrp-craft',
+}
 HELPER_CALLS = {
     'lp_ip_craft.perishable.solve': 'lp_ip_craft.perishable.solve(instance, time_limit=remaining, seed=0)',
     'scheduling_craft.shuttle.solve': 'scheduling_craft.shuttle.solve(instance, time_limit=remaining, seed=0)',
@@ -386,18 +393,19 @@ HELPER_CALLS = {
 SHUTTLE_FIELDS = ('fleet_size, capacity, last_departure (inclusive), wait_weight, ride_weight, '
                   'arrivals [{time, counts}] with counts by destination, routes [{stops, ride_times, duration}]; '
                   'integers, zero-based IDs')
+PERISHABLE_FIELDS = (
+    'instance: days, cold_capacity, regular_capacity and express_capacity by day, express_days, express_fee, '
+    'suppliers [{fee, threshold, rebate}], items [{initial, pack, volume, supplier, lead, minimum, regular, '
+    'express, hold, expire, lost}] with initial as units by remaining shelf life, earliest expiry first, and '
+    'demand with rows 2*b and 2*b+1 for the two outcomes after decision node b of a complete binary tree '
+    'numbered breadth-first; nonnegative Python ints. Answer: {regular, express, objective_value} with '
+    'node-by-item orders in packs; objective_value sums all complete paths (divide by 1 << days for the mean).')
 # What a request states about each advertised helper. Field names follow the library docs.
 # The comparisons are the review measurements of 19 December 2026 on large generated cases.
 HELPER_NOTES = {
     'lp_ip_craft.perishable.solve': (
         'lp_ip_craft.perishable.solve(instance, time_limit=1.0, seed=0), lp-ip-craft 0.41.0, standard library. '
-        'instance: days, cold_capacity, regular_capacity and express_capacity by day, express_days, express_fee, '
-        'suppliers [{fee, threshold, rebate}], items [{initial, pack, volume, supplier, lead, minimum, regular, '
-        'express, hold, expire, lost}] with initial as units by remaining shelf life, earliest expiry first, and '
-        'demand with rows 2*b and 2*b+1 for the two outcomes after decision node b of a complete binary tree '
-        'numbered breadth-first; nonnegative Python ints. Answer: {regular, express, objective_value} with '
-        'node-by-item orders in packs; objective_value sums all complete paths (divide by 1 << days for the mean). '
-        'It takes no start and gives no bound. ValueError means malformed input or no feasible policy; '
+        + PERISHABLE_FIELDS + ' It takes no start and gives no bound. ValueError means malformed input or no feasible policy; '
         'lp_ip_craft.perishable.evaluate(instance, plan) returns the cost or raises ValueError. The limit is '
         'cooperative; input preparation and the first policy check are not interrupted. On large generated cases '
         'it was 1.5% worse than a good custom solver.'),
@@ -428,6 +436,96 @@ SHUTTLE_HELPER_USAGE = (
     "For fixed_route_shuttle the adapter tries scheduling_craft.shuttle.solve only when 'scheduling-craft' "
     "and 'ortools' are both named, then vrp_craft.fixed_route.assign on the better timetable when 'vrp-craft' "
     "is named. Name only 'vrp-craft' for the boarding post-pass on your own timetable.")
+
+
+# HiGHS (highspy 1.15.1) and OR-Tools 9.15.6755, which PyJobShop loads, cannot share a process.
+HIGHS_CONFLICTS = ('ortools', 'pyjobshop')
+# lp-ip-craft 0.42.0 adds starting_plan to perishable.solve and the LP-guided perishable.lp_start;
+# scheduling-craft 0.5.0 adds initial to shuttle.solve and recovery steps. Their notes replace
+# those above only for these pins, so requests for 0.41.0 and 0.4.0 keep their bytes. The
+# measurement is the library authors' on generated instances (lp-ip-craft 0.42.0 release).
+PERISHABLE_START_NOTE = (
+    'lp_ip_craft.perishable.solve(instance, time_limit=1.0, seed=0, *, starting_plan=None), lp-ip-craft 0.42.0, '
+    'standard library. ' + PERISHABLE_FIELDS + ' starting_plan takes your own checked plan as {regular, '
+    'express}; an objective_value key is accepted only as the exact Python int cost, so leave it out. solve '
+    'checks the start, also at time_limit=0, and never returns a costlier plan, so pass your own checked plan. '
+    'It gives no bound. ValueError means malformed input, an invalid start or no feasible policy; '
+    'lp_ip_craft.perishable.evaluate(instance, plan) returns the cost or raises ValueError. The limit is '
+    'cooperative; input preparation and policy checks are not interrupted, so keep an outer deadline. On large '
+    'generated cases solve without a start was 1.5% worse than a good custom solver.')
+PERISHABLE_LP_START = (
+    ' LP-guided start, needs highspy and NumPy: lp_ip_craft.perishable.lp_start(instance, time_limit=budget, '
+    'model=lp_ip_craft.perishable_lp.build_stages(instance), starting_plan=plan).plan is a checked integral plan '
+    '(the checked fallback when HiGHS is missing, the build fails or nothing better is found). Use it only when '
+    'the time limit is 60 s or more, with a budget of at most 10 s and at most 23% of the remaining search time, '
+    'then pass the cheaper checked plan to solve(..., starting_plan=...). Always pass the stage model: without '
+    'model, lp_start builds the full model, which is too large beyond small trees. The LP bound of the stage '
+    'model is valid but weak; do not use it as a stopping rule. Never load HiGHS in a process that also uses '
+    'OR-Tools or PyJobShop. Its limits are cooperative too. The library authors measured on 24 unseen generated '
+    'trees at 60 s that the pipeline better of two own policies, stage LP start, library search was 7.78% '
+    'cheaper on average than a strong custom solver.')
+PERISHABLE_NO_HIGHS = (
+    ' The LP-guided start perishable.lp_start is left out because it needs highspy, which is not declared.')
+PERISHABLE_HIGHS_CONFLICT = (
+    ' The LP-guided start perishable.lp_start is left out because it loads HiGHS, which cannot share a process '
+    'with the declared OR-Tools or PyJobShop.')
+SHUTTLE_START_NOTE = (
+    'scheduling_craft.shuttle.solve(instance, time_limit=1.0, seed=0, *, initial=None), scheduling-craft 0.5.0, '
+    'with a CP-SAT phase only if OR-Tools is installed. instance: ' + SHUTTLE_FIELDS + '. Vehicles are ready at '
+    'time zero, a trip holds its vehicle for the route duration and carries at least one passenger, and returns '
+    'may pass last_departure. Answer: {trips [{vehicle, departure, route, board}], objective_value} with board '
+    "aligned with the route's stops, or None when no timetable was found, which proves nothing. initial takes "
+    'your own checked plan in the same format (trips with exactly these four keys and an int objective_value); '
+    'an invalid one raises ValueError, and it is returned when nothing better is found. Recovery steps give more '
+    'near-saturated instances a plan than 0.4.0, but None remains possible without initial. Invalid input raises '
+    'ValueError; scheduling_craft.shuttle.evaluate(instance, solution) checks a plan. The limit is cooperative '
+    'and a call can end tens of milliseconds late. Its searches equal those of 0.4.0, which on large generated '
+    'cases was 17% worse than a good custom solver. The optional flow module scheduling_craft.shuttle_flow '
+    'needs HiGHS and therefore must not share a process with the CP-SAT phase; it is not advertised here.')
+INVENTORY_START_USAGE = (
+    'For perishable_scenario_tree the adapter passes your checked incumbent to solve as starting_plan.')
+INVENTORY_LP_USAGE = (
+    " Name 'highspy' as well, and neither 'ortools' nor 'pyjobshop', only when the time limit is 60 s or more: "
+    'with at least 30 s left before your deadline and neither module loaded, the adapter first tries lp_start '
+    'with the stage model for min(10 s, 23% of the remaining time) and keeps its plan only if it is checked and '
+    'strictly cheaper.')
+SHUTTLE_START_USAGE = ' The adapter passes your checked timetable to shuttle.solve as initial.'
+
+
+def helper_pin(declared, package):
+    pin = declared.get(package)
+    return None if pin is None else pin.lower().removeprefix('v')
+
+
+def lp_start_advertised(declared):
+    """The LP-guided inventory start needs HiGHS in a process without OR-Tools."""
+    return 'highspy' in declared and not any(name in declared for name in HIGHS_CONFLICTS)
+
+
+def helper_note(name, declared):
+    """Return the request note on an advertised helper for the declared pins."""
+    pin = helper_pin(declared, HELPER_PACKAGES[name])
+    if name == 'lp_ip_craft.perishable.solve' and pin == '0.42.0':
+        if lp_start_advertised(declared):
+            return PERISHABLE_START_NOTE + PERISHABLE_LP_START
+        return PERISHABLE_START_NOTE + (PERISHABLE_HIGHS_CONFLICT if 'highspy' in declared
+                                        else PERISHABLE_NO_HIGHS)
+    if name == 'scheduling_craft.shuttle.solve' and pin == '0.5.0':
+        return SHUTTLE_START_NOTE
+    return HELPER_NOTES[name]
+
+
+def helper_advice(names, declared):
+    """Return the advice of a request that advertises these helpers."""
+    if 'lp_ip_craft.perishable.solve' in names:
+        if helper_pin(declared, 'lp-ip-craft') != '0.42.0':
+            return HELPER_ADVICE
+        return (HELPER_ADVICE + ' ' + INVENTORY_START_USAGE
+                + (INVENTORY_LP_USAGE if lp_start_advertised(declared) else ''))
+    advice = HELPER_ADVICE + ' ' + SHUTTLE_HELPER_USAGE
+    if 'scheduling_craft.shuttle.solve' in names and helper_pin(declared, 'scheduling-craft') == '0.5.0':
+        advice += SHUTTLE_START_USAGE
+    return advice
 
 
 def helper_released(declared, package):
@@ -565,7 +663,7 @@ def assess(option, family, features, objective, declared, uncertain, contradicti
     unsupported = sorted(features - set(option.supports) - SCHEDULING_MAPPING_EVIDENCE.keys() - mapped.keys()
                          if option.supports is not None else features.intersection(GENERIC_EXCLUSIONS))
     dependencies = sorted(({option.backend} | set(option.requires_packages)) - declared.keys())
-    accepted_pins = ('0.2.0', '0.4.0') if 'calendar_sink_deadline' in mapped.values() else option.pins
+    accepted_pins = ('0.2.0', '0.4.0', '0.5.0') if 'calendar_sink_deadline' in mapped.values() else option.pins
     pin_mismatch = option.backend in declared and accepted_pins and (
         pin is None or pin.lower().removeprefix('v') not in accepted_pins)
     robust_features = features.intersection(ROUTING_UNCERTAINTY)

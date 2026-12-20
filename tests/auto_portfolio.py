@@ -33,6 +33,7 @@ class PortfolioTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 portfolio.package_declarations(bad)
         for packages in (
+            ['lp-ip-craft==0.42.0', 'vrp-craft==0.7.0', 'scheduling-craft==0.5.0'],
             ['lp-ip-craft==0.41.0', 'vrp-craft==0.7.0', 'scheduling-craft==0.4.0'],
             ['lp-ip-craft==0.39.0', 'vrp-craft==0.6.2', 'scheduling-craft==0.2.0'],
         ):
@@ -72,11 +73,11 @@ class PortfolioTests(unittest.TestCase):
                     model = next(s for s in ranked if s['id'] == 'perishable-scenario-tree-cp-sat')
                     self.assertIn('successive min', ' '.join(model['translation']))
                     self.assertIn('branch-state simulation', plan['floor'])
-                    for pin in ('0.1.0', '0.39.0', '0.40.0', '0.41.1', '0.42.0'):
+                    for pin in ('0.1.0', '0.39.0', '0.40.0', '0.41.1', '0.42.1', '0.43.0'):
                         unreleased = select(problem, ['ortools', 'lp-ip-craft==' + pin], 60)
                         self.assertNotIn('lp_ip_craft.perishable', str(unreleased))
-                    # lp-ip-craft 0.41.0 is the release that ships lp_ip_craft.perishable.
-                    for pin in ('0.41.0', 'v0.41.0'):
+                    # lp-ip-craft 0.41.0 and 0.42.0 are the releases that ship lp_ip_craft.perishable.
+                    for pin in ('0.41.0', 'v0.41.0', '0.42.0', 'v0.42.0'):
                         shipped = select(problem, ['ortools', 'lp-ip-craft==' + pin], 60)
                         shipped_model = next(s for s in [shipped['primary'], *shipped['alternatives']]
                                              if s['id'] == model['id'])
@@ -112,7 +113,8 @@ class PortfolioTests(unittest.TestCase):
                          'fixed-route-shuttle-cp-sat')
         for pins in (packages, ['ortools', 'scheduling-craft==0.3.0', 'vrp-craft==0.6.2'],
                      ['ortools', 'scheduling-craft', 'vrp-craft'],
-                     ['ortools', 'scheduling-craft==0.4.1', 'vrp-craft==0.7.1']):
+                     ['ortools', 'scheduling-craft==0.4.1', 'vrp-craft==0.7.1'],
+                     ['ortools', 'scheduling-craft==0.5.1', 'vrp-craft==0.6.2']):
             request = build(task, '', [], problem, select(problem, pins, 60), pins, {}, {}, 'candidate', 1,
                             floor='def floor(instance):\n    return dict(trips=[])\n')
             self.assertNotRegex(request['messages'][1]['content'], 'scheduling_craft[.]shuttle|vrp_craft[.]fixed_route')
@@ -133,18 +135,20 @@ class PortfolioTests(unittest.TestCase):
             self.assertNotIn('scheduling_craft.shuttle', str(without_cp))
             self.assertIn('vrp_craft.fixed_route.assign', ' '.join(without_cp['primary']['translation']))
         # The published releases that ship the helpers advertise them without a patch.
-        released = ['ortools==9.15.6755', 'scheduling-craft==0.4.0', 'vrp-craft==0.7.0']
-        guidance = ' '.join(select(problem, released, 60)['alternatives'][0]['translation'])
-        for text in ('scheduling_craft.shuttle.solve', 'vrp_craft.fixed_route.assign'):
-            self.assertIn(text, guidance)
-        # Without OR-Tools the shuttle solver is not advertised; the boarding post-pass still is.
-        boarding = select(problem, released[1:], 60)
-        self.assertNotIn('scheduling_craft.shuttle', str(boarding))
-        self.assertIn('vrp_craft.fixed_route.assign', ' '.join(boarding['primary']['translation']))
+        for shuttle_pin in ('scheduling-craft==0.4.0', 'scheduling-craft==0.5.0'):
+            released = ['ortools==9.15.6755', shuttle_pin, 'vrp-craft==0.7.0']
+            guidance = ' '.join(select(problem, released, 60)['alternatives'][0]['translation'])
+            for text in ('scheduling_craft.shuttle.solve', 'vrp_craft.fixed_route.assign'):
+                self.assertIn(text, guidance)
+            # Without OR-Tools the shuttle solver is not advertised; the boarding post-pass still is.
+            boarding = select(problem, released[1:], 60)
+            self.assertNotIn('scheduling_craft.shuttle', str(boarding))
+            self.assertIn('vrp_craft.fixed_route.assign', ' '.join(boarding['primary']['translation']))
         for mixed in (['ortools', 'scheduling-craft==0.4.0', 'vrp-craft==0.6.2'],
+                      ['ortools', 'scheduling-craft==0.5.0', 'vrp-craft==0.6.2'],
                       ['ortools', 'scheduling-craft==0.2.0', 'vrp-craft==0.7.0']):
             text = str(select(problem, mixed, 60))
-            self.assertEqual('scheduling_craft.shuttle' in text, 'scheduling-craft==0.4.0' in mixed)
+            self.assertEqual('scheduling_craft.shuttle' in text, 'scheduling-craft==0.2.0' not in mixed)
             self.assertEqual('vrp_craft.fixed_route' in text, 'vrp-craft==0.7.0' in mixed)
         self.assertEqual(select(problem, [], 60)['primary']['backend'], 'python')
         self.assertEqual(select(problem, packages, 10)['primary']['backend'], 'python')
@@ -412,7 +416,8 @@ class PortfolioTests(unittest.TestCase):
                      ['vrp-craft==0.6.0', 'scheduling-craft==0.1.0', 'lp-ip-craft==0.37.0'],
                      ['vrp-craft==0.6.1', 'scheduling-craft==0.1.1', 'lp-ip-craft==0.39.0'],
                      ['vrp-craft==0.6.2', 'scheduling-craft==0.2.0', 'lp-ip-craft==0.39.0'],
-                     ['vrp-craft==0.7.0', 'scheduling-craft==0.4.0', 'lp-ip-craft==0.41.0']):
+                     ['vrp-craft==0.7.0', 'scheduling-craft==0.4.0', 'lp-ip-craft==0.41.0'],
+                     ['vrp-craft==0.7.0', 'scheduling-craft==0.5.0', 'lp-ip-craft==0.42.0']):
             with self.subTest(pins=pins):
                 self.check_pinned_strategies(pins)
 
@@ -423,10 +428,10 @@ class PortfolioTests(unittest.TestCase):
             self.assertEqual(backends(plan), ['python'])
             self.assertTrue(any('vrp-craft==0.7.0' in risk for risk in plan['risks']))
         shop = profile('scheduling', 'integer', 'job_shop', 'weighted_tardiness')
-        for known in ('0.1.1', '0.2.0', '0.4.0'):
+        for known in ('0.1.1', '0.2.0', '0.4.0', '0.5.0'):
             self.assertEqual(backends(select(shop, [f'scheduling-craft=={known}'], 60)), ['scheduling-craft', 'python'])
         # 0.3.0 was published but never accepted.
-        for unknown in ('0.1.2', '0.2.1', '0.3.0', '0.4.1'):
+        for unknown in ('0.1.2', '0.2.1', '0.3.0', '0.4.1', '0.5.1'):
             self.assertEqual(backends(select(shop, [f'scheduling-craft=={unknown}'], 60)), ['python'])
 
     def check_pinned_strategies(self, pins):
@@ -500,8 +505,8 @@ class PortfolioTests(unittest.TestCase):
             with self.subTest(pin=old):
                 legacy = select(problem, [old], 60)
                 self.assertEqual(backends(legacy), ['python'])
-                self.assertIn('The minimum graph colouring adapter requires one of lp-ip-craft==0.41.0, '
-                              'lp-ip-craft==0.39.0.', legacy['risks'])
+                self.assertIn('The minimum graph colouring adapter requires one of lp-ip-craft==0.42.0, '
+                              'lp-ip-craft==0.41.0, lp-ip-craft==0.39.0.', legacy['risks'])
                 self.assertIn('DSATUR', legacy['floor'])
                 self.assertEqual(candidate_guides(plan, [old]), [])
         self.assertEqual(backends(select({**problem, 'objective': 'maximize'}, new, 60)), ['python'])
@@ -523,13 +528,15 @@ class PortfolioTests(unittest.TestCase):
         for pins in (new, ['lp-ip-craft==0.38.0']):
             self.assertEqual(select({**both, 'objective': 'maximize'}, pins, 60)['primary']['id'], 'binary-clique')
         self.assertEqual(select(profile('graph', 'clique'), new, 60)['primary']['id'], 'binary-clique')
-        # lp-ip-craft 0.41.0 has the solver of 0.39.0: same strategy, same guide text.
-        newest = ['lp-ip-craft==0.41.0']
-        later = select(problem, newest, 60)
-        self.assertEqual(later['primary']['id'], 'graph-colouring')
-        [same] = candidate_guides(later, newest)
-        self.assertEqual((same['version'], same['guidance']), ('0.41.0', guide['guidance']))
-        self.assertEqual(candidate_guides(plan, ['lp-ip-craft==0.40.0']), [])
+        # lp-ip-craft 0.41.0 and 0.42.0 have the solver of 0.39.0: same strategy, same guide text.
+        for release in ('0.41.0', '0.42.0'):
+            newest = ['lp-ip-craft==' + release]
+            later = select(problem, newest, 60)
+            self.assertEqual(later['primary']['id'], 'graph-colouring')
+            [same] = candidate_guides(later, newest)
+            self.assertEqual((same['version'], same['guidance']), (release, guide['guidance']))
+        for skipped in ('0.40.0', '0.42.1'):
+            self.assertEqual(candidate_guides(plan, ['lp-ip-craft==' + skipped]), [])
 
     def test_specialized_eligibility_requires_the_model_and_objective(self):
         packages = ['vrp-craft==0.4.0', 'scheduling-craft==0.1.0a4', 'lp-ip-craft==0.37.0', 'highspy']
