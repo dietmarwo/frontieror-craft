@@ -190,6 +190,26 @@ class CpuCalibrationTests(unittest.TestCase):
         bad["allocation_checks"][-1]["seconds"]["0"] *= 10
         self.assertEqual(calibration.compare_profile(bad, measure=synthetic)["status"], "invalid")
 
+    def test_profile_version_and_failed_full_load_lanes_are_rejected(self):
+        profile = self.profile()
+        for version in (1, 3, True, "2"):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "Unsupported"):
+                calibration.validate_profile({**profile, "version": version})
+        failed, passed = profile["allocation_checks"]
+        self.assertTrue(failed["slow_cpus"])
+        cpus = failed["cpus"]
+        moved = {**profile, "allocation_checks": [passed, failed],
+                 "lanes": [cpus[:2], cpus[2:]]}
+        with self.assertRaisesRegex(ValueError, "do not qualify"):
+            calibration.validate_profile(moved)
+
+    def test_cpu_list_parsing_rejects_ids_outside_affinity(self):
+        with patch.object(calibration, "available_cpus", return_value=[0, 1, 2, 3]):
+            self.assertEqual(calibration._parse_cpu_list("0-1,3"), [0, 1, 3])
+            for text in ("0-9", "4", "1,1", "2-1", "", "-1", "a"):
+                with self.subTest(text=text), self.assertRaises(ValueError):
+                    calibration._parse_cpu_list(text)
+
     def test_profile_recomputes_solo_pair_and_allocation_medians(self):
         profile = self.profile(trials=1)
         bad = deepcopy(profile)
