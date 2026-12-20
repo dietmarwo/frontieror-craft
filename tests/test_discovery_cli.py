@@ -25,6 +25,10 @@ output = json.loads(os.environ["DISCOVERY_MOCK_REPLY"])
 if "base_source" in packet:
     assert "base" not in packet
     assert "VALUE = 3" in packet["base_source"]
+    assert ("mapping low-priority idea IDs" in prompt) == packet.get("allow_deferrals", False)
+    if "architectural_discovery" in packet:
+        assert "Prioritize the fresh_idea_ids" in prompt
+        assert packet["queue"][0]["id"] in packet["architectural_discovery"]["fresh_idea_ids"]
 else:
     assert packet["problem"]["statement"] == "Inline synthetic statement."
 model = packet.get("model", "default")
@@ -101,6 +105,28 @@ class DiscoveryCli(unittest.TestCase):
         self.assertEqual(paths[0].read_bytes(), self.base.read_bytes().replace(b"VALUE = 3", b"VALUE = 4"))
         self.assertEqual(paths[1].read_bytes(), self.base.read_bytes().replace(b"OTHER = 3", b"OTHER = 5"))
         self.assertEqual(response["dismissed"], reply["dismissed"])
+
+    def test_competitive_build_prioritizes_architecture_and_returns_deferrals(self):
+        request = {"problem": self.problem, "base": str(self.base),
+                   "queue": [{"id": "fresh"}, {"id": "later"}], "max_candidates": 1,
+                   "allow_deferrals": True,
+                   "architectural_discovery": {"fresh_idea_ids": ["fresh"]}}
+        reply = {"candidates": [
+            {"id": "fresh", "edits": [{"search": "VALUE = 3", "replace": "VALUE = 4"}]},
+        ], "deferred": {"later": "Lower expected impact than the structural test."}}
+        run = self.run_mock("codex", request, reply)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        response = json.loads(run.stdout)
+        candidate = response["candidates"][0]
+        self.addCleanup(shutil.rmtree, Path(candidate["path"]).parent)
+        self.assertEqual(candidate["id"], "fresh")
+        self.assertEqual(response["deferred"], reply["deferred"])
+
+        bad_reply = dict(reply, deferred={"fresh": "Already selected"})
+        failed = self.run_mock("codex", request, bad_reply)
+        self.assertIn("reused candidate ID", failed.stderr)
+        failed = self.run_mock("codex", dict(request, allow_deferrals=False), reply)
+        self.assertIn("invalid build response fields", failed.stderr)
 
     def test_rejects_ambiguous_overlap_and_noncompiling_edits(self):
         request = {"problem": self.problem, "base": str(self.base),
