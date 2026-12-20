@@ -145,6 +145,19 @@ class DiscoveryIntegrationTests(unittest.TestCase):
         path = self.fixture / "evaluations.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def test_configured_quiet_acceptance_refuses_legacy_evidence(self):
+        config = self.root / "config.json"
+        config.write_bytes(encode(self.config(quiet_acceptance={
+            "calibration_id": "a" * 64,
+            "cpu_lanes": {"1": [0]},
+        })))
+        campaign = self.root / "campaign"
+        run = self.cli("run", config, campaign)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("complete serial acceptance evidence is required", run.stderr)
+        self.assertTrue((campaign / "r1-c0-dev.json").exists())
+        self.assertFalse((campaign / "r1-c0-dev-decision.json").exists())
+
     def test_cli_patience_freeze_holdout_rejection_and_relocated_verification(self):
         config = self.root / "config.json"
         config.write_bytes(encode(self.config()))

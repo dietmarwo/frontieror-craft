@@ -1,7 +1,9 @@
 """Exercise paired replay with local synthetic solvers and a standalone checker."""
 
+from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 import discovery_replay as replay
+import quiet_acceptance as quiet
 
 
 _SOLVER = """
@@ -268,6 +271,83 @@ class PairedReplay(unittest.TestCase):
             replay.evaluate(self.request, self.bank_path)
         with self.assertRaisesRegex(ValueError, "absolute path"):
             replay.evaluate(self.request | {"trial": "trial.py"}, self.bank_path)
+
+
+    def test_quiet_pipeline_pins_two_cpus_and_validates_order_and_drift(self):
+        cpus = sorted(os.sched_getaffinity(0))[-2:]
+        if len(cpus) != 2:
+            self.skipTest("two CPUs are needed to test the selected lane")
+        self.bank([self.case("valid"), self.case("failed", action="wrong-cost")])
+        profile_id = "a" * 64
+        policy = {"calibration_id": profile_id, "cpu_lanes": {"2": cpus}}
+        request = self.request | {quiet.ROLE: policy, "cpus": 2, "host_cpus": 8, "job_mib": 1}
+        journal = self.root / "journals"
+        profile = {"test": "synthetic calibration"}
+        probe = {"test": "synthetic probe"}
+
+        def drift_verdict(received_profile, evidence):
+            self.assertEqual(received_profile, profile)
+            return dict(status="pass", lanes=[cpus]) if evidence == probe else dict(status="drift", reason="slow")
+
+        with (
+            patch.object(quiet, "LOCK_PATH", self.root / "host.lock"),
+            patch.object(quiet.cpu_calibration, "load_profile", return_value=profile),
+            patch.object(quiet.cpu_calibration, "calibration_id", return_value=profile_id),
+            patch.object(quiet.cpu_calibration, "capture_probe", return_value=probe) as capture,
+            patch.object(quiet.cpu_calibration, "evaluate_probe", side_effect=drift_verdict),
+            patch.object(quiet.race_workers, "_available_memory", return_value=1024 * 1024 * 1024),
+        ):
+            evidence = replay.evaluate(request, self.bank_path, calibration="profile", journal_dir=journal)
+            self.assertEqual(capture.call_count, 2)
+            record = evidence[quiet.ROLE]
+            trials = record["trials"]
+            self.assertEqual([trial["job"]["arm"] for trial in trials], ["base", "trial", "trial", "base"])
+            self.assertEqual([trial["status"] for trial in trials], ["passed", "passed", "failed", "passed"])
+            self.assertFalse(evidence["rows"][1]["trial"]["valid"])
+            self.assertTrue(all(trial["result"]["observed_affinity"] == cpus for trial in trials))
+            self.assertEqual(record["max_active_jobs"], 1)
+            for field, value, error in (("role", "screen", "serial acceptance"),
+                                        ("max_active_jobs", 2, "serial acceptance"),
+                                        ("trials", trials[:-1], "coverage")):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, error):
+                    bad = evidence | {quiet.ROLE: record | {field: value}}
+                    quiet.enforce(policy, request, bad, replay._verdict)
+            drift = deepcopy(evidence)
+            drift[quiet.ROLE]["after"]["evidence"] = {"test": "slow"}
+            with self.assertRaisesRegex(ValueError, "calibration check failed"):
+                quiet.enforce(policy, request, drift, replay._verdict)
+            overlap = deepcopy(evidence)
+            overlap[quiet.ROLE]["trials"][1]["started"] = trials[0]["started"]
+            with self.assertRaisesRegex(ValueError, "overlapped"):
+                quiet.enforce(policy, request, overlap, replay._verdict)
+        [path] = list(journal.iterdir())
+        self.assertEqual(path.stem, record["journal_id"])
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual([event["event"] for event in events],
+                         ["planned", "lock_acquired", "drift_before"] +
+                         ["trial_started", "worker_launch", "trial_finished"] * 4 +
+                         ["drift_after", "complete"])
+
+    def test_concurrent_quiet_attempt_leaves_an_incomplete_journal(self):
+        cpu = min(os.sched_getaffinity(0))
+        self.bank([self.case("valid")])
+        policy = {"calibration_id": "a" * 64, "cpu_lanes": {"1": [cpu]}}
+        journal = self.root / "journals"
+        with (
+            patch.object(quiet, "LOCK_PATH", self.root / "host.lock"),
+            patch.object(quiet.cpu_calibration, "load_profile", return_value={}),
+            patch.object(quiet.cpu_calibration, "calibration_id", return_value=policy["calibration_id"]),
+            patch.object(quiet.race_workers, "run_quiet_job") as run_job,
+            quiet._exclusive(),
+            self.assertRaisesRegex(ValueError, "another acceptance job"),
+        ):
+            replay.evaluate(self.request | {quiet.ROLE: policy}, self.bank_path,
+                            calibration="profile", journal_dir=journal)
+        run_job.assert_not_called()
+        [path] = list(journal.iterdir())
+        planned, aborted = map(json.loads, path.read_text().splitlines())
+        self.assertEqual(planned["event"], "planned")
+        self.assertEqual(aborted["status"], "incomplete")
 
 
 if __name__ == "__main__":

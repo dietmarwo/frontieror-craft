@@ -81,6 +81,43 @@ Every trial must be checker-valid, finite, cleanly terminated and strictly insid
 
 Write `freeze.json` before opening the holdout. Compare the frozen finalist to the **original** solver to detect accumulated drift. Restore the original on a failed holdout. Skip the holdout if the incumbent never changed. The runner refuses an existing work directory. If a holdout run is interrupted, treat it as spent, retain the incomplete directory and start a separately budgeted campaign with a fresh holdout. Protect the case bank externally so another directory cannot silently reuse it.
 
+### Require quiet acceptance evidence
+
+For a fresh campaign using the standard replay adapter, run the following from the repository root.
+
+```sh
+python -B framework/discovery.py run config.json new-campaign --quiet-cpus auto
+```
+
+This measures all CPUs in the current affinity and selects an independent pair before discovery. Use a subset such as `--quiet-cpus 0-7` for a large host. The two-CPU lane and a one-CPU subset are available to the configured panels. The existing panel widths still determine how many CPUs each run uses. Each new campaign requires a fresh output path and a fresh sibling path `new-campaign.timing` for the profile and journals. A failed allocation leaves its profile there for diagnosis. Run only one calibration at a time. Keep compilations and unrelated processes off the host.
+
+To reuse an existing profile, omit the automatic flag and follow the manual setup below. Raw probe durations and recomputed medians are part of version 2 profiles. The default tolerance is 20 percent. Recalibrate on each new machine, software environment and CPU assignment.
+
+Collect parallel screens and stress runs separately. For promotion evidence, take the screen and stress workloads off the benchmark host, then calibrate its Linux CPU lanes. Calibrate where the campaign will run, using the same Python and CPU affinity. Replace `4,6` with two CPUs from your allowed affinity and use the resulting lane IDs in the campaign.
+
+```sh
+python -B framework/cpu_calibration.py calibrate --workers 1 --cpus 4,6 --output /absolute/quiet-profile.json
+PYTHONPATH=framework python -B -c 'from cpu_calibration import calibration_id, load_profile; print(calibration_id(load_profile("/absolute/quiet-profile.json")))'
+python -B examples/discovery_demo.py /absolute/quiet-demo --quiet-calibration /absolute/quiet-profile.json
+```
+
+For a discovery campaign, include these settings and replace the example hash with the printed calibration ID. A `panel_cpus` override needs an entry for its width. A one-CPU entry can select either CPU in a calibrated lane.
+
+```json
+{
+  "cpus": 2,
+  "quiet_acceptance": {
+    "calibration_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "cpu_lanes": {"1": [4], "2": [4, 6]}
+  },
+  "evaluate_command": ["python", "-B", "framework/discovery_replay.py", "/absolute/bank.json", "--calibration", "/absolute/quiet-profile.json", "--journal", "/absolute/quiet-journals"]
+}
+```
+
+The policy applies to development, challenge and holdout panels. Quiet replay runs one arm at a time and alternates order within each matched pair. Every solver and checker inherits its worker's exact CPU affinity. The adapter takes live calibration probes across the full calibrated allocation before and after the panel. The host lock excludes other quiet replay panels sharing `/tmp/frontieror-quiet-acceptance.lock`. Keep unrelated jobs off these CPUs and share the local lock path across cooperating environments on the same host.
+
+Store the journal directory outside the campaign directory. The unique JSONL journal records the planned jobs, drift checks, commands, timestamps, CPU affinity, and finished or failed results. A journal without a completion event records an incomplete attempt. A checked solver failure stays in the denominator. A contention, drift, missing arm or provenance failure aborts evaluation before the promotion decision. Verification recomputes drift and checks provenance from the saved evidence without accessing the original hardware or journal. The quiet policy is opt-in and can be added to a newly configured campaign. Existing campaign verification continues to use its recorded configuration.
+
 ### Use competitive results to trigger a new search
 
 To activate this policy, include the following object in the campaign configuration. Replace the example scores with comparable, observed, higher-is-better scores for a single problem and retain their dated source with the private evidence.

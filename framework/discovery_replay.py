@@ -134,7 +134,7 @@ def _stage_pairs(cases, inputs, staged, slug):
         yield row, instance, jobs
 
 
-def evaluate(request, bank_path):
+def evaluate(request, bank_path, *, calibration=None, journal_dir=None):
     """Run a whole paired panel. Paths in the case bank are relative to its directory."""
     slug, key, sources = _request(request)
     cpus = request.get("cpus", 1)
@@ -146,6 +146,11 @@ def evaluate(request, bank_path):
         raise ValueError("host_cpus must be an integer covering at least one trial")
     if type(job_mib) is not int or job_mib < 1:
         raise ValueError("job_mib must be a positive integer")
+    quiet = "quiet_acceptance" in request
+    if (quiet and (calibration is None or journal_dir is None)) or (
+        not quiet and (calibration is not None or journal_dir is not None)
+    ):
+        raise ValueError("quiet acceptance requires both --calibration and --journal and an explicit request policy")
     options = dict(threads=host_cpus, job_mib=job_mib, cpus_per_job=cpus,
                    single_search_thread=cpus == 1)
     checker, cases = _panel(Path(bank_path).resolve(), key)
@@ -163,6 +168,20 @@ def evaluate(request, bank_path):
         inputs = work / "inputs"
         inputs.mkdir()
         pairs = _stage_pairs(cases, inputs, staged, slug)
+        if quiet:
+            from cpu_calibration import load_profile
+            from quiet_acceptance import run_panel
+
+            batches = list(pairs)
+
+            def check_staged():
+                if any(_sha(instance) != row["input_sha256"] for row, instance, _ in batches):
+                    raise RuntimeError("staged input changed during quiet replay")
+                if any(_sha(path) != hashes[f"{name}_sha256"] for name, path in staged.items()):
+                    raise RuntimeError("staged solver or checker changed during quiet replay")
+
+            return run_panel(request | {"cpus": cpus}, batches, hashes, load_profile(calibration),
+                             journal_dir, _verdict, check_staged)
         if host_cpus > cpus:
             options["capacity"] = host_cpus
             batches = [list(pairs)]
@@ -190,11 +209,13 @@ def evaluate(request, bank_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case_bank", type=Path)
+    parser.add_argument("--calibration", type=Path, help="calibrated CPU profile for quiet acceptance")
+    parser.add_argument("--journal", type=Path, help="directory for durable quiet acceptance event logs")
     args = parser.parse_args()
     try:
         request = json.load(sys.stdin, object_pairs_hook=_unique_fields)
-        result = evaluate(request, args.case_bank)
-    except (OSError, ValueError, RuntimeError) as error:
+        result = evaluate(request, args.case_bank, calibration=args.calibration, journal_dir=args.journal)
+    except (OSError, ValueError, RuntimeError, KeyboardInterrupt) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(result, allow_nan=False))
 
