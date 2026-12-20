@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from textwrap import dedent
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
@@ -136,6 +137,13 @@ class CheckerIntake(unittest.TestCase):
         link = self.path.with_name("link.py")
         link.symlink_to(self.path)
         self.assertEqual(inspect_source(link)["status"], "inconclusive")
+
+    def test_bounded_work_for_repetitive_source(self):
+        start = time.monotonic()
+        advisory = self.inspect("import json\nr = {'feasible': True}\n" + "json.dump(r, f)\n" * 3000)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(advisory["status"], "inconclusive")
+        self.assertIn("work limit", advisory["detail"])
 
     def test_source_encoding_is_respected(self):
         self.path.write_bytes(b"# coding: latin-1\n# \xff\nimport json\njson.dump({'feasible': True}, f)\n")

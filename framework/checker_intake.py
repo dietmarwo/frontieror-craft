@@ -11,6 +11,11 @@ _DYNAMIC_MODULES = {"importlib", "runpy", "subprocess"}
 _DYNAMIC_CALLS = {"__import__", "eval", "exec", "globals", "locals", "run_path", "run_module"}
 _SCOPE = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 _MAX_SOURCE_BYTES = 1024 * 1024
+_MAX_WORK = 2_000_000
+
+
+class _WorkLimit(Exception):
+    pass
 
 
 def _scope_nodes(scope):
@@ -45,6 +50,7 @@ class _Inspection:
         self.dynamic = False
         self._resolving = set()
         self._resolved = {}
+        self.work = 0
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.scopes[node] = list(_scope_nodes(node))
@@ -75,6 +81,9 @@ class _Inspection:
 
     def _assigned_fields(self, reference, scope):
         name = reference.id
+        self.work += len(self.scopes[scope])
+        if self.work > _MAX_WORK:
+            raise _WorkLimit
         position = (reference.lineno, reference.col_offset)
         values = []
         keys = set()
@@ -178,6 +187,8 @@ def inspect_source(path: Path) -> dict:
         reports = list(inspection.reports())
     except (OSError, SyntaxError, UnicodeError, ValueError, RecursionError):
         return advisory("inconclusive", "The checker source could not be read or parsed.")
+    except _WorkLimit:
+        return advisory("inconclusive", "The checker exceeds the source inspection work limit.")
 
     keys = set().union(*(fields for fields, _ in reports if "feasible" in fields))
     alternatives = {key for key in keys if key != FIELD and _ALTERNATE.fullmatch(key.lower())}
