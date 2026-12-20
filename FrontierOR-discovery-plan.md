@@ -26,7 +26,13 @@ Switching requires an explicit profile selection. No date trigger, paid model ca
 
 The travel profile inherits the campaign's review and implementation commands. In chat, dispatch short role packets to agents and capture their reports through an offline adapter. A Python program cannot directly invoke an in-chat agent. The home profile uses the local CLI bridge. To switch builders, change `implement_command` to `["{python}", "-B", "{bridge}", "claude"]` and choose the implementation model and effort independently. Override any of the seven review roles with `command`, `model` and `reasoning_effort`. Use `default` to leave CLI model selection to the installed environment. A provider change does not change the checker, gates or competition CPU allowance.
 
-For multiple machines, partition by problem. Use one work directory and one owner of the holdout per campaign. Pin each host to physical cores with Linux affinity appropriate to its topology. Use the same CPU class, environment and worker count for both arms of a pair. Keep generated panels, development histories and live results away from blind reviewers. Copy the finished campaign with its manifest back to one coordinator for verification. There is no network scheduler in this patch.
+For multiple machines, start by partitioning independent campaigns by problem. Use one work directory and one owner of the holdout per campaign. Pin each host to physical cores with Linux affinity appropriate to its topology. Use the same CPU class, environment and worker count for both arms of a pair. Keep generated panels, development histories and live results away from blind reviewers. Copy the finished campaign with its manifest back to one coordinator for verification. There is no network scheduler in this patch.
+
+### When ordinary comparisons stop explaining the gap
+
+Use the [offline search workflow](FrontierOR-offline-search.md) during development or an architectural reset. One problem can occupy several machines when case bundles are disjoint. Give one coordinator the case registry and the unopened holdout. Return a checked better plan, a minimal change that explains a weakness and a proposed bounded repair to the next discovery round. A deep run cannot promote a solver.
+
+Keep the original pins fixed for the comparison. If a reusable method needs a new library version, qualify a separate deployment and compare the old and new pins with the feature disabled before measuring it enabled. Regenerate the deployment profile whenever the framework module set changes.
 
 ## 3. Budget a real search
 

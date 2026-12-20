@@ -2,6 +2,8 @@
 
 Use `framework/auto.py` from a checkout on Linux with Python 3.12. The default path is offline. One directory represents one round, with a single set of package declarations and attempt limits. Use a separate directory for each new round or change in policy.
 
+Before changing a package pin, follow the [offline search and native release workflow](FrontierOR-offline-search.md). It separates algorithm changes from wheel changes and keeps the old deployment available for rollback.
+
 ## Run a round
 
 Start with an existing `WORK/inputs/` tree or import downloaded starter data into a fresh directory. In the shell examples, substitute paths appropriate for your machine.

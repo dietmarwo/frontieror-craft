@@ -1,0 +1,18 @@
+{
+  "hosts": 6,
+  "host_cores": 16,
+  "host_mib": 98304,
+  "job_cores": 2,
+  "job_mib": 4096,
+  "overhead_seconds": 12,
+  "max_core_seconds": 500000,
+  "max_elapsed_seconds": 5400,
+  "solver_seeds": [37, 53],
+  "methods": [
+    {"name": "regular", "seconds": 60},
+    {"name": "long_regular", "seconds": 600},
+    {"name": "random_repair", "seconds": 600},
+    {"name": "evolution", "seconds": 600},
+    {"name": "restricted_integer", "seconds": 600}
+  ]
+}
