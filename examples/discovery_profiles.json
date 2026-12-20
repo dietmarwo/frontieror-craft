@@ -1,0 +1,26 @@
+{
+  "travel": {
+    "discovery_model": "gpt-6.3-astra",
+    "discovery_effort": "xhigh",
+    "implementation_model": "gpt-6.2-sol",
+    "implementation_effort": "high",
+    "review_workers": 3,
+    "host_cpus": 8,
+    "job_mib": 1024
+  },
+  "home16": {
+    "review_command": ["{python}", "-B", "{bridge}", "codex"],
+    "discovery_model": "default",
+    "discovery_effort": "xhigh",
+    "implement_command": ["{python}", "-B", "{bridge}", "codex"],
+    "implementation_model": "default",
+    "implementation_effort": "high",
+    "roles": {
+      "formulation": {"command": ["{python}", "-B", "{bridge}", "claude"], "model": "default", "reasoning_effort": "xhigh"},
+      "skeptic": {"command": ["{python}", "-B", "{bridge}", "claude"], "model": "default", "reasoning_effort": "xhigh"}
+    },
+    "review_workers": 4,
+    "host_cpus": 16,
+    "job_mib": 2048
+  }
+}

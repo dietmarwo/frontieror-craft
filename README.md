@@ -6,6 +6,8 @@ The [automatic workflow](AUTOMATION.md) classifies new optimization tasks, ranks
 
 [Compare multiple solver candidates](CANDIDATES.md) on two-CPU workers. Screen improvements, freeze a finalist, run paired blind checks and rebuild a complete portfolio locally. The [incremental plan](CANDIDATE-PLAN.md) describes the experiment design.
 
+[Run the pre-upload discovery loop](FrontierOR-discovery-plan.md) to request independent reviews, compare challengers on rotating panels and check the frozen winner on a single held-out panel.
+
 ## Try a complete offline round
 
 On Linux with Python 3.12, run the following from this checkout. The demonstration uses three original problems and needs no credentials or extra packages.

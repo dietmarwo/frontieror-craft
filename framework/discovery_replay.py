@@ -1,0 +1,199 @@
+"""Replay matched discovery panels with the offline solver and checker runner."""
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+import flow
+import race_workers
+
+
+_PHASES = ("development", "challenge", "holdout")
+_ARMS = ("base", "trial")
+_RESERVED_NAMES = {"checker.py", "solution.json", "check.json", "task.json", "peak-kib"}
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON object keys")
+    return fields
+
+
+def _file(value, label, directory=None):
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{label} must name a file")
+    path = Path(value)
+    if not path.is_absolute():
+        if directory is None:
+            raise ValueError(f"{label} must be an absolute path")
+        path = directory / path
+    path = path.resolve()
+    if not path.is_file():
+        raise ValueError(f"{label} does not name an existing file")
+    return path
+
+
+def _request(request):
+    if not isinstance(request, dict):
+        raise ValueError("request must be an object")
+    problem = request.get("problem")
+    slug = problem.get("slug") if isinstance(problem, dict) else None
+    if not flow.plain_name(slug):
+        raise ValueError("problem.slug must be a plain name")
+    phase, round_no = request.get("phase"), request.get("round")
+    if phase not in _PHASES or type(round_no) is not int or round_no < int(phase != "holdout"):
+        raise ValueError("invalid phase or round")
+    sources = {arm: _file(request.get(arm), arm) for arm in _ARMS}
+    panel = f"{phase}:{0 if phase == 'holdout' else round_no}"
+    return slug, panel, sources
+
+
+def _panel(bank_path, key):
+    with bank_path.open(encoding="utf-8") as stream:
+        bank = json.load(stream, object_pairs_hook=_unique_fields)
+    if not isinstance(bank, dict) or not isinstance(bank.get("panels"), dict):
+        raise ValueError("case bank must contain a panels object")
+    checker = _file(bank.get("checker"), "checker", bank_path.parent)
+    data = bank["panels"].get(key)
+    if not isinstance(data, list) or not data:
+        raise ValueError(f"case bank lacks a nonempty panel {key!r}")
+
+    seen = set()
+    families = {}
+    cases = []
+    for index, item in enumerate(data, start=1):
+        label = f"{key} case {index}"
+        if not isinstance(item, dict):
+            raise ValueError(f"{label} must be an object")
+        case, family, seed, limit = (item.get(field) for field in ("case", "family", "seed", "limit"))
+        if any(not isinstance(name, str) or not name.strip() for name in (case, family)):
+            raise ValueError(f"{label} needs a case and family")
+        if type(seed) is not int or type(limit) is not int or limit < 1:
+            raise ValueError(f"{label} needs an integer seed and positive integer limit")
+        if (case, seed) in seen or families.setdefault(case, family) != family:
+            raise ValueError(f"{label} duplicates a case and seed or changes a case family")
+        seen.add((case, seed))
+        path = _file(item.get("path"), label, bank_path.parent)
+        cases.append((path, dict(case=case, family=family, seed=seed, limit=limit)))
+    return checker, cases
+
+
+def _sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _finite(value):
+    try:
+        return type(value) in (float, int) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _verdict(result, limit):
+    elapsed, cost = result.get("elapsed_s"), result.get("objective")
+    measured = _finite(elapsed) and elapsed >= 0
+    accepted = (
+        result.get("ok") is True and not result.get("error")
+        and result.get("independent_checker") is True and result.get("checker_status") == "computed"
+        and measured and elapsed < limit and _finite(cost)
+    )
+    return dict(cost=cost if accepted else None, valid=accepted, clean=accepted,
+                wall=elapsed if measured else float(limit))
+
+
+def _stage_pairs(cases, inputs, staged, slug):
+    input_hashes = {}
+    for index, (source, row) in enumerate(cases):
+        name = "instance.json" if source.name in _RESERVED_NAMES else source.name
+        folder = inputs / str(index)
+        folder.mkdir()
+        instance = folder / name
+        shutil.copyfile(source, instance)
+        digest = _sha(instance)
+        if input_hashes.setdefault(source, digest) != digest:
+            raise ValueError("case bank input changed between pairs")
+        row["input_sha256"] = digest
+
+        order = _ARMS if index % 2 == 0 else _ARMS[::-1]
+        jobs = [
+            dict(arm=arm, slug=slug, limit=row["limit"], solver=str(staged[arm]),
+                 instance=str(instance), checker=str(staged["checker"]))
+            for arm in order
+        ]
+        yield row, instance, jobs
+
+
+def evaluate(request, bank_path):
+    """Run a whole paired panel. Paths in the case bank are relative to its directory."""
+    slug, key, sources = _request(request)
+    cpus = request.get("cpus", 1)
+    if type(cpus) is not int or cpus not in (1, 2):
+        raise ValueError("expected one or two CPUs")
+    host_cpus = request.get("host_cpus", cpus)
+    job_mib = request.get("job_mib", 1024)
+    if type(host_cpus) is not int or host_cpus < cpus:
+        raise ValueError("host_cpus must be an integer covering at least one trial")
+    if type(job_mib) is not int or job_mib < 1:
+        raise ValueError("job_mib must be a positive integer")
+    options = dict(threads=host_cpus, job_mib=job_mib, cpus_per_job=cpus,
+                   single_search_thread=cpus == 1)
+    checker, cases = _panel(Path(bank_path).resolve(), key)
+    sources["checker"] = checker
+    rows = []
+    hashes = {}
+    with tempfile.TemporaryDirectory(prefix="discovery-replay-") as directory:
+        work = Path(directory)
+        staged = {}
+        for name, source in sources.items():
+            target = work / f"{name}.py"
+            shutil.copyfile(source, target)
+            staged[name] = target
+            hashes[f"{name}_sha256"] = _sha(target)
+        inputs = work / "inputs"
+        inputs.mkdir()
+        pairs = _stage_pairs(cases, inputs, staged, slug)
+        if host_cpus > cpus:
+            options["capacity"] = host_cpus
+            batches = [list(pairs)]
+        else:
+            batches = ([pair] for pair in pairs)
+
+        for batch in batches:
+            by_instance = {str(instance): row for row, instance, _ in batch}
+            jobs = [job for _, _, pair in batch for job in pair]
+            for job, result in race_workers.run_jobs(jobs, **options):
+                row = by_instance[job["instance"]]
+                row[job["arm"]] = _verdict(result, row["limit"])
+            for row, instance, _ in batch:
+                if any(arm not in row for arm in _ARMS):
+                    raise RuntimeError("race worker did not evaluate the whole pair")
+                if _sha(instance) != row["input_sha256"]:
+                    raise RuntimeError("staged input changed during pair")
+                rows.append(row)
+
+        if any(_sha(path) != hashes[f"{name}_sha256"] for name, path in staged.items()):
+            raise RuntimeError("staged solver or checker changed during replay")
+    return {"rows": rows, **hashes}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case_bank", type=Path)
+    args = parser.parse_args()
+    try:
+        request = json.load(sys.stdin, object_pairs_hook=_unique_fields)
+        result = evaluate(request, args.case_bank)
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.exit(1, f"{error}\n")
+    print(json.dumps(result, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

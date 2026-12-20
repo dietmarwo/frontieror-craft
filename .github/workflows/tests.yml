@@ -28,6 +28,8 @@ jobs:
           python -B tests/test_phase_trace.py
           python -B tests/test_first_upload.py
           python -B tests/test_recommend.py
+          python -B -m unittest discover -s tests -p "test_discovery*.py"
+          python -B examples/discovery_demo.py "$(mktemp -d)"
           python -B tests/test_vrpddp_panels.py
           python -B tests/test_vrpddp_fragments.py
           python -B tests/test_vrpddp_exchanges.py

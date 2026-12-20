@@ -1,0 +1,125 @@
+"""Run the CLI bridge against deterministic local mock providers."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+BRIDGE = Path(__file__).resolve().parents[1] / "framework/discovery_cli.py"
+MOCK = """
+import json
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+assert list(Path.cwd().iterdir()) == []
+prompt = sys.stdin.read()
+packet = json.loads(prompt.splitlines()[-1])
+output = json.loads(os.environ["DISCOVERY_MOCK_REPLY"])
+if "base_source" in packet:
+    assert "base" not in packet
+    assert "VALUE = 3" in packet["base_source"]
+else:
+    assert packet["problem"]["statement"] == "Inline synthetic statement."
+model = packet.get("model", "default")
+assert ("--model" in args) == (model != "default")
+if model != "default":
+    assert args[args.index("--model") + 1] == model
+effort = packet.get("reasoning_effort", "default")
+if "exec" in args:
+    for option in ("--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config"):
+        assert option in args
+    assert args[args.index("--sandbox") + 1] == "read-only"
+    assert args[args.index("--ask-for-approval") + 1] == "never"
+    assert args.index("--ask-for-approval") < args.index("exec")
+    assert (f'model_reasoning_effort="{effort}"' in args) == (effort != "default")
+    print(json.dumps({"type": "item.completed",
+                      "item": {"type": "agent_message", "text": json.dumps(output)}}))
+    print(json.dumps({"type": "turn.completed"}))
+else:
+    for option in ("--print", "--no-session-persistence", "--strict-mcp-config"):
+        assert option in args
+    assert args[args.index("--tools") + 1] == ""
+    assert ("--effort" in args) == (effort != "default")
+    if effort != "default":
+        assert args[args.index("--effort") + 1] == effort
+    print(json.dumps(output))
+"""
+
+
+class DiscoveryCli(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.executable = self.root / "mock-cli"
+        self.executable.write_text(f"#!{sys.executable}\n" + MOCK)
+        self.executable.chmod(0o700)
+        self.campaign = self.root / "campaign"
+        self.campaign.mkdir()
+        self.base = self.campaign / "original.py"
+        self.base.write_bytes(b"VALUE = 3\r\nOTHER = 3\r\nraise RuntimeError('would execute')\r\n")
+        self.problem = {"statement": "Inline synthetic statement."}
+
+    def run_mock(self, provider, packet, response):
+        env = os.environ | {"DISCOVERY_MOCK_REPLY": json.dumps(response), "TMPDIR": str(self.campaign)}
+        return subprocess.run([sys.executable, "-B", str(BRIDGE), provider,
+                               "--executable", str(self.executable), "--timeout", "5"],
+                              input=json.dumps(packet), env=env, capture_output=True, text=True, timeout=10)
+
+    def test_review_uses_inline_packet_and_provider_flags(self):
+        packet = {"problem": self.problem, "role": "problem", "response_schema": {}}
+        expected = {"finding": "A bounded test case.", "ideas": []}
+        cases = [("codex", packet | {"model": "gpt-example", "reasoning_effort": "xhigh"}),
+                 ("claude", packet | {"model": "default", "reasoning_effort": "high"})]
+        for provider, request in cases:
+            with self.subTest(provider=provider):
+                run = self.run_mock(provider, request, expected)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(json.loads(run.stdout), expected)
+
+    def test_build_writes_independent_candidates_without_running_them(self):
+        request = {"problem": self.problem, "base": str(self.base),
+                   "queue": [{"id": "a"}, {"id": "b"}, {"id": "c"}], "max_candidates": 2}
+        reply = {"candidates": [
+            {"id": "a", "edits": [{"search": "VALUE = 3", "replace": "VALUE = 4"}]},
+            {"id": "b", "edits": [{"search": "OTHER = 3", "replace": "OTHER = 5"}]},
+        ], "dismissed": {"c": "Requires a different solver contract."}}
+        run = self.run_mock("codex", request, reply)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        response = json.loads(run.stdout)
+        paths = [Path(item["path"]) for item in response["candidates"]]
+        self.addCleanup(shutil.rmtree, paths[0].parent)
+        self.assertFalse(paths[0].is_relative_to(self.campaign))
+        self.assertEqual(paths[0].parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(paths[0].read_bytes(), self.base.read_bytes().replace(b"VALUE = 3", b"VALUE = 4"))
+        self.assertEqual(paths[1].read_bytes(), self.base.read_bytes().replace(b"OTHER = 3", b"OTHER = 5"))
+        self.assertEqual(response["dismissed"], reply["dismissed"])
+
+    def test_rejects_ambiguous_overlap_and_noncompiling_edits(self):
+        request = {"problem": self.problem, "base": str(self.base),
+                   "queue": [{"id": "a"}], "max_candidates": 1}
+        cases = [
+            ([{"search": "= 3", "replace": "= 4"}], "exactly once"),
+            ([{"search": "VALUE = 3", "replace": "VALUE = 4"},
+              {"search": "VALUE", "replace": "OTHER_VALUE"}], "overlap"),
+            ([{"search": "VALUE = 3", "replace": "VALUE === 3"}], "failed to compile"),
+        ]
+        for edits, message in cases:
+            with self.subTest(message=message):
+                reply = {"candidates": [{"id": "a", "edits": edits}]}
+                run = self.run_mock("claude", request, reply)
+                self.assertEqual(run.returncode, 1)
+                self.assertEqual(run.stdout, "")
+                self.assertIn(message, run.stderr)
+                self.assertEqual(list(self.root.glob("discovery-candidates-*")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
