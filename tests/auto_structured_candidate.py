@@ -224,7 +224,9 @@ class Starts(unittest.TestCase):
         for kwargs, status in ((dict(error=RuntimeError('no HiGHS')), 'RuntimeError'),
                                (dict(lp_answer=answer(3, bad=True)), 'ValueError'),
                                (dict(lp_answer=dict(cost=4, objective_value=2)), 'ValueError'),
-                               (dict(lp_answer=plan(12)), 'retained')):
+                               (dict(lp_answer=plan(12)), 'retained'),
+                               # A different plan at the same cost is no improvement.
+                               (dict(lp_answer=plan(10, orders=5)), 'retained')):
             with self.subTest(status=status):
                 self.calls.clear()
                 self.events.clear()

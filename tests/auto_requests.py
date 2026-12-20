@@ -376,6 +376,10 @@ def test_structured_helpers():
                  "stopping rule", "OR-Tools or PyJobShop", "outer deadline", "library authors measured",
                  "24 unseen generated trees at 60 s", "7.78%", "{regular, express}", "objective_value key"):
         assert fact.lower() in with_lp.lower(), fact
+    # The described call builds the stage model itself: build_stages raises for a zero item volume,
+    # which the instance fields allow, so the fallback covers only a missing HiGHS and no better plan.
+    assert "the build fails" not in with_lp and "build_stages raises ValueError" in with_lp
+    assert "zero item volume" in with_lp
     assert with_lp.startswith(portfolio.PERISHABLE_START_NOTE)
     for declared, reason in (({"lp-ip-craft": "0.42.0"}, portfolio.PERISHABLE_NO_HIGHS),
                              ({"lp-ip-craft": "0.42.0", "numpy": None}, portfolio.PERISHABLE_NO_HIGHS),
@@ -398,6 +402,9 @@ def test_structured_helpers():
     for fact in ("initial=None", "returned when nothing better is found", "near-saturated",
                  "None remains possible", "must not share a process with the CP-SAT phase", "not advertised"):
         assert fact in shuttle_note, fact
+    # 0.5.0 changes the searches for saturated fleets and keeps the library's overrun warning.
+    assert "Its searches equal those of 0.4.0" not in shuttle_note and "tens of milliseconds" not in shuttle_note
+    assert "a tenth of a second or more late" in shuttle_note
     assert shuttle_note.count("shuttle_flow") == 1 and "hybrid" not in shuttle_note
     assert note(dispatch, {"scheduling-craft": "0.4.0", "ortools": None}) == HELPER_NOTES[dispatch]
     assert portfolio.helper_advice([dispatch], {"scheduling-craft": "0.5.0", "ortools": None}) == (

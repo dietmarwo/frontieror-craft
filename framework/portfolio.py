@@ -456,7 +456,8 @@ PERISHABLE_START_NOTE = (
 PERISHABLE_LP_START = (
     ' LP-guided start, needs highspy and NumPy: lp_ip_craft.perishable.lp_start(instance, time_limit=budget, '
     'model=lp_ip_craft.perishable_lp.build_stages(instance), starting_plan=plan).plan is a checked integral plan '
-    '(the checked fallback when HiGHS is missing, the build fails or nothing better is found). Use it only when '
+    '(the checked fallback when HiGHS is missing or nothing better is found); build_stages raises ValueError for a '
+    'zero item volume, so guard the call. Use it only when '
     'the time limit is 60 s or more, with a budget of at most 10 s and at most 23% of the remaining search time, '
     'then pass the cheaper checked plan to solve(..., starting_plan=...). Always pass the stage model: without '
     'model, lp_start builds the full model, which is too large beyond small trees. The LP bound of the stage '
@@ -479,7 +480,8 @@ SHUTTLE_START_NOTE = (
     'an invalid one raises ValueError, and it is returned when nothing better is found. Recovery steps give more '
     'near-saturated instances a plan than 0.4.0, but None remains possible without initial. Invalid input raises '
     'ValueError; scheduling_craft.shuttle.evaluate(instance, solution) checks a plan. The limit is cooperative '
-    'and a call can end tens of milliseconds late. Its searches equal those of 0.4.0, which on large generated '
+    'and on large instances a call can end a tenth of a second or more late. Apart from the recovery steps and '
+    'a tighter dispatch model for saturated fleets, its searches are those of 0.4.0, which on large generated '
     'cases was 17% worse than a good custom solver. The optional flow module scheduling_craft.shuttle_flow '
     'needs HiGHS and therefore must not share a process with the CP-SAT phase; it is not advertised here.')
 INVENTORY_START_USAGE = (
