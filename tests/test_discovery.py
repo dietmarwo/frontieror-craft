@@ -100,8 +100,11 @@ elif action == "evaluate":
         rows.reverse()
     if scenario == "incomplete":
         rows.pop()
-    text = json.dumps(dict(rows=rows, base_sha256=digest(base.read_bytes()),
-                           trial_sha256=digest(trial_source), checker_sha256=digest(checker)))
+    evidence = dict(rows=rows, base_sha256=digest(base.read_bytes()),
+                    trial_sha256=digest(trial_source), checker_sha256=digest(checker))
+    if scenario == "quiet-evidence":
+        evidence["quiet_acceptance"] = {"status": "complete"}
+    text = json.dumps(evidence)
     if scenario == "duplicate-keys":
         text = '{"rows": [], ' + text[1:]
     print(text)
@@ -156,6 +159,15 @@ class DiscoveryIntegrationTests(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("complete serial acceptance evidence is required", run.stderr)
         self.assertTrue((campaign / "r1-c0-dev.json").exists())
+        self.assertFalse((campaign / "r1-c0-dev-decision.json").exists())
+
+    def test_quiet_evidence_requires_a_configured_policy(self):
+        config = self.root / "config.json"
+        config.write_bytes(encode(self.config("quiet-evidence")))
+        campaign = self.root / "campaign"
+        run = self.cli("run", config, campaign)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("quiet acceptance evidence without a configured policy", run.stderr)
         self.assertFalse((campaign / "r1-c0-dev-decision.json").exists())
 
     def test_cli_patience_freeze_holdout_rejection_and_relocated_verification(self):

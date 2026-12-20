@@ -101,6 +101,8 @@ class Session:
             require(str(cpus) in self.quiet_policy["cpu_lanes"], "quiet acceptance has no lane for this panel")
         require(request.get("host_cpus", cpus) >= cpus, "host budget smaller than worker")
         evidence = self.exchange(key, lambda: invoke(cfg["evaluate_command"], request, self.timeout))
+        require(self.quiet_policy is not None or "quiet_acceptance" not in evidence,
+                "quiet acceptance evidence without a configured policy")
         for arm, name in (("base", base), ("trial", trial)):
             require(evidence[f"{arm}_sha256"] == self.files[name] ==
                     digest((self.root / name).read_bytes()), "solver drift")
