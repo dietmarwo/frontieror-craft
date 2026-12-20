@@ -65,7 +65,8 @@ def checker_objective_report(report, objective, *, allow_missing=False, allow_re
         raise CheckerIssue("invalid-claim")
     if "computed_objective_value" not in report:
         # A possible renamed field requires inspection, not a silent downgrade.
-        if any(isinstance(k, str) and _ALTERNATE.fullmatch(k.lower()) for k in report):
+        # An explicit floor-only opt-in already made that decision.
+        if not allow_missing and any(isinstance(k, str) and _ALTERNATE.fullmatch(k.lower()) for k in report):
             raise CheckerIssue("alternate-objective-key")
         if "reported_objective_value" in report:
             claimed = report["reported_objective_value"]

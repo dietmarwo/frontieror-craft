@@ -100,10 +100,20 @@ class Diagnostics(unittest.TestCase):
         self.assertIn("lists violations", warned["action"])
         for data in ({"feasible": True, "computed_objective_value": True},
                      {"feasible": True, "reported_objective_value": False},
-                     {"feasible": True, "objective_value": 1},
                      {"feasible": True, "rehearsal_only": True}):
             with self.assertRaises(stage1.CheckerIssue):
                 stage1.checker_objective_report(data, 1, allow_missing=True)
+
+    def test_floor_only_accepts_similar_keys(self):
+        for data in ({"feasible": True, "objective_value": 1}, {"feasible": True, "total_cost": 7}):
+            self.assertEqual(stage1.checker_objective_report(data, 1, allow_missing=True), "feasibility-only")
+            with self.assertRaisesRegex(stage1.CheckerIssue, "alternate-objective-key"):
+                stage1.checker_objective_report(data, 1)
+        task = self.fixture(', "total_cost": 3')
+        task["stage1_floor_only"] = True
+        flow.save(self.base / "task.json", task)
+        rows = choose.evaluate(self.root, self.slug, self.source)
+        self.assertTrue(rows and all(row.get("objective_evidence") == "feasibility-only" for row in rows), rows)
 
     SHAPES = (', "violations": None', ', "violations": 0', ', "violations": ""', ', "violations": {}',
               ', "violations": []', ', "gap": float("nan")', ', "bound": float("inf")')
