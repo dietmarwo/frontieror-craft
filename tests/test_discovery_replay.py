@@ -1,7 +1,9 @@
 """Exercise paired replay with local synthetic solvers and a standalone checker."""
 
+from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 import discovery_replay as replay
+import quiet_acceptance as quiet
 
 
 _SOLVER = """
@@ -268,6 +271,186 @@ class PairedReplay(unittest.TestCase):
             replay.evaluate(self.request, self.bank_path)
         with self.assertRaisesRegex(ValueError, "absolute path"):
             replay.evaluate(self.request | {"trial": "trial.py"}, self.bank_path)
+
+
+    def test_quiet_pipeline_pins_two_cpus_and_validates_order_and_drift(self):
+        cpus = sorted(os.sched_getaffinity(0))[-2:]
+        if len(cpus) != 2:
+            self.skipTest("two CPUs are needed to test the selected lane")
+        self.bank([self.case("valid"), self.case("failed", action="wrong-cost")])
+        profile_id = "a" * 64
+        policy = {"calibration_id": profile_id, "cpu_lanes": {"2": cpus}}
+        request = self.request | {quiet.ROLE: policy, "cpus": 2, "host_cpus": 8, "job_mib": 1}
+        journal = self.root / "journals"
+        profile = {"test": "synthetic calibration"}
+        probe = {"test": "synthetic probe"}
+
+        def drift_verdict(received_profile, evidence):
+            self.assertEqual(received_profile, profile)
+            return dict(status="pass", lanes=[cpus]) if evidence == probe else dict(status="drift", reason="slow")
+
+        with (
+            patch.object(quiet, "LOCK_PATH", self.root / "host.lock"),
+            patch.object(quiet.cpu_calibration, "load_profile", return_value=profile),
+            patch.object(quiet.cpu_calibration, "calibration_id", return_value=profile_id),
+            patch.object(quiet.cpu_calibration, "capture_probe", return_value=probe) as capture,
+            patch.object(quiet.cpu_calibration, "evaluate_probe", side_effect=drift_verdict),
+            patch.object(quiet.race_workers, "_available_memory", return_value=1024 * 1024 * 1024),
+        ):
+            evidence = replay.evaluate(request, self.bank_path, calibration="profile", journal_dir=journal)
+            self.assertEqual(capture.call_count, 2)
+            record = evidence[quiet.ROLE]
+            trials = record["trials"]
+            self.assertEqual([trial["job"]["arm"] for trial in trials], ["base", "trial", "trial", "base"])
+            self.assertEqual([trial["status"] for trial in trials], ["passed", "passed", "failed", "passed"])
+            self.assertFalse(evidence["rows"][1]["trial"]["valid"])
+            self.assertTrue(all(trial["result"]["observed_affinity"] == cpus for trial in trials))
+            self.assertEqual(record["max_active_jobs"], 1)
+            for field, value, error in (("role", "screen", "serial acceptance"),
+                                        ("max_active_jobs", 2, "serial acceptance"),
+                                        ("trials", trials[:-1], "coverage")):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, error):
+                    bad = evidence | {quiet.ROLE: record | {field: value}}
+                    quiet.enforce(policy, request, bad, replay._verdict)
+            drift = deepcopy(evidence)
+            drift[quiet.ROLE]["after"]["evidence"] = {"test": "slow"}
+            with self.assertRaisesRegex(ValueError, "calibration check failed"):
+                quiet.enforce(policy, request, drift, replay._verdict)
+            overlap = deepcopy(evidence)
+            overlap[quiet.ROLE]["trials"][1]["started"] = trials[0]["started"]
+            with self.assertRaisesRegex(ValueError, "overlapped"):
+                quiet.enforce(policy, request, overlap, replay._verdict)
+
+            def edit(change):
+                changed = deepcopy(evidence)
+                change(changed, changed[quiet.ROLE])
+                return changed
+
+            def first_result(evidence, record):
+                return record["trials"][0]["result"]
+
+            last = trials[-1]["finished"]["monotonic_ns"]
+            tampered = {
+                "incomplete": (lambda e, r: r.update(status="incomplete"), "serial acceptance"),
+                "identity": (lambda e, r: r["identity"].update(phase="challenge"), "panel identity"),
+                "affinity": (lambda e, r: first_result(e, r).update(observed_affinity=cpus[:1]), "affinity"),
+                "return code": (lambda e, r: first_result(e, r).update(worker_returncode=1), "worker invocation"),
+                "row verdict": (lambda e, r: e["rows"][0]["base"].update(cost=1), "verdict disagrees"),
+                "invocations": (lambda e, r: first_result(e, r).update(invocations=[]), "solver and checker"),
+                "lock order": (lambda e, r: r["locked"].update(monotonic_ns=last), "preceded the lock"),
+                "post probe": (lambda e, r: r["after"]["started"].update(monotonic_ns=1), "post-run probe"),
+            }
+            for name, (change, error) in tampered.items():
+                with self.subTest(tamper=name), self.assertRaisesRegex(ValueError, error):
+                    quiet.enforce(policy, request, edit(change), replay._verdict)
+            with (patch.object(quiet.cpu_calibration, "calibration_id", return_value="b" * 64),
+                  self.assertRaisesRegex(ValueError, "configured ID")):
+                quiet.enforce(policy, request, evidence, replay._verdict)
+        [path] = list(journal.iterdir())
+        self.assertEqual(path.stem, record["journal_id"])
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual([event["event"] for event in events],
+                         ["planned", "lock_acquired", "drift_before"] +
+                         ["trial_started", "worker_launch", "trial_finished"] * 4 +
+                         ["drift_after", "complete"])
+
+    def test_concurrent_quiet_attempt_leaves_an_incomplete_journal(self):
+        cpu = min(os.sched_getaffinity(0))
+        self.bank([self.case("valid")])
+        policy = {"calibration_id": "a" * 64, "cpu_lanes": {"1": [cpu]}}
+        journal = self.root / "journals"
+        with (
+            patch.object(quiet, "LOCK_PATH", self.root / "host.lock"),
+            patch.object(quiet.cpu_calibration, "load_profile", return_value={}),
+            patch.object(quiet.cpu_calibration, "calibration_id", return_value=policy["calibration_id"]),
+            patch.object(quiet.race_workers, "run_quiet_job") as run_job,
+            quiet._exclusive(),
+            self.assertRaisesRegex(ValueError, "another acceptance job"),
+        ):
+            replay.evaluate(self.request | {quiet.ROLE: policy}, self.bank_path,
+                            calibration="profile", journal_dir=journal)
+        run_job.assert_not_called()
+        [path] = list(journal.iterdir())
+        planned, aborted = map(json.loads, path.read_text().splitlines())
+        self.assertEqual(planned["event"], "planned")
+        self.assertEqual(aborted["status"], "incomplete")
+
+
+    def test_host_lock_refuses_special_files_without_blocking(self):
+        framework = Path(quiet.__file__).resolve().parent
+        probe = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+                 "import quiet_acceptance as quiet; quiet.LOCK_PATH = Path(sys.argv[2])\n"
+                 "try:\n    with quiet._exclusive(): print('locked')\n"
+                 "except (OSError, ValueError) as error: print('refused', type(error).__name__)")
+        target = self.root / "target"
+        for kind in ("fifo", "symlink", "directory"):
+            path = self.root / kind
+            if kind == "fifo":
+                os.mkfifo(path)
+            elif kind == "symlink":
+                path.symlink_to(target)
+            else:
+                path.mkdir()
+            with self.subTest(kind=kind):
+                run = subprocess.run([sys.executable, "-B", "-c", probe, str(framework), str(path)],
+                                     capture_output=True, text=True, timeout=20)
+                self.assertTrue(run.stdout.startswith("refused"), run.stdout + run.stderr)
+        self.assertFalse(target.exists())
+
+
+    def quiet_request(self):
+        cpu = min(os.sched_getaffinity(0))
+        policy = {"calibration_id": "a" * 64, "cpu_lanes": {"1": [cpu]}}
+        return self.request | {quiet.ROLE: policy}
+
+    def test_quiet_flags_and_policy_must_agree(self):
+        self.bank([self.case("valid")])
+        with patch.object(replay.race_workers, "run_jobs") as launch:
+            for request, options in (
+                (self.request, dict(calibration="profile", journal_dir=self.root / "journals")),
+                (self.quiet_request(), dict(calibration="profile")),
+                (self.quiet_request(), dict(journal_dir=self.root / "journals")),
+            ):
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, "--calibration and --journal"):
+                    replay.evaluate(request, self.bank_path, **options)
+            launch.assert_not_called()
+
+    def test_quiet_pre_probe_drift_stops_before_any_trial(self):
+        self.bank([self.case("valid")])
+        request = self.quiet_request()
+        drift = {"status": "drift", "reason": "slow"}
+        with (
+            patch.object(quiet, "LOCK_PATH", self.root / "host.lock"),
+            patch.object(quiet.cpu_calibration, "load_profile", return_value={}),
+            patch.object(quiet.cpu_calibration, "calibration_id", return_value="a" * 64),
+            patch.object(quiet.cpu_calibration, "capture_probe", return_value={}),
+            patch.object(quiet.cpu_calibration, "evaluate_probe", return_value=drift),
+            patch.object(quiet.race_workers, "run_quiet_job") as run_job,
+            self.assertRaisesRegex(ValueError, "calibration check failed"),
+        ):
+            replay.evaluate(request, self.bank_path, calibration="profile", journal_dir=self.root / "journals")
+        run_job.assert_not_called()
+
+    def test_quiet_panel_rechecks_staged_inputs(self):
+        self.bank([self.case("valid")])
+        request = self.quiet_request()
+        cpus = request[quiet.ROLE]["cpu_lanes"]["1"]
+
+        def modify(job, *args):
+            Path(job["instance"]).write_text("{}")
+            return {"ok": False, "error": "synthetic"}
+
+        passing = {"status": "pass", "lanes": [cpus]}
+        with (
+            patch.object(quiet, "LOCK_PATH", self.root / "host.lock"),
+            patch.object(quiet.cpu_calibration, "load_profile", return_value={}),
+            patch.object(quiet.cpu_calibration, "calibration_id", return_value="a" * 64),
+            patch.object(quiet.cpu_calibration, "capture_probe", return_value={}),
+            patch.object(quiet.cpu_calibration, "evaluate_probe", return_value=passing),
+            patch.object(quiet.race_workers, "run_quiet_job", side_effect=modify),
+            self.assertRaisesRegex(RuntimeError, "staged input changed"),
+        ):
+            replay.evaluate(request, self.bank_path, calibration="profile", journal_dir=self.root / "journals")
 
 
 if __name__ == "__main__":

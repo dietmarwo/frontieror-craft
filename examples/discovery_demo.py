@@ -68,7 +68,7 @@ def make_bank(fixtures):
     return bank, commitments
 
 
-def run_demo(directory):
+def run_demo(directory, calibration=None):
     directory = directory.resolve()
     fixtures = directory / "fixtures"
     fixtures.mkdir(parents=True)
@@ -100,6 +100,19 @@ def run_demo(directory):
         "patience": 1,
         "timeout": 20,
     }
+    if calibration is not None:
+        from cpu_calibration import calibration_id, load_profile
+
+        profile = load_profile(calibration)
+        lane = sorted(profile["lanes"][0])
+        config["cpus"] = 2
+        config["quiet_acceptance"] = {
+            "calibration_id": calibration_id(profile),
+            "cpu_lanes": {"2": lane},
+        }
+        config["evaluate_command"].extend([
+            "--calibration", str(calibration.resolve()), "--journal", str(directory / "quiet-journals"),
+        ])
     campaign = directory / "campaign"
     result = Session(campaign).run(config)
     if verify(campaign) != result:
@@ -112,6 +125,7 @@ def run_demo(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, nargs="?", help="workspace for the demo")
+    parser.add_argument("--quiet-calibration", type=Path, help="use the first calibrated two-CPU lane for the demo")
     adapter = parser.add_mutually_exclusive_group()
     adapter.add_argument("--review", action="store_true", help=argparse.SUPPRESS)
     adapter.add_argument("--implement", type=Path, help=argparse.SUPPRESS)
@@ -121,7 +135,7 @@ def main():
     elif args.implement is not None:
         result = build(json.load(sys.stdin), args.implement)
     elif args.directory is not None:
-        result = run_demo(args.directory)
+        result = run_demo(args.directory, args.quiet_calibration)
     else:
         parser.error("the directory argument is required")
     sys.stdout.buffer.write(encode(result))

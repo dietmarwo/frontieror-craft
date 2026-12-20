@@ -25,6 +25,7 @@ jobs:
         run: |
           python -B tests/supervisor09.py
           python -B tests/runtime_policy.py
+          python -B tests/test_cpu_calibration.py
           python -B tests/test_phase_trace.py
           python -B tests/test_first_upload.py
           python -B tests/test_recommend.py

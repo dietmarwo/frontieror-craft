@@ -96,8 +96,13 @@ class Session:
         for option in ("host_cpus", "job_mib"):
             if option in cfg:
                 request[option] = cfg[option]
+        if self.quiet_policy is not None:
+            request["quiet_acceptance"] = self.quiet_policy
+            require(str(cpus) in self.quiet_policy["cpu_lanes"], "quiet acceptance has no lane for this panel")
         require(request.get("host_cpus", cpus) >= cpus, "host budget smaller than worker")
         evidence = self.exchange(key, lambda: invoke(cfg["evaluate_command"], request, self.timeout))
+        require(self.quiet_policy is not None or "quiet_acceptance" not in evidence,
+                "quiet acceptance evidence without a configured policy")
         for arm, name in (("base", base), ("trial", trial)):
             require(evidence[f"{arm}_sha256"] == self.files[name] ==
                     digest((self.root / name).read_bytes()), "solver drift")
@@ -110,6 +115,11 @@ class Session:
         rows = evidence["rows"]
         verdict = assess(rows, **self.policy)
         require(verdict["pairs"] == len(rows) > 0, "invalid evidence or policy")
+        if self.quiet_policy is not None:
+            from discovery_replay import _verdict
+            from quiet_acceptance import enforce
+
+            enforce(self.quiet_policy, request, evidence, _verdict)
         sig = panel_signature(rows)
         require(len(sig) == cfg["panel_sizes"][panel], f"incomplete {panel}")
         if "panel_sha256" in cfg:
@@ -144,6 +154,11 @@ class Session:
         for key in ("host_cpus", "job_mib", "review_workers"):
             require(type(cfg.get(key, 1)) is int and cfg.get(key, 1) > 0, f"invalid {key}")
         self.policy = cfg.get("gate", {})
+        self.quiet_policy = None
+        if "quiet_acceptance" in cfg:
+            from quiet_acceptance import policy
+
+            self.quiet_policy = policy(cfg["quiet_acceptance"])
         gap = CompetitiveGap(cfg["competitive_gap"]) if "competitive_gap" in cfg else None
         discovery = dict(model=cfg.get("discovery_model", "gpt-6.3-astra"),
                          reasoning_effort=cfg.get("discovery_effort", "xhigh"))
@@ -318,7 +333,10 @@ if __name__ == "__main__":
     run.add_argument("work", type=Path)
     run.add_argument("--profiles", type=Path)
     run.add_argument("--profile")
-    run.add_argument("--dry-run", action="store_true", help="only print the resolved configuration")
+    execution = run.add_mutually_exclusive_group()
+    execution.add_argument("--quiet-cpus", metavar="AUTO_OR_IDS",
+                           help="calibrate before discovery using 'auto' or IDs like 0-3,6,7")
+    execution.add_argument("--dry-run", action="store_true", help="only print the resolved configuration")
     commands.add_parser("verify").add_argument("work", type=Path)
     args = parser.parse_args()
     try:
@@ -329,6 +347,10 @@ if __name__ == "__main__":
             if args.profiles or args.profile:
                 require(args.profiles and args.profile, "specify both --profiles and --profile")
                 config = resolve(config, read(args.profiles), args.profile)
+            if args.quiet_cpus is not None:
+                from quiet_acceptance import configure_campaign
+
+                config = configure_campaign(config, args.work, args.quiet_cpus)
             output = config if args.dry_run else Session(args.work).run(config)
         sys.stdout.buffer.write(encode(output))
     except (OSError, KeyError, ValueError, RuntimeError, TypeError, subprocess.SubprocessError) as exc:

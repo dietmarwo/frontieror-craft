@@ -77,7 +77,8 @@ def _failure(cpus, error, elapsed_s=None, peak_process_kib=None, independent_che
                 peak_process_kib=peak_process_kib, independent_checker=independent_checker, log=log)
 
 
-def _launch(job, cpus, search_threads=None):
+def _launch(job, cpus, search_threads=None, *, acceptance_lock=None, on_launch=None):
+    provenance = {}
     try:
         slug, limit = job["slug"], job["limit"]
         flow.check(flow.plain_name(slug), "invalid job slug")
@@ -103,16 +104,32 @@ def _launch(job, cpus, search_threads=None):
                                              "VECLIB_MAXIMUM_THREADS", "OMP_MAX_ACTIVE_LEVELS"))
             command = [sys.executable, "-B", str(WORKER_SCRIPT), str(work), slug, paths["instance"].name,
                        str(limit), paths["checker"].name, *map(str, cpus)]
+            if acceptance_lock is not None:
+                command.append("--record-affinity")
+                provenance["worker_command"] = command
+                on_launch(command)
             run = subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
-                                 capture_output=True, text=True, errors="replace")
+                                 capture_output=True, text=True, errors="replace",
+                                 pass_fds=() if acceptance_lock is None else (acceptance_lock,))
+            if acceptance_lock is not None:
+                provenance["worker_returncode"] = run.returncode
             if run.returncode:
                 return _failure(cpus, f"trial worker exit code {run.returncode}",
-                                log=run.stderr.strip()[-flow.DIAGNOSTIC_CHARS:])
+                                log=run.stderr.strip()[-flow.DIAGNOSTIC_CHARS:]) | provenance
             result = json.loads(run.stdout)
             result["cpus"] = list(cpus)
-            return result
+            return result | provenance
     except (KeyError, OSError, ValueError, TypeError, OverflowError) as error:
-        return _failure(cpus, f"trial setup failed: {error}")
+        return _failure(cpus, f"trial setup failed: {error}") | provenance
+
+
+def run_quiet_job(job, cpus, job_mib, acceptance_lock, on_launch):
+    """Invoke the regular isolated worker on these exact CPUs under the panel lock."""
+    if not set(cpus) <= os.sched_getaffinity(0):
+        return _failure(cpus, "assigned CPUs are unavailable")
+    if _available_memory() < MEMORY_RESERVE + job_mib * MIB:
+        return _failure(cpus, "insufficient available memory for a trial")
+    return _launch(job, cpus, acceptance_lock=acceptance_lock, on_launch=on_launch)
 
 
 def run_jobs(jobs, threads=8, job_mib=1024, *, cpus_per_job=2, single_search_thread=False,
@@ -201,7 +218,7 @@ def _reap_orphans():
         time.sleep(0.002)
 
 
-def _worker(work, slug, instance, limit, checker, cpus):
+def _worker(work, slug, instance, limit, checker, cpus, invocations=None):
     diagnostics = dict(elapsed_s=None, peak_process_kib=None, independent_checker=False, log="")
     try:
         os.sched_setaffinity(0, cpus)
@@ -214,6 +231,9 @@ def _worker(work, slug, instance, limit, checker, cpus):
             checking = label.endswith(" checker")
             start = time.monotonic()
             elapsed, log = None, ""
+            if invocations is not None:
+                invocations.append(dict(role="checker" if checking else "solver",
+                                        command=list(map(str, command))))
             try:
                 elapsed, log, stray = run_limited(command, cwd, seconds, label)
             except (ValueError, OSError) as error:
@@ -254,5 +274,12 @@ def _worker(work, slug, instance, limit, checker, cpus):
 
 if __name__ == "__main__":
     directory, slug, instance, limit, checker, *cpus = sys.argv[1:]
-    verdict = _worker(Path(directory), slug, instance, float(limit), checker, [int(cpu) for cpu in cpus])
+    record_affinity = cpus[-1:] == ["--record-affinity"]
+    if record_affinity:
+        cpus.pop()
+    invocations = [] if record_affinity else None
+    verdict = _worker(Path(directory), slug, instance, float(limit), checker, [int(cpu) for cpu in cpus], invocations)
+    if record_affinity:
+        verdict["observed_affinity"] = sorted(os.sched_getaffinity(0))
+        verdict["invocations"] = invocations
     print(json.dumps(verdict, allow_nan=False))
