@@ -350,5 +350,27 @@ class PairedReplay(unittest.TestCase):
         self.assertEqual(aborted["status"], "incomplete")
 
 
+    def test_host_lock_refuses_special_files_without_blocking(self):
+        framework = Path(quiet.__file__).resolve().parent
+        probe = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+                 "import quiet_acceptance as quiet; quiet.LOCK_PATH = Path(sys.argv[2])\n"
+                 "try:\n    with quiet._exclusive(): print('locked')\n"
+                 "except (OSError, ValueError) as error: print('refused', type(error).__name__)")
+        target = self.root / "target"
+        for kind in ("fifo", "symlink", "directory"):
+            path = self.root / kind
+            if kind == "fifo":
+                os.mkfifo(path)
+            elif kind == "symlink":
+                path.symlink_to(target)
+            else:
+                path.mkdir()
+            with self.subTest(kind=kind):
+                run = subprocess.run([sys.executable, "-B", "-c", probe, str(framework), str(path)],
+                                     capture_output=True, text=True, timeout=20)
+                self.assertTrue(run.stdout.startswith("refused"), run.stdout + run.stderr)
+        self.assertFalse(target.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -58,7 +58,8 @@ class _Journal:
 
 @contextmanager
 def _exclusive():
-    fd = os.open(LOCK_PATH, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    # O_NONBLOCK keeps a FIFO planted at the lock path from blocking the open.
+    fd = os.open(LOCK_PATH, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
     try:
         _require(stat.S_ISREG(os.fstat(fd).st_mode), "invalid host lock file")
         try:
