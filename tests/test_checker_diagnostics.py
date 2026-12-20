@@ -72,6 +72,7 @@ class Diagnostics(unittest.TestCase):
             (', "computed_objective_value": "1"', "malformed-objective"),
             (', "computed_objective_value": 1.0000000000000002', "objective-mismatch"),
             (', "computed_cost": 1', "alternate-objective-key"),
+            (', "result": {"computed_objective_value": 1}', "alternate-objective-key"),
             (', "rehearsal_only": True', "rehearsal-adapter"),
             (', "reported_objective_value": 3', "invalid-reported-objective"),
         ):

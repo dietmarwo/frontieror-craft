@@ -21,7 +21,7 @@ Use the organizer checker as downloaded. The submission workflow rejects rehears
 | `missing-objective` | A feasible report omitted the canonical field. Review the recommendation above. |
 | `feasibility-only` | The explicitly enabled fallback accepted a missing field. No objective ranking is allowed. |
 | `null-objective`, `malformed-objective`, `objective-mismatch` | The field exists but is null, has the wrong type, or differs numerically. Investigate the checker and the submitted decisions. |
-| `alternate-objective-key`, `invalid-reported-objective` | Inspect the actual schema. A similar key or an inconsistent echo of the claim is unsafe evidence for a downgrade. Once a task explicitly enables `stage1_floor_only`, a similar key no longer blocks its feasibility-only floor. |
+| `alternate-objective-key`, `invalid-reported-objective` | Inspect the actual schema. A similar top-level key, a nested `computed_objective_value` or an inconsistent echo of the claim is unsafe evidence for a downgrade. Once a task explicitly enables `stage1_floor_only`, a similar key no longer blocks its feasibility-only floor. |
 | `malformed-report`, `malformed-verdict`, `invalid-claim`, `infeasible`, `rehearsal-adapter` | Resolve the indicated defect. Invalid JSON and duplicate keys are malformed. A nonfinite computed objective is `malformed-objective`. A nonfinite number in any other field is ignored. |
 | `mixed` | Inspect the per-status counts and trial rows. No automatic fallback recommendation. |
 

@@ -56,6 +56,19 @@ _ALTERNATE = re.compile(r"(?:(?:actual|calculated|computed|recomputed|total|true
                         r"(?:objective(?:_value)?|cost|profit|reward|score)")
 
 
+def _nested_field(report):
+    pending = list(report.values())
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if "computed_objective_value" in value:
+                return True
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return False
+
+
 def checker_objective_report(report, objective, *, allow_missing=False, allow_rehearsal=False):
     """Return evidence for a passing report. Never rank by an alternate key."""
     check_verdict(report)
@@ -66,7 +79,8 @@ def checker_objective_report(report, objective, *, allow_missing=False, allow_re
     if "computed_objective_value" not in report:
         # A possible renamed field requires inspection, not a silent downgrade.
         # An explicit floor-only opt-in already made that decision.
-        if not allow_missing and any(isinstance(k, str) and _ALTERNATE.fullmatch(k.lower()) for k in report):
+        if not allow_missing and (_nested_field(report) or any(
+                isinstance(k, str) and _ALTERNATE.fullmatch(k.lower()) for k in report)):
             raise CheckerIssue("alternate-objective-key")
         if "reported_objective_value" in report:
             claimed = report["reported_objective_value"]
