@@ -99,13 +99,21 @@ def plan(config, bank):
                 bundles=bundles)
 
 
+def _load(path):
+    def unique(pairs):
+        if len({k for k, _ in pairs}) != len(pairs):
+            raise ValueError(f"duplicate JSON key in {path}")
+        return dict(pairs)
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     parser.add_argument("bank", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    manifest = plan(json.loads(args.config.read_bytes()), json.loads(args.bank.read_bytes()))
+    manifest = plan(_load(args.config), _load(args.bank))
     with args.output.open("x", encoding="utf-8") as out:
         json.dump(manifest, out, indent=2, sort_keys=True)
         out.write("\n")

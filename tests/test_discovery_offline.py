@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +48,18 @@ class OfflinePlan(unittest.TestCase):
         self.bank["cases"][0] = self.bank["cases"][1]
         with self.assertRaisesRegex(ValueError, "duplicate"):
             plan(self.pool, self.bank)
+
+    def test_cli_rejects_duplicate_json_keys(self):
+        text = json.dumps(self.pool).replace('"hosts": 6', '"hosts": 600, "hosts": 6')
+        with tempfile.TemporaryDirectory() as work:
+            config, bank, output = (Path(work) / name for name in ("c.json", "b.json", "m.json"))
+            config.write_text(text)
+            bank.write_text(json.dumps(self.bank))
+            result = subprocess.run([sys.executable, "-B", str(ROOT / "framework/offline_search.py"),
+                                     str(config), str(bank), str(output)], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("duplicate JSON key", result.stderr.splitlines()[-1])
+            self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":
