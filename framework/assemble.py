@@ -23,8 +23,9 @@ def assemble(source, checker, target, sense="minimize", memory_bytes=None, *,
     contents = render_supervisor(contents, timing_profile)
     contents += f"\n_SOLVER_SOURCE = {algorithm!r}\n_CHECKER_SOURCE = {checker_code!r}\n"
     contents += f"_FUNCTION_API = {function_api!r}\n_SENSE = {sense!r}\n"
+    contents += "\n" + Path(__file__).with_name("stage1.py").read_text(encoding="utf-8")
     if stage1_floor_only:
-        contents += "\n" + Path(__file__).with_name("stage1.py").read_text(encoding="utf-8")
+        contents += "\n" + Path(__file__).with_name("stage1_runtime.py").read_text(encoding="utf-8")
         contents += "\n_parent = _stage1_parent\n_child = _stage1_child\n"
     if memory_bytes is not None:
         contents += f"_MEMORY_BYTES = {memory_bytes!r}\n"

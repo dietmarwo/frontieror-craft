@@ -26,6 +26,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 import capabilities
+import stage1
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -253,6 +254,14 @@ def group_size(pgid):
     return count
 
 
+class ProcessExit(ValueError):
+    """A completed command returned a nonzero exit code within its deadline."""
+    def __init__(self, label, code, tail, stray):
+        self.code = code
+        self.stray = stray
+        super().__init__(f"{label}: exit code {code}" + (f"\n{tail}" if tail else ""))
+
+
 def run_limited(args, cwd, seconds, label):
     """Run a command in its own process group and return (wall seconds, stderr tail, stray processes).
 
@@ -289,7 +298,8 @@ def run_limited(args, cwd, seconds, label):
         err.seek(max(0, err.seek(0, os.SEEK_END) - 4 * DIAGNOSTIC_CHARS))
         tail = err.read().decode(errors='replace').strip()[-DIAGNOSTIC_CHARS:]
     check(not late.is_set(), f'{label}: timeout after {seconds} s' + (f'\n{tail}' if tail else ''))
-    check(code == 0, f'{label}: exit code {code}' + (f'\n{tail}' if tail else ''))
+    if code:
+        raise ProcessExit(label, code, tail, stray)
     return elapsed, tail, stray
 
 
@@ -458,13 +468,14 @@ def execute(root, target):
                 check(sha(inp) == sha(base / name), f'{label}: mutated input')
                 run_limited([sys.executable, base / task['checker'], '--instance_path', inp, '--solution_path', out,
                              '--result_path', report], tmp, CHECKER_SECONDS, label + ' checker')
-                check(report.is_file(), f'{label}: no checker report')
-                r, solution = read(report), read(out)
-                check(isinstance(r, dict) and r.get('feasible') is True, f'{label}: {r}')
+                check(report.is_file() and report.stat().st_size <= MAX_OUTPUT_BYTES, f'{label}: missing or oversized checker report')
+                solution = read(out)
                 check(isinstance(solution, dict) and 'objective_value' in solution, f'{label}: no objective')
                 obj = solution['objective_value']
-                check(isinstance(obj, (int, float)) and not isinstance(obj, bool) and math.isfinite(obj)
-                      and obj == r.get('computed_objective_value'), f'{label}: objective mismatch')
+                try:
+                    stage1.checker_objective_report(stage1.read_checker_report(report), obj, allow_rehearsal=True)
+                except ValueError as error:
+                    raise ValueError(f"{label}: {error}") from error
                 staged.append((s, Path(name).stem, out, report))
                 runs.append(dict(slug=s, instance=name, objective=obj, seconds=round(runtime, 4), feasible=True,
                                  diagnostics=diagnostics, stray_processes=stray))

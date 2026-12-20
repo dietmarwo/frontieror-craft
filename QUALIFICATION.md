@@ -6,6 +6,10 @@ Use a fresh workspace for each framework, image, package set, task inventory and
 
 Use the `qualification.py prepare` stage selector with an independently verified roster. December `testing` takes exactly eight slugs. January `qualification` takes exactly ten. Neither mode accepts missing organizer checkers or local rehearsal adapters. The independent rehearsal batch remains separate. The Testing probe renderer is separate from automatic assembly. A configuration containing probe plans is rejected by the automatic workflow.
 
+## Inspect the published checker
+
+Check the per-task `checker_intake` results at preparation and `checker_runtime` after the first floor. Only an independently confirmed omission on a qualification task can produce a floor-only recommendation. The operator must explicitly opt in using a fresh workspace. See [Stage 1 checker decisions](STAGE1-CHECKER.md) for statuses, diagnostic costs and the exact objective rule.
+
 ## First checked result
 
 For a ten-second input at or above 380,000,000 on-disk bytes, both request paths ask for a separately qualified streaming or sample-based floor. The automatic planner exposes the largest qualifying byte count in `large_short_input_bytes` and defers local emitters for these tasks. The threshold flags a risk. Smaller inputs can still time out, and larger hidden cases may exist.
