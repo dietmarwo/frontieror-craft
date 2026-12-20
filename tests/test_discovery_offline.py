@@ -49,6 +49,25 @@ class OfflinePlan(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             plan(self.pool, self.bank)
 
+    def test_exact_budgets_job_array_rule_and_bound_limits(self):
+        exact = dict(self.pool, max_core_seconds=483840, max_elapsed_seconds=5040)
+        rows = plan(exact, self.bank)["bundles"]
+        for index, row in enumerate(rows):
+            slot = index % 48
+            self.assertEqual((row["wave"], row["host"], row["lane"]), (index // 48, slot % 6, slot // 6))
+        methods = [dict(m) for m in self.pool["methods"]]
+        methods[1]["seconds"] -= 1
+        for change in (dict(methods=methods), dict(job_mib=2048), dict(job_cores=1)):
+            with self.subTest(change=change):
+                ids = {r["id"] for r in plan(dict(self.pool, **change), self.bank)["bundles"]}
+                self.assertTrue(ids.isdisjoint(r["id"] for r in rows))
+
+    def test_rejects_oversized_manifest(self):
+        many = dict(self.pool, solver_seeds=list(range(1_000_001)),
+                    max_core_seconds=10**15, max_elapsed_seconds=10**15)
+        with self.assertRaisesRegex(ValueError, "partition"):
+            plan(many, dict(self.bank, cases=self.bank["cases"][:1]))
+
     def test_cli_rejects_duplicate_json_keys(self):
         text = json.dumps(self.pool).replace('"hosts": 6', '"hosts": 600, "hosts": 6')
         with tempfile.TemporaryDirectory() as work:

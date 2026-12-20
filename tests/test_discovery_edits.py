@@ -105,6 +105,15 @@ class EditDiagnosisTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "finite real cost"):
                     diagnose_edits((), lambda _: cost, max_evaluations=1)
 
+    def test_ties_keep_the_first_subset(self):
+        costs = {(): 5, ("a",): 3, ("b",): 3, ("a", "b"): 3}
+        for direction, sign in (("min", 1), ("max", -1)):
+            with self.subTest(direction=direction):
+                result = diagnose_edits(("a", "b"), lambda s: sign * costs[s],
+                                        direction=direction, max_evaluations=4)
+                self.assertEqual(result["best"]["changes"], ("a",))
+                self.assertEqual(result["smallest_improving"]["changes"], ("a",))
+
     def test_evaluator_failure_propagates(self):
         error = RuntimeError("checker failed")
 
