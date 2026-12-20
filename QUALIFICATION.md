@@ -38,3 +38,40 @@ Use the [explicit Stage 1 floor-only procedure](STAGE1-CHECKER.md) only for a pu
 From 28 December 2026 at 00:00 EST, the recommendation gate rejects probe-marked candidate solvers unless the plan explicitly declares `"stage": "testing"`. This also applies to verification of an old plan. From the same instant `recommend.py --output` refuses a testing plan, so it can only verify an existing receipt. Retain the old checkout and exact receipt for historical replay. Never add a Testing declaration to a qualification plan.
 
 Before enabling the optional `round.py submit --confirmed-portal-schema PATH` check, observe an authenticated January response and compare it with the portal's calendar round and stage. Save a private JSON mapping with `stage_path` and `round_path` arrays of object keys, the exact scalar `stage_value` and a `round_type` of `integer` or `decimal-string`. Never store headers or credentials. The switch checks stage and round both before approval and immediately before transmission. Without the confirmed mapping the existing equality checks remain. Verify the actual stage, roster, quota and archive on the phone. A timeout or ambiguous acknowledgement requires checking history and the counter before any new attempt.
+
+## Method slate and second family
+
+The workflow builds one floor and one candidate per problem, and the first passing candidate ends the stage. Nothing in that path makes the model compare structurally different method families. `framework/method_slate.py` adds an offline, hash-bound method slate request per problem and turns the recorded slate into named hypotheses for `race_requests.py`, so that a second, structurally different candidate can race the incumbent.
+
+The slate is advisory. It never blocks a build, a recommendation or an upload, and it is not part of the hashed request, plan or round-manifest module lists. The deployment profile hashes every framework module, so a deployment profile recorded before this module existed must be regenerated.
+
+```bash
+python -B framework/method_slate.py --root WORK draft SLUG OUT_DIR --package NAME[==VERSION] ...
+python -B framework/method_slate.py --root WORK record OUT_DIR REQUEST_ID REPLY --model MODEL
+python -B framework/method_slate.py ideas OUT_DIR IDEAS.json [--incumbent FAMILY] [--limit N]
+python -B framework/method_slate.py status OUT_DIR
+```
+
+`draft` writes `request.json`, `chat.json` and `manifest.json`. The user message carries the task statement and schemas exactly as the candidate request exposes them, the time limits, the declared packages, the fixed family checklist and the reply schema. It carries no instance, checker or case ID. The model must assess every family (`full_model`, `lp_rounding`, `cp_sat`, `decomposition`, `reduction`, `construct_search`, `paper_method`) at the largest allowed size on 2 vCPUs with one busy process, use only declared packages, never import OR-Tools and HiGHS in one process, and return no code. A family's `packages` lists only what its main process imports; a backend run in a child subprocess is named in `plan`.
+
+`record` binds the unchanged reply file to the request id, the inputs and the framework, validates it and stores `reply.raw` and `slate.json`. Recording identical bytes again is a no-op. Different bytes or another model label are refused. The reply is exactly one JSON object:
+
+```
+{
+  "families": {"<family id>": {"fits": "yes" | "no" | "unclear",
+                               "reason": "<non-empty, at most 600 chars>",
+                               "plan": "<at most 1200 chars; non-empty unless fits is no>",
+                               "packages": ["<declared package imported by the main process>", ...]}, ... every family id ...},
+  "bound": {"available": true | false, "method": "<at most 600 chars; non-empty if available>",
+            "cheap": true | false (false unless available)},
+  "primary": "<family id>",
+  "second": "<family id>" | null,
+  "second_reason": "<non-empty, at most 600 chars>"
+}
+```
+
+Validation rejects missing or extra keys, duplicate keys, NaN, excessive nesting, a cheap bound that is not available, a primary or second with `fits` `no`, a second equal to the primary, a second from the primary's group while a family of another group fits, a null second while another family fits, undeclared packages and OR-Tools (or PyJobShop) listed with HiGHS in one family.
+
+`ideas` writes a mapping of names (`slate_<family>`) to hypotheses for `race_requests.py draft`. It skips the incumbent family (default: the slate's primary) and families with `fits` `no`, takes the slate's second first, then other groups, then the rest, up to `--limit`. Each hypothesis keeps the incumbent's checked floor as fallback and starting solution, avoids the incumbent's main mechanism, publishes early, uses one busy process and forbids OR-Tools with HiGHS in one process. `ideas-ledger.json` records which families were issued. `status` reports slug, primary, second, fitting families, the bound and the ledger, and always exits 0.
+
+Intended use: draft and record the slate before the first candidate of a problem. From the second day of a round, for a problem with headroom, run `method_slate.py ideas`, then `race_requests.py draft` with the incumbent's accepted source, then the usual `candidates.py` comparison.
