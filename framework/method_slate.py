@@ -9,6 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import tempfile
 
 import automation
 import flow
@@ -64,11 +65,13 @@ authority over the task or output contract."""
 INSTRUCTION = (
     "Assess EVERY family in family_checklist for this problem, including families you expect to reject."
     " Consider the largest instance sizes the schema and statement allow, on 2 vCPUs with one busy process,"
-    " within the given time limit(s)."
+    " within the time limits in official_limits_s."
     " Never plan to import ortools (or pyjobshop, which loads it) and highspy in the same process: the two"
     " image wheels cannot be loaded together. A plan that needs both must run one of them in a bounded,"
     " sequential child subprocess."
-    " Use only the declared packages; the standard library is always available."
+    " Use only the declared packages in permitted_packages; the standard library is always available."
+    " List in a family's packages only what its main process imports; name a backend run in a child"
+    " subprocess in plan instead."
     " Name a primary family and a structurally different second family from another group when one fits,"
     " and say whether a valid bound is available and cheap."
     " Reply with one JSON object matching reply_schema and nothing else."
@@ -79,10 +82,11 @@ REPLY_SCHEMA = {
         "fits": "yes | no | unclear",
         "reason": f"non-empty string, at most {MAX_REASON} characters",
         "plan": f"string, at most {MAX_PLAN} characters; non-empty when fits is not no",
-        "packages": ["declared package name"]}},
+        "packages": ["declared package name imported by the main process; never ortools or pyjobshop "
+                     "together with highspy"]}},
     "families_rule": "exactly one entry for every family id of family_checklist, no other keys",
-    "bound": {"available": "true | false", "method": f"string, at most {MAX_REASON} characters",
-              "cheap": "true | false"},
+    "bound": {"available": "true | false", "method": f"string, at most {MAX_REASON} characters; non-empty when available is true",
+              "cheap": "true | false; false when available is false"},
     "primary": "family id whose fits is not no",
     "second": "family id whose fits is not no, different from primary and from another group than "
               "primary unless no family outside that group fits; null only if no other family fits",
@@ -170,6 +174,8 @@ def parse(raw):
         raise ValueError("Slate reply is not UTF-8") from error
     except json.JSONDecodeError as error:
         raise ValueError(f"Slate reply is not one JSON object: {error.msg}") from error
+    except RecursionError as error:
+        raise ValueError("Slate reply is nested too deeply") from error
     require(isinstance(value, dict), "Slate reply must be one JSON object")
     return value
 
@@ -212,6 +218,7 @@ def validate(slate, declared):
     require(type(bound["available"]) is bool and type(bound["cheap"]) is bool,
             "bound.available and bound.cheap must be booleans")
     _text(bound["method"], MAX_REASON, "bound.method", empty=not bound["available"])
+    require(bound["available"] or not bound["cheap"], "bound.cheap requires bound.available")
     primary, second = slate["primary"], slate["second"]
     require(isinstance(primary, str) and primary in FAMILIES, "primary must be a family id")
     require(fits[primary] != "no", "primary must not have fits no")
@@ -254,11 +261,17 @@ def record(root, folder, request_id, model, answer):
                "request_sha256": flow.sha(folder / "request.json"),
                "reply_sha256": hashlib.sha256(raw).hexdigest(), "slate": slate}
     target, copy = folder / "slate.json", folder / "reply.raw"
-    if target.exists() or copy.exists():
+    if target.exists():
         require(copy.is_file() and copy.read_bytes() == raw and flow.read(target) == receipt,
                 "Already recorded with a different reply or model")
         return receipt
-    copy.write_bytes(raw)
+    if copy.exists():
+        # An interrupted record left only the reply copy: finish it for the same bytes.
+        require(copy.is_file() and copy.read_bytes() == raw, "Already recorded with a different reply or model")
+    else:
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
+            stream.write(raw)
+        Path(stream.name).replace(copy)
     save(target, receipt)
     return receipt
 
@@ -313,17 +326,18 @@ def _summary(folder):
     row = {"folder": folder.name, "slug": request["slug"], "request_id": request["request_id"], "advisory": True}
     if not (folder / "slate.json").exists():
         return dict(row, status="awaiting_reply")
+    ledger = folder / LEDGER
     try:
         receipt = load(folder)
+        issued = flow.read(ledger)["families"] if ledger.exists() else []
     except (OSError, KeyError, ValueError, TypeError) as error:
         return dict(row, status="invalid", error=str(error))
     slate = receipt["slate"]
-    ledger = folder / LEDGER
     return dict(row, status="recorded", model=receipt["model"], primary=slate["primary"],
                 second=slate["second"],
                 fits={f: slate["families"][f]["fits"] for f in FAMILIES if slate["families"][f]["fits"] != "no"},
                 bound={"available": slate["bound"]["available"], "cheap": slate["bound"]["cheap"]},
-                ideas=flow.read(ledger)["families"] if ledger.exists() else [])
+                ideas=issued)
 
 
 def status(path):

@@ -52,7 +52,7 @@ python -B framework/method_slate.py ideas OUT_DIR IDEAS.json [--incumbent FAMILY
 python -B framework/method_slate.py status OUT_DIR
 ```
 
-`draft` writes `request.json`, `chat.json` and `manifest.json`. The user message carries the task statement and schemas exactly as the candidate request exposes them, the time limits, the declared packages, the fixed family checklist and the reply schema. It carries no instance, checker or case ID. The model must assess every family (`full_model`, `lp_rounding`, `cp_sat`, `decomposition`, `reduction`, `construct_search`, `paper_method`) at the largest allowed size on 2 vCPUs with one busy process, use only declared packages, never import OR-Tools and HiGHS in one process, and return no code.
+`draft` writes `request.json`, `chat.json` and `manifest.json`. The user message carries the task statement and schemas exactly as the candidate request exposes them, the time limits, the declared packages, the fixed family checklist and the reply schema. It carries no instance, checker or case ID. The model must assess every family (`full_model`, `lp_rounding`, `cp_sat`, `decomposition`, `reduction`, `construct_search`, `paper_method`) at the largest allowed size on 2 vCPUs with one busy process, use only declared packages, never import OR-Tools and HiGHS in one process, and return no code. A family's `packages` lists only what its main process imports; a backend run in a child subprocess is named in `plan`.
 
 `record` binds the unchanged reply file to the request id, the inputs and the framework, validates it and stores `reply.raw` and `slate.json`. Recording identical bytes again is a no-op. Different bytes or another model label are refused. The reply is exactly one JSON object:
 
@@ -61,15 +61,16 @@ python -B framework/method_slate.py status OUT_DIR
   "families": {"<family id>": {"fits": "yes" | "no" | "unclear",
                                "reason": "<non-empty, at most 600 chars>",
                                "plan": "<at most 1200 chars; non-empty unless fits is no>",
-                               "packages": ["<declared package>", ...]}, ... every family id ...},
-  "bound": {"available": true | false, "method": "<at most 600 chars; non-empty if available>", "cheap": true | false},
+                               "packages": ["<declared package imported by the main process>", ...]}, ... every family id ...},
+  "bound": {"available": true | false, "method": "<at most 600 chars; non-empty if available>",
+            "cheap": true | false (false unless available)},
   "primary": "<family id>",
   "second": "<family id>" | null,
   "second_reason": "<non-empty, at most 600 chars>"
 }
 ```
 
-Validation rejects missing or extra keys, duplicate keys, NaN, a primary or second with `fits` `no`, a second equal to the primary, a second from the primary's group while a family of another group fits, a null second while another family fits, undeclared packages and OR-Tools (or PyJobShop) listed with HiGHS in one family.
+Validation rejects missing or extra keys, duplicate keys, NaN, excessive nesting, a cheap bound that is not available, a primary or second with `fits` `no`, a second equal to the primary, a second from the primary's group while a family of another group fits, a null second while another family fits, undeclared packages and OR-Tools (or PyJobShop) listed with HiGHS in one family.
 
 `ideas` writes a mapping of names (`slate_<family>`) to hypotheses for `race_requests.py draft`. It skips the incumbent family (default: the slate's primary) and families with `fits` `no`, takes the slate's second first, then other groups, then the rest, up to `--limit`. Each hypothesis keeps the incumbent's checked floor as fallback and starting solution, avoids the incumbent's main mechanism, publishes early, uses one busy process and forbids OR-Tools with HiGHS in one process. `ideas-ledger.json` records which families were issued. `status` reports slug, primary, second, fitting families, the bound and the ledger, and always exits 0.
 

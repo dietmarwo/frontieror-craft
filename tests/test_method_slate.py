@@ -238,6 +238,91 @@ class MethodSlate(unittest.TestCase):
         self.assertEqual(drafted.returncode, 0, drafted.stderr)
 
 
+class ReviewFixes(unittest.TestCase):
+    """Counterexamples from the independent review."""
+    setUp, write, record = MethodSlate.setUp, MethodSlate.write, MethodSlate.record
+
+    def test_deep_nesting_is_a_clear_rejection(self):
+        raw = b'{"families": ' + b'[' * 200000 + b']' * 200000 + b'}'
+        with self.assertRaisesRegex(ValueError, 'nested too deeply'):
+            self.record(raw=raw)
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ['chat.json', 'manifest.json', 'request.json'])
+
+    def test_interrupted_record_completes_for_the_same_bytes(self):
+        receipt = self.record()
+        (self.folder / 'slate.json').unlink()
+        self.assertEqual(self.record(), receipt)
+        (self.folder / 'slate.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'Already recorded'):
+            self.record(raw=json.dumps(valid_slate(), indent=1).encode())
+        self.assertFalse((self.folder / 'slate.json').exists())
+
+    def test_status_reports_a_corrupt_ledger(self):
+        self.record()
+        (self.folder / method_slate.LEDGER).write_text('{bad')
+        self.assertEqual(method_slate.status(self.folder)['status'], 'invalid')
+        self.assertEqual(method_slate.status(self.work)['slate']['status'], 'invalid')
+
+    def test_cheap_bound_requires_an_available_bound(self):
+        slate = valid_slate()
+        slate['bound'] = {'available': False, 'method': '', 'cheap': True}
+        with self.assertRaisesRegex(ValueError, 'bound.cheap requires bound.available'):
+            self.record(slate)
+        slate['bound']['cheap'] = False
+        self.record(slate)
+
+    def test_request_says_packages_name_the_main_process_only(self):
+        context = json.loads(flow.read(self.folder / 'request.json')['messages'][1]['content'])
+        self.assertIn('main process', context['reply_schema']['families']['<family id>']['packages'][0])
+        self.assertIn('main process', context['instruction'])
+        self.assertIn('official_limits_s', context['instruction'])
+        self.assertIn('permitted_packages', context['instruction'])
+        self.assertIn('false when available is false', context['reply_schema']['bound']['cheap'])
+        self.assertIn('non-empty when available is true', context['reply_schema']['bound']['method'])
+
+    def test_package_names_are_normalized(self):
+        slate = valid_slate()
+        slate['families']['full_model']['packages'] = ['HighsPy==1.16.1']
+        slate['families']['reduction']['packages'] = ['Scheduling_Craft']
+        method_slate.validate(slate, ['highspy', 'ortools', 'scheduling-craft'])
+        for packages, message in ((['highspy', 'HIGHSPY'], 'duplicate package'),
+                                  (['OrTools', 'HighsPy'], 'cannot share one process')):
+            slate['families']['cp_sat']['packages'] = packages
+            with self.assertRaisesRegex(ValueError, message):
+                method_slate.validate(slate, ['highspy', 'ortools'])
+
+    def test_ideas_limit_and_group_order(self):
+        slate = valid_slate()
+        slate['families']['lp_rounding'] = family(fits='no', plan='')
+        slate['families']['paper_method'] = family()
+        slate.update(primary='full_model', second='construct_search')
+        self.record(slate)
+        # second first, then other groups (reduction, paper_method), then the incumbent's group (cp_sat)
+        self.assertEqual(list(method_slate.ideas(self.folder, limit=10)),
+                         ['slate_construct_search', 'slate_reduction', 'slate_paper_method', 'slate_cp_sat'])
+        for limit in (0, -1, True, 1.0):
+            with self.assertRaisesRegex(ValueError, 'positive integer'):
+                method_slate.ideas(self.folder, limit=limit)
+
+    def test_edited_slate_record_is_refused(self):
+        self.record()
+        path = self.folder / 'slate.json'
+        receipt = flow.read(path)
+        receipt['slate']['second'] = 'full_model'
+        flow.save(path, receipt)
+        with self.assertRaisesRegex(ValueError, 'Changed slate record'):
+            method_slate.ideas(self.folder)
+
+    def test_framework_change_refuses_record(self):
+        self.write(valid_slate())
+        request = flow.read(self.folder / 'request.json')
+        original = method_slate.framework
+        self.addCleanup(setattr, method_slate, 'framework', original)
+        method_slate.framework = lambda: dict(original(), **{'method_slate.py': '0' * 64})
+        with self.assertRaisesRegex(ValueError, 'Inputs or framework changed'):
+            method_slate.record(self.root, self.folder, request['request_id'], 'm', self.reply)
+
+
 class Untouched(unittest.TestCase):
     def test_hashed_framework_lists(self):
         # Requests, plans and round manifests hash explicit module lists without this file.
