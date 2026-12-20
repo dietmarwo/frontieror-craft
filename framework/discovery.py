@@ -1,0 +1,280 @@
+"""Budgeted pre-upload discovery. Run trusted adapters locally or replay their evidence."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from discovery_gate import assess
+from discovery_reviews import ROLES, dispatch, packets, rank
+from discovery_profiles import resolve
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def encode(value):
+    return (json.dumps(value, allow_nan=False, sort_keys=True, indent=2) + "\n").encode()
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def strict_object(pairs):
+    require(len({key for key, _ in pairs}) == len(pairs), "duplicate JSON object keys")
+    return dict(pairs)
+
+
+def invoke(command, packet, timeout):
+    require(isinstance(command, list) and command and all(isinstance(x, str) for x in command),
+            "expected a command argument list")
+    proc = subprocess.run(command, input=encode(packet), stdout=subprocess.PIPE,
+                          timeout=timeout, check=True)
+    return json.loads(proc.stdout, object_pairs_hook=strict_object)
+
+
+def panel_signature(rows):
+    signature = []
+    inputs = {}
+    for row in rows:
+        sha = row["input_sha256"]
+        require(re.fullmatch("[0-9a-f]{64}", sha), "invalid input hash")
+        require(inputs.setdefault(sha, row["case"]) == row["case"], "aliased input")
+        signature.append([row[k] for k in ("case", "family", "seed", "limit", "input_sha256")])
+    return sorted(signature)
+
+
+class Session:
+    """One directory per campaign. Verification replays the decisions without adapters."""
+    def __init__(self, root, verify=False):
+        self.root = Path(root).resolve()
+        self.verify = verify
+        self.files = {}
+        self.panels = {}
+        self.checker = None
+        self.used = set()
+
+    def record(self, name, data):
+        path = self.root / name
+        if self.verify:
+            require(path.read_bytes() == data, f"changed record {name}")
+        else:
+            with path.open("xb") as stream:
+                stream.write(data)
+        self.files[name] = digest(data)
+
+    def exchange(self, key, call):
+        name = key + ".json"
+        result = read(self.root / name) if self.verify else call()
+        self.record(name, encode(result))
+        return result
+
+    def snapshot(self, key, source):
+        name = key + ".py"
+        data = ((self.root / name) if self.verify else Path(source)).read_bytes()
+        compile(data, name, "exec")
+        self.record(name, data)
+        return name
+
+    def evaluate(self, key, phase, number, base, trial):
+        cfg = self.cfg
+        panel = f"{phase}:{number}"
+        cpus = cfg.get("panel_cpus", {}).get(panel, cfg.get("cpus", 1))
+        require(type(cpus) is int and cpus in (1, 2), "invalid panel CPU count")
+        request = dict(problem=cfg["problem"], phase=phase, round=number, cpus=cpus,
+                       base=str(self.root / base), trial=str(self.root / trial))
+        for option in ("host_cpus", "job_mib"):
+            if option in cfg:
+                request[option] = cfg[option]
+        require(request.get("host_cpus", cpus) >= cpus, "host budget smaller than worker")
+        evidence = self.exchange(key, lambda: invoke(cfg["evaluate_command"], request, self.timeout))
+        for arm, name in (("base", base), ("trial", trial)):
+            require(evidence[f"{arm}_sha256"] == self.files[name] ==
+                    digest((self.root / name).read_bytes()), "solver drift")
+        checker = evidence["checker_sha256"]
+        require(re.fullmatch("[0-9a-f]{64}", checker) and checker ==
+                cfg.get("checker_sha256", checker), "unexpected checker")
+        if self.checker is None:
+            self.checker = checker
+        require(checker == self.checker, "checker changed")
+        rows = evidence["rows"]
+        verdict = assess(rows, **self.policy)
+        require(verdict["pairs"] == len(rows) > 0, "invalid evidence or policy")
+        sig = panel_signature(rows)
+        require(len(sig) == cfg["panel_sizes"][panel], f"incomplete {panel}")
+        if "panel_sha256" in cfg:
+            require(digest(encode(sig)) == cfg["panel_sha256"][panel], "unplanned panel")
+        if panel in self.panels:
+            require(self.panels[panel] == sig, "different challenger panels")
+        else:
+            hashes = {r[-1] for r in sig}
+            require(hashes.isdisjoint(self.used), "input reused across panels")
+            self.used.update(hashes)
+            self.panels[panel] = sig
+        self.record(key + "-decision.json", encode(verdict))
+        return verdict
+
+    def run(self, cfg):
+        if not self.verify:
+            self.root.mkdir(parents=True, exist_ok=False)
+        self.cfg = cfg
+        self.record("config.json", encode(cfg))
+        problem = cfg["problem"]
+        require(isinstance(problem["slug"], str) and problem["slug"], "missing slug")
+        self.timeout = cfg.get("timeout", 1800)
+        cap = cfg.get("max_rounds", 6)
+        patience = cfg.get("patience", 3)
+        width = cfg.get("max_candidates", 2)
+        require(all(type(n) is int and n > 0 for n in (cap, patience, width, self.timeout)),
+                "budgets must be positive integers")
+        require(type(cfg.get("cpus", 1)) is int and cfg.get("cpus", 1) in (1, 2),
+                "expected one or two CPUs")
+        roles = cfg.get("roles", {})
+        require(isinstance(roles, dict) and set(roles) <= set(ROLES), "unknown review role")
+        for key in ("host_cpus", "job_mib", "review_workers"):
+            require(type(cfg.get(key, 1)) is int and cfg.get(key, 1) > 0, f"invalid {key}")
+        self.policy = cfg.get("gate", {})
+        discovery = dict(model=cfg.get("discovery_model", "gpt-6.3-astra"),
+                         reasoning_effort=cfg.get("discovery_effort", "xhigh"))
+        build = dict(model=cfg.get("implementation_model", "gpt-6.2-sol"),
+                     reasoning_effort=cfg.get("implementation_effort", "high"))
+        original = incumbent = self.snapshot("original", cfg["base"])
+        known = {self.files[original]}
+        history, backlog, attempted = [], {}, set()
+        flat, stop = 0, "budget"
+        for number in range(1, cap + 1):
+            prefix = f"r{number}"
+            prompts = packets(problem, {"sha256": self.files[incumbent],
+                                        "source": (self.root / incumbent).read_text(encoding="utf-8")},
+                              history, number)
+            commands = {}
+            for role, prompt in prompts.items():
+                route = roles.get(role, {})
+                require(isinstance(route, dict) and set(route) <= {"command", "model", "reasoning_effort"},
+                        "invalid review route")
+                commands[role] = route.get("command", cfg.get("review_command"))
+                prompt.update({k: route.get(k, v) for k, v in discovery.items()})
+                require(all(isinstance(prompt[k], str) and prompt[k] for k in discovery), "invalid model")
+            self.record(prefix + "-prompts.json", encode(prompts))
+            reviews = self.exchange(prefix + "-reviews", lambda: dispatch(
+                prompts, commands, workers=cfg.get("review_workers", 4),
+                timeout=self.timeout))
+            ranked = rank(reviews)
+            for idea in ranked:
+                if idea["id"] not in attempted:
+                    backlog[idea["id"]] = idea
+            queue = sorted(backlog.values(), key=lambda x: (-x["score"], -len(x["roles"]), x["id"]))
+            self.record(prefix + "-queue.json", encode(queue))
+            spec = dict(problem=problem, round=number, base=str(self.root / incumbent),
+                        queue=queue, max_candidates=width, **build)
+            plan = self.exchange(prefix + "-build", lambda: invoke(
+                cfg["implement_command"], spec, self.timeout)) if queue else {"candidates": []}
+            candidates = plan["candidates"]
+            require(isinstance(candidates, list) and len(candidates) <= width, "invalid build count")
+            closed = plan.get("dismissed", {})
+            require(isinstance(closed, dict), "invalid dismissal")
+            for idea_id, reason in closed.items():
+                require(idea_id in backlog and isinstance(reason, str) and reason.strip(),
+                        "invalid dismissal")
+                del backlog[idea_id]
+                attempted.add(idea_id)
+            report = dict(round=number, results=[], dismissed=closed, promoted=None)
+            eligible = []
+            blocked = False
+            offered = set()
+            for i, candidate in enumerate(candidates):
+                idea_id = candidate["id"]
+                require(idea_id in backlog and idea_id not in offered, "repeated or unknown proposal")
+                offered.add(idea_id)
+                key = prefix + f"-c{i}"
+                trial = self.snapshot(key, candidate["path"])
+                if self.files[trial] in known:
+                    report["results"].append(dict(id=idea_id, duplicate=True))
+                    blocked = True
+                    continue
+                known.add(self.files[trial])
+                del backlog[idea_id]
+                attempted.add(idea_id)
+                gate = self.evaluate(key + "-dev", "development", number, incumbent, trial)
+                report["results"].append(dict(id=idea_id, development=gate))
+                blocked |= self.blocker(gate)
+                if gate["promote"]:
+                    eligible.append((gate["rescued_pairs"], gate["mean_gain"], idea_id, trial))
+            if eligible:
+                _, _, idea_id, trial = max(eligible)
+                decision = self.evaluate(prefix + "-challenge", "challenge", number, incumbent, trial)
+                report.update(finalist=idea_id, challenge=decision)
+                blocked |= self.blocker(decision)
+                if decision["promote"]:
+                    incumbent = trial
+                    report["promoted"] = idea_id
+            flat = 0 if report["promoted"] or blocked or backlog else flat + 1
+            report.update(flat=flat, pending=sorted(backlog), incumbent=self.files[incumbent])
+            self.record(prefix + "-summary.json", encode(report))
+            history.append(report)
+            if flat >= patience:
+                stop = "patience"
+                break
+
+        freeze = dict(stop=stop, rounds=len(history), flat=flat, pending=sorted(backlog),
+                      original=self.files[original], finalist=self.files[incumbent])
+        self.record("freeze.json", encode(freeze))
+        holdout = None
+        if original != incumbent:
+            self.record("holdout-opened.json", encode(freeze))
+            holdout = self.evaluate("holdout", "holdout", 0, original, incumbent)
+            if not holdout["promote"]:
+                incumbent = original
+        summary = dict(**freeze, selected=incumbent, selected_sha256=self.files[incumbent],
+                       holdout=holdout)
+        self.record("result.json", encode(summary))
+        for name, expected in self.files.items():
+            require(digest((self.root / name).read_bytes()) == expected, f"drift in {name}")
+        self.record("manifest.json", encode(self.files))
+        require({p.name for p in self.root.iterdir()} == set(self.files) and
+                all(p.is_file() and not p.is_symlink() for p in self.root.iterdir()),
+                "unexpected campaign file or link")
+        return summary
+
+    def blocker(self, gate):
+        return (gate["unsafe_trial_pairs"] or gate["unsafe_base_pairs"] or
+                len(gate["families"]) < self.policy.get("min_families", 2))
+
+
+def verify(root):
+    root = Path(root)
+    return Session(root, True).run(read(root / "config.json"))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    run = commands.add_parser("run")
+    run.add_argument("config", type=Path)
+    run.add_argument("work", type=Path)
+    run.add_argument("--profiles", type=Path)
+    run.add_argument("--profile")
+    run.add_argument("--dry-run", action="store_true", help="only print the resolved configuration")
+    commands.add_parser("verify").add_argument("work", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.action == "verify":
+            output = verify(args.work)
+        else:
+            config = read(args.config)
+            if args.profiles or args.profile:
+                require(args.profiles and args.profile, "specify both --profiles and --profile")
+                config = resolve(config, read(args.profiles), args.profile)
+            output = config if args.dry_run else Session(args.work).run(config)
+        sys.stdout.buffer.write(encode(output))
+    except (OSError, KeyError, ValueError, RuntimeError, TypeError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f"discovery failed: {exc}\n")

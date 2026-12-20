@@ -115,14 +115,20 @@ def _launch(job, cpus, search_threads=None):
         return _failure(cpus, f"trial setup failed: {error}")
 
 
-def run_jobs(jobs, threads=8, job_mib=1024, *, cpus_per_job=2, single_search_thread=False):
-    """Yield each original job and verdict as trials complete. No job is dropped."""
+def run_jobs(jobs, threads=8, job_mib=1024, *, cpus_per_job=2, single_search_thread=False,
+             capacity=8):
+    """Yield each original job and verdict as trials complete.
+
+    The capacity limit defaults to eight logical CPUs. Allowed CPU affinity,
+    the requested thread budget, and available memory can reduce concurrency.
+    """
     flow.check(type(cpus_per_job) is int and cpus_per_job in (1, 2), "cpus_per_job must be one or two")
     flow.check(type(single_search_thread) is bool, "single_search_thread must be a boolean")
     flow.check(type(threads) is int and threads >= cpus_per_job, "threads must cover at least one trial")
     flow.check(type(job_mib) is int and job_mib > 0, "job_mib must be a positive integer")
+    flow.check(type(capacity) is int and capacity >= cpus_per_job, "capacity must cover at least one trial")
     flow.check(hasattr(os, "sched_getaffinity"), "race workers require Linux CPU affinity")
-    cpus = sorted(os.sched_getaffinity(0))[:min(8, threads)]
+    cpus = sorted(os.sched_getaffinity(0))[:min(capacity, threads)]
     idle = [tuple(cpus[i:i + cpus_per_job]) for i in range(0, len(cpus) - cpus_per_job + 1, cpus_per_job)]
     flow.check(idle, "race workers require enough available CPUs for one trial")
     remaining = iter(jobs)
