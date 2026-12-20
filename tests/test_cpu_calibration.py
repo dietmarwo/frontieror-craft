@@ -61,6 +61,20 @@ class CpuCalibrationTests(unittest.TestCase):
                 quiet.configure_campaign(updated, work, "auto")
             with self.assertRaises(FileExistsError):
                 quiet.configure_campaign(config, work, "auto")
+            # A calibration that cannot start leaves nothing behind, so the same name can be retried.
+            retry = Path(root) / "retry"
+            with patch.object(calibration, "calibrate", side_effect=calibration.MeasurementError("no CPUs")):
+                with self.assertRaises(calibration.MeasurementError):
+                    quiet.configure_campaign(config, retry, "auto")
+            self.assertFalse((Path(root) / "retry.timing").exists())
+            # A completed but failing calibration keeps its profile for inspection.
+            failed = dict(profile, status="fail")
+            with patch.object(calibration, "calibrate", return_value=failed), \
+                    patch.object(calibration, "_save_profile",
+                                 side_effect=lambda path, _: Path(path).write_text("{}")):
+                with self.assertRaises(ValueError):
+                    quiet.configure_campaign(config, retry, "auto")
+            self.assertTrue((Path(root) / "retry.timing" / "profile.json").exists())
 
     def test_pair_and_full_load_evidence(self):
         calls = []

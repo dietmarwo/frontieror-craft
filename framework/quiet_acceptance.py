@@ -87,10 +87,18 @@ def configure_campaign(config, work, cpu_spec):
     timing = work.with_name(work.name + ".timing")
     timing.mkdir(mode=0o700, parents=True, exist_ok=False)
     path = timing / "profile.json"
-    with _exclusive():
-        profile = cpu_calibration.calibrate(cpus, workers=1)
-        cpu_calibration._save_profile(path, profile)
-        _require(profile["status"] == "pass", f"no passing calibration, see {path}")
+    try:
+        with _exclusive():
+            profile = cpu_calibration.calibrate(cpus, workers=1)
+            cpu_calibration._save_profile(path, profile)
+            _require(profile["status"] == "pass", f"no passing calibration, see {path}")
+    except BaseException:
+        # Keep a saved failing profile for inspection. An empty directory would only block a retry.
+        try:
+            timing.rmdir()
+        except OSError:
+            pass
+        raise
     lane = profile["lanes"][0]
     selected = {"calibration_id": cpu_calibration.calibration_id(profile),
                 "cpu_lanes": {"1": lane[:1], "2": lane}}
