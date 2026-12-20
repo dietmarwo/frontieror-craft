@@ -38,6 +38,14 @@ Keep candidates within max_candidates. Use dismissed only for ideas you can rule
 Do not use tools, access files, or run code.
 """
 
+_BUILD_DEFERRAL = """You may also return deferred, an object mapping low-priority idea IDs
+to specific reasons to leave them untested in this campaign. An ID can appear only once.
+"""
+_BUILD_ARCHITECTURE = """Prioritize the fresh_idea_ids in architectural_discovery.
+Use candidate slots for a new architecture before routine changes when an experiment is feasible.
+Follow the directive and implement a testable change to the proposed mechanism.
+"""
+
 
 def _require(condition, message):
     if not condition:
@@ -159,14 +167,22 @@ def _patched(source, edits):
     return result.encode("utf-8")
 
 
-def _materialize(reply, source, ids, limit, campaign):
-    _require(reply.keys() in ({"candidates"}, {"candidates", "dismissed"}), "invalid build response fields")
+def _materialize(reply, source, ids, limit, campaign, allow_deferrals=False):
+    allowed = {"candidates", "dismissed"}
+    if allow_deferrals:
+        allowed.add("deferred")
+    _require("candidates" in reply and reply.keys() <= allowed, "invalid build response fields")
     candidates, dismissed = reply["candidates"], reply.get("dismissed", {})
     _require(isinstance(candidates, list) and len(candidates) <= limit, "invalid candidate count")
     _require(isinstance(dismissed, dict) and all(
         key in ids and isinstance(value, str) and value.strip() for key, value in dismissed.items()
     ), "invalid dismissed ideas")
-    used = set(dismissed)
+    deferred = reply.get("deferred", {})
+    _require(isinstance(deferred, dict) and all(
+        key in ids and key not in dismissed and isinstance(value, str) and value.strip()
+        for key, value in deferred.items()
+    ), "invalid deferred ideas")
+    used = set(dismissed) | set(deferred)
     prepared = []
     for candidate in candidates:
         _require(isinstance(candidate, dict) and candidate.keys() == {"id", "edits"}, "invalid candidate fields")
@@ -177,6 +193,8 @@ def _materialize(reply, source, ids, limit, campaign):
         compile(data, "<candidate>", "exec", dont_inherit=True)
         prepared.append((idea_id, data))
     result = {"candidates": [], "dismissed": dismissed}
+    if "deferred" in reply:
+        result["deferred"] = deferred
     if prepared:
         parent = Path(tempfile.gettempdir()).resolve()
         if parent.is_relative_to(campaign):
@@ -204,9 +222,16 @@ def bridge(provider, executable, packet, timeout):
     base, source, ids, limit = _build_inputs(packet)
     inline = {key: value for key, value in packet.items() if key != "base"}
     inline["base_source"] = source
-    prompt = _BUILD + json.dumps(inline, allow_nan=False)
+    allow_deferrals = packet.get("allow_deferrals", False)
+    _require(type(allow_deferrals) is bool, "invalid allow_deferrals")
+    instructions = _BUILD
+    if allow_deferrals:
+        instructions += _BUILD_DEFERRAL
+    if "architectural_discovery" in inline:
+        instructions += _BUILD_ARCHITECTURE
+    prompt = instructions + json.dumps(inline, allow_nan=False)
     reply = _ask(provider, executable, packet, prompt, timeout)
-    return _materialize(reply, source, ids, limit, base.parent.resolve())
+    return _materialize(reply, source, ids, limit, base.parent.resolve(), allow_deferrals)
 
 
 def main():

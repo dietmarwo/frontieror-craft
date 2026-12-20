@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 
+from discovery_gap import ARCHITECTURE_BRIEF, CompetitiveGap
 from discovery_gate import assess
 from discovery_reviews import ROLES, dispatch, packets, rank
 from discovery_profiles import resolve
@@ -143,6 +144,7 @@ class Session:
         for key in ("host_cpus", "job_mib", "review_workers"):
             require(type(cfg.get(key, 1)) is int and cfg.get(key, 1) > 0, f"invalid {key}")
         self.policy = cfg.get("gate", {})
+        gap = CompetitiveGap(cfg["competitive_gap"]) if "competitive_gap" in cfg else None
         discovery = dict(model=cfg.get("discovery_model", "gpt-6.3-astra"),
                          reasoning_effort=cfg.get("discovery_effort", "xhigh"))
         build = dict(model=cfg.get("implementation_model", "gpt-6.2-sol"),
@@ -150,12 +152,17 @@ class Session:
         original = incumbent = self.snapshot("original", cfg["base"])
         known = {self.files[original]}
         history, backlog, attempted = [], {}, set()
+        deferred, seen_proposals, architectural_ideas = {}, set(), set()
         flat, stop = 0, "budget"
         for number in range(1, cap + 1):
             prefix = f"r{number}"
             prompts = packets(problem, {"sha256": self.files[incumbent],
                                         "source": (self.root / incumbent).read_text(encoding="utf-8")},
                               history, number)
+            reset = gap.outstanding if gap else None
+            if reset:
+                for prompt in prompts.values():
+                    prompt["brief"] += " " + ARCHITECTURE_BRIEF
             commands = {}
             for role, prompt in prompts.items():
                 route = roles.get(role, {})
@@ -170,12 +177,28 @@ class Session:
                 timeout=self.timeout))
             ranked = rank(reviews)
             for idea in ranked:
-                if idea["id"] not in attempted:
-                    backlog[idea["id"]] = idea
-            queue = sorted(backlog.values(), key=lambda x: (-x["score"], -len(x["roles"]), x["id"]))
+                idea_id = idea["id"]
+                if reset and idea_id not in seen_proposals:
+                    architectural_ideas.add(idea_id)
+                if idea_id not in attempted and idea_id not in deferred:
+                    backlog[idea_id] = idea
+                seen_proposals.add(idea_id)
+            queue = sorted(backlog.values(), key=lambda x: (
+                bool(reset) and x["id"] not in architectural_ideas,
+                -x["score"], -len(x["roles"]), x["id"],
+            ))
             self.record(prefix + "-queue.json", encode(queue))
             spec = dict(problem=problem, round=number, base=str(self.root / incumbent),
                         queue=queue, max_candidates=width, **build)
+            if gap:
+                spec["allow_deferrals"] = True
+            if reset:
+                spec["architectural_discovery"] = {
+                    **reset,
+                    "directive": ARCHITECTURE_BRIEF,
+                    "fresh_idea_ids": [idea["id"] for idea in queue
+                                       if idea["id"] in architectural_ideas],
+                }
             plan = self.exchange(prefix + "-build", lambda: invoke(
                 cfg["implement_command"], spec, self.timeout)) if queue else {"candidates": []}
             candidates = plan["candidates"]
@@ -187,10 +210,18 @@ class Session:
                         "invalid dismissal")
                 del backlog[idea_id]
                 attempted.add(idea_id)
+            new_deferrals = plan.get("deferred", {}) if gap else {}
+            require(isinstance(new_deferrals, dict), "invalid deferrals")
+            for idea_id, reason in new_deferrals.items():
+                require(idea_id in backlog and isinstance(reason, str) and reason.strip(),
+                        "invalid deferral")
+                deferred[idea_id] = reason
+                del backlog[idea_id]
             report = dict(round=number, results=[], dismissed=closed, promoted=None)
             eligible = []
             blocked = False
             offered = set()
+            tested = set()
             for i, candidate in enumerate(candidates):
                 idea_id = candidate["id"]
                 require(idea_id in backlog and idea_id not in offered, "repeated or unknown proposal")
@@ -206,27 +237,51 @@ class Session:
                 attempted.add(idea_id)
                 gate = self.evaluate(key + "-dev", "development", number, incumbent, trial)
                 report["results"].append(dict(id=idea_id, development=gate))
-                blocked |= self.blocker(gate)
+                trial_blocked = self.blocker(gate)
+                blocked |= trial_blocked
+                if reset and idea_id in architectural_ideas and not trial_blocked:
+                    tested.add(idea_id)
                 if gate["promote"]:
                     eligible.append((gate["rescued_pairs"], gate["mean_gain"], idea_id, trial))
             if eligible:
                 _, _, idea_id, trial = max(eligible)
                 decision = self.evaluate(prefix + "-challenge", "challenge", number, incumbent, trial)
                 report.update(finalist=idea_id, challenge=decision)
-                blocked |= self.blocker(decision)
+                if self.blocker(decision):
+                    blocked = True
+                    tested.discard(idea_id)
                 if decision["promote"]:
                     incumbent = trial
                     report["promoted"] = idea_id
-            flat = 0 if report["promoted"] or blocked or backlog else flat + 1
+            made_comparison = any("development" in item for item in report["results"])
+            if gap:
+                stalled = gap.observe(report, tested)
+                report["competitive_gap"] = dict(
+                    gap.status(), stalled=stalled, architectural_round=bool(reset),
+                    deferred=dict(deferred), safety_or_evidence_blocked=bool(blocked),
+                    made_comparison=made_comparison,
+                )
+                if not gap.outstanding:
+                    architectural_ideas.clear()
+            flat_eligible = not (report["promoted"] or blocked or backlog)
+            if gap and gap.material and not made_comparison:
+                flat_eligible = False
+            flat = flat + 1 if flat_eligible else 0
             report.update(flat=flat, pending=sorted(backlog), incumbent=self.files[incumbent])
             self.record(prefix + "-summary.json", encode(report))
             history.append(report)
-            if flat >= patience:
+            if flat >= patience and (gap is None or gap.allows_patience()):
                 stop = "patience"
                 break
 
         freeze = dict(stop=stop, rounds=len(history), flat=flat, pending=sorted(backlog),
                       original=self.files[original], finalist=self.files[incumbent])
+        if gap:
+            freeze["competitive_gap"] = dict(
+                gap.status(), deferred=dict(deferred),
+                cutoff="eligible_flat_rounds" if stop == "patience" else "round_budget",
+                flat_round_criterion_met=stop == "patience",
+            )
         self.record("freeze.json", encode(freeze))
         holdout = None
         if original != incumbent:

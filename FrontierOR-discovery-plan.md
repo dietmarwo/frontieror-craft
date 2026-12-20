@@ -81,6 +81,30 @@ Every trial must be checker-valid, finite, cleanly terminated and strictly insid
 
 Write `freeze.json` before opening the holdout. Compare the frozen finalist to the **original** solver to detect accumulated drift. Restore the original on a failed holdout. Skip the holdout if the incumbent never changed. The runner refuses an existing work directory. If a holdout run is interrupted, treat it as spent, retain the incomplete directory and start a separately budgeted campaign with a fresh holdout. Protect the case bank externally so another directory cannot silently reuse it.
 
+### Use competitive results to trigger a new search
+
+To activate this policy, include the following object in the campaign configuration. Replace the example scores with comparable, observed, higher-is-better scores for a single problem and retain their dated source with the private evidence.
+
+```json
+{
+  "competitive_gap": {
+    "incumbent_score": 0.95,
+    "target_score": 1.0,
+    "tolerance": 0.01,
+    "meaningful_gain": 0.01,
+    "trigger_rounds": 1
+  }
+}
+```
+
+Both scores are required. The last three fields show the defaults. Omitting the entire object preserves the original workflow. The relative deficit is the positive part of target minus incumbent, divided by the absolute target. A zero target uses the absolute incumbent or one. Only a deficit strictly above the tolerance is material. Local gains never change the observed scores. Start a new campaign to incorporate new portal evidence.
+
+A round stalls if there is no promotion or if either paired panel for the promoted solver falls below the meaningful gain. A material deficit and enough consecutive stalls trigger a new architectural review in the next round. Two reviewers see only the public problem and the brief. The other five receive the round summaries, which record both observed scores, so treat their prompts as private evidence. Fresh proposal IDs from the reset take priority. Use distinct mechanisms and reserve new IDs for genuine changes. The runner checks ID freshness and solver bytes. A reviewer still has to assess whether the mechanism is original.
+
+The build adapter can return a `deferred` object mapping queued IDs to nonempty explanations. Without `competitive_gap` the runner ignores it and the command-line bridge rejects it. Those ideas leave the active queue and remain visible in summaries and the freeze record. They remain untested. A reset stays open until at least one fresh proposal has an eligible comparison. Development safety or evidence failures and a blocked challenge cannot satisfy this requirement for the affected idea. One completed reset suffices per plateau. A meaningful confirmed promotion permits another reset on a subsequent stall.
+
+For a material gap, patience requires a completed reset, no pending reset, and consecutive eligible flat rounds with actual development comparisons. Deferring everything cannot by itself end the search early. The hard round budget still applies. Inspect `competitive_gap` in the freeze record for completed and outstanding reviews, cutoff and deferrals. A patience stop says only that the tested alternatives stopped winning under the configured gates. It gives no evidence that the competitive deficit has closed. The original holdout and rollback rules still apply.
+
 ## 6. Operate the framework
 
 From the patched checkout on Linux, first run the self-contained demonstration. Its model responses are fixtures. It executes both solvers and the independent checker.
