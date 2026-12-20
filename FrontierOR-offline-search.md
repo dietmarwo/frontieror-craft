@@ -6,7 +6,7 @@ Use this workflow before a first upload, after a material competitive gap trigge
 
 ## 1. Run a small example
 
-From the framework root with Python 3.12, run these commands. No external packages, credentials or remote services are needed.
+From the repository root with Python 3.12, run these commands. No external packages, credentials or remote services are needed.
 
 ```sh
 work=$(mktemp -d)
@@ -49,7 +49,7 @@ Use the exact regular entry point, including startup, imports, serialization and
 1. Vary structural features deliberately. Examples include capacity slack, lead time, branching depth, demand correlation, route asymmetry, time-window overlap, setup charges and bottleneck utilization. Include extremes and ordinary draws. Verify every generated case independently.
 2. Start with a stratified random bank. Run several immutable baseline versions and preserve their ranking. If historical observations exist, compare ratios only when scoring and reference values make them comparable. Record a complete observed response pattern, including regressions. A single matching score cannot identify an unknown input.
 3. Search generator parameters using random sampling and optionally fcmaes DE with equal expensive-evaluation budgets. Use common underlying draws, retain a family-matched random control, and keep an exploration quota for apparently easy cases. Save every attempt, including failures and duplicate proposals. Resample promising settings with new draws.
-4. Keep two separate rankings, one for attainable improvement and one for similarity to observed behavior. Where installed, `framework/adversarial.py` supports positive minimized costs and complete response patterns. A large checked gain with poor similarity is still valuable stress evidence. Without historical observations, prioritize checked gains, diversity and recurrence.
+4. Keep two separate rankings, one for attainable improvement and one for similarity to observed behavior. The framework ships no matching tool. A matching helper should support positive minimized costs and complete response patterns. A large checked gain with poor similarity is still valuable stress evidence. Without historical observations, prioritize checked gains, diversity and recurrence.
 
 ## 3. Buy information with the extra compute
 
@@ -171,7 +171,7 @@ Measure A against C for the actual deployment decision. If the adapter changes s
 
 ## 7. Accept the regular solver on fresh evidence
 
-Run the full CLI from a cold start. Include imports, native loading, seed creation, search, verification, output and process exit in the target limit. Verify the file independently afterward. Run each pair serially on the same quiet calibrated CPUs, balancing which arm starts first. If the quiet-acceptance extension is installed, use its fresh calibration and journals. Report parallel screens separately. Repeat borderline cases under predeclared seeds and timings.
+Run the full CLI from a cold start. Include imports, native loading, seed creation, search, verification, output and process exit in the target limit. Verify the file independently afterward. Run each pair serially on the same quiet calibrated CPUs, balancing which arm starts first. For a discovery campaign, `python -B framework/discovery.py run CONFIG WORK --quiet-cpus auto` provides the fresh calibration and journals, as described in [Require quiet acceptance evidence](FrontierOR-discovery-plan.md#require-quiet-acceptance-evidence). Report parallel screens separately. Repeat borderline cases under predeclared seeds and timings.
 
 Use ordinary development, challenge and one-use holdout comparisons. The default `discovery_gate.assess` aggregates gains over seeds within case, cases within family and families equally. It requires a positive mean of at least 0.20% for ordinary quality promotion, limits individual loss to 2% and family mean loss to 0.5%, and requires at least two families by default. Its separate rescue rule applies to failing baselines. A trial must be valid, clean and strictly inside the time limit. Check safety and coverage even if mean quality improves.
 
