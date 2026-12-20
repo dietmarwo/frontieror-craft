@@ -11,14 +11,15 @@ from scheduling_strategies import MIP_PACKAGES, SCHEDULING_GUIDE_PINS, STRATEGIE
 # Each backend lists the exact pins its guides were checked against, newest first.
 # Guidance for an older pin stays byte-identical, so recorded requests replay.
 ROUTING = ("vrp-craft", ("0.7.0", "0.6.2", "0.6.1", "0.6.0", "0.5.0", "0.4.0"))
-SCHEDULING = ("scheduling-craft", ("0.4.0", "0.2.0", "0.1.1", "0.1.0", "0.1.0a4"))
+SCHEDULING = ("scheduling-craft", ("0.5.0", "0.4.0", "0.2.0", "0.1.1", "0.1.0", "0.1.0a4"))
 # Releases whose search runs on the time limit alone, with max_moves=None.
-TIME_ONLY = ("0.4.0", "0.2.0", "0.1.1")
-LINEAR = ("lp-ip-craft", ("0.41.0", "0.39.0", "0.38.0", "0.37.0"))
+TIME_ONLY = ("0.5.0", "0.4.0", "0.2.0", "0.1.1")
+LINEAR = ("lp-ip-craft", ("0.42.0", "0.41.0", "0.39.0", "0.38.0", "0.37.0"))
 BINARY_SELECTION_HIGHS_PINS = {
     "0.38.0": ("1.15.1",),
     "0.39.0": ("1.15.1", "1.16.1"),
     "0.41.0": ("1.15.1", "1.16.1"),
+    "0.42.0": ("1.15.1", "1.16.1"),
 }
 
 COMMON = (
@@ -75,7 +76,7 @@ NATIVE_SEARCH = (
     "not that the schedule is optimal.")
 # scheduling-craft 0.3.0 charges each lot-sizing simplex pivot as a move (work accounting
 # version 2), so a fixed move cap allows less search than with 0.2.0. Time-only calls are not
-# affected by the accounting. 0.4.0 keeps this.
+# affected by the accounting. 0.4.0 and 0.5.0 keep this.
 PIVOT_WORK = (
     " From scheduling-craft 0.3.0 on, lot sizing counts each simplex pivot as a move, so a fixed "
     "max_moves cap allows less search than in 0.2.0 and can change the answer. Use the time-only "
@@ -86,6 +87,7 @@ RELEASE_NOTES = {
     ("divisible-delivery-pickup", "0.6.1"): DUAL_SEARCH,
     ("divisible-delivery-pickup", "0.6.2"): DUAL_SEARCH,
     ("divisible-delivery-pickup", "0.7.0"): DUAL_SEARCH,
+    ("scheduling-craft", "0.5.0"): TIME_ONLY_SEARCH,
     ("scheduling-craft", "0.4.0"): TIME_ONLY_SEARCH,
     ("scheduling-craft", "0.2.0"): TIME_ONLY_SEARCH,
     ("scheduling-craft", "0.1.1"): TIME_ONLY_SEARCH,
@@ -117,6 +119,10 @@ KERNEL_NOTES = {
 # perishable. Its solver is that of 0.39.0, so its guides read as with 0.39.0.
 KERNEL_NOTES.update({(identifier, "0.41.0"): note for (identifier, version), note in list(KERNEL_NOTES.items())
                      if version == "0.39.0"})
+# LP-IP-craft 0.42.0 changes only the opt-in module perishable (starting_plan, lp_start) and adds
+# perishable_lp. Its native solver equals that of 0.41.0, so its guides read as with 0.41.0.
+KERNEL_NOTES.update({(identifier, "0.42.0"): note for (identifier, version), note in list(KERNEL_NOTES.items())
+                     if version == "0.41.0"})
 SELECTION = (
     " Use lp_ip_craft.solve_selection with SelectionLimits(time_limit_seconds=remaining, "
     "max_work=work) and start as selected IDs. Decode result.selected_ids and check through "
@@ -235,7 +241,7 @@ GUIDES = {
         "vertex weights and no extra rows or quadratic terms. Edges are compatible pairs. "
         "For an independent set, supply the complement graph if its construction fits the "
         "budget, or use conflicts in ordinary selection."),
-    "graph-colouring": (("lp-ip-craft", ("0.41.0", "0.39.0")),
+    "graph-colouring": (("lp-ip-craft", ("0.42.0", "0.41.0", "0.39.0")),
         "Use this only when every vertex takes one colour, every colour is allowed for every vertex, "
         "adjacent vertices must differ and the objective is the number of colours used. Map vertex IDs to "
         "0..n-1, drop duplicate edges and stop on a self-loop, which admits no colouring. The model takes "
@@ -373,9 +379,9 @@ def candidate_guides(strategies: dict, packages: list[str], *, seconds=None, fea
             if version in TIME_ONLY:
                 search = search.replace("max_moves=work", "max_moves=None")
             guidance += search + RELEASE_NOTES.get((backend, version), "")
-            if version in ("0.2.0", "0.4.0") and identifier in NATIVE_SEARCH_IDS:
+            if version in ("0.2.0", "0.4.0", "0.5.0") and identifier in NATIVE_SEARCH_IDS:
                 guidance += NATIVE_SEARCH
-            if version == "0.4.0" and identifier == "lot-sizing":
+            if version in ("0.4.0", "0.5.0") and identifier == "lot-sizing":
                 guidance += PIVOT_WORK
         if identifier == "binary-selection":
             pins = BINARY_SELECTION_HIGHS_PINS.get(version, ())

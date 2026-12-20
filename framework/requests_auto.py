@@ -8,7 +8,7 @@ import re
 import sys
 
 import guide_policy
-from portfolio import HELPER_ADVICE, HELPER_CALLS, HELPER_NOTES, SHUTTLE_HELPER_USAGE, package_declarations
+from portfolio import HELPER_CALLS, helper_advice, helper_note, package_declarations
 from worker_policy import policy
 
 import capabilities
@@ -254,10 +254,12 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
             # Shipped as source, like native_mip_probe: assemble.py bundles no framework module.
             context["structured_candidate_source"] = inspect.getsource(structured_candidate.structured_candidate)
             inventory = "lp_ip_craft.perishable.solve" in helpers
+            # The notes follow the declared pins and backends; those of earlier pins keep their bytes.
+            declared = package_declarations(packages)
             context["structured_helpers"] = {
                 "feature": "perishable_scenario_tree" if inventory else "fixed_route_shuttle",
-                "advice": HELPER_ADVICE + ("" if inventory else " " + SHUTTLE_HELPER_USAGE),
-                "helpers": [HELPER_NOTES[name] for name in helpers],
+                "advice": helper_advice(helpers, declared),
+                "helpers": [helper_note(name, declared) for name in helpers],
             }
             context["instruction"] += (
                 " To try an advertised structured helper, paste the self-contained structured_candidate_source"
