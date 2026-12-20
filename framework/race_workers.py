@@ -241,7 +241,8 @@ def _worker(work, slug, instance, limit, checker, cpus):
         message = str(error).split("\n", 1)[0][:flow.DIAGNOSTIC_CHARS]
         if isinstance(error, stage1.CheckerIssue):
             diagnostics["independent_checker"] = error.code != "malformed-report"
-            return dict(_failure(cpus, message, **diagnostics), checker_status=error.code)
+            warning = {"checker_warning": error.warning} if error.warning else {}
+            return dict(_failure(cpus, message, **diagnostics), checker_status=error.code, **warning)
         return _failure(cpus, message, **diagnostics)
 
 

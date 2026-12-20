@@ -242,7 +242,7 @@ def _child(args):
             candidate.setdefault("objective_value", 0)
             result = check(candidate)
             # A wrong claim can itself cause infeasibility. Preserve the one
-            # correction and recheck, but never repair a contradictory verdict.
+            # correction and recheck, but never repair a malformed verdict.
             if not isinstance(result, dict) or result.get("feasible") is not False:
                 check_verdict(result)
             objective = result.get("computed_objective_value")

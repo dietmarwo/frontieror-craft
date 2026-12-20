@@ -198,7 +198,8 @@ def assessment(rows, stage, *, floor_only=False):
     codes = set(observed)
     result = {"status": observed[0] if len(codes) == 1 else "mixed",
               "counts": {code: observed.count(code) for code in sorted(codes)}}
-    if stage == "qualification" and not floor_only and codes == {"missing-objective"}:
+    warnings = [row["checker_warning"] for row in rows if row.get("checker_warning")]
+    if stage == "qualification" and not floor_only and codes == {"missing-objective"} and not warnings:
         result["recommendation"] = "stage1_floor_only"
         result["action"] = (
             "The published checker confirmed feasibility without computed_objective_value. "
@@ -207,4 +208,9 @@ def assessment(rows, stage, *, floor_only=False):
             "The existing deployment has not changed.")
     elif codes - {"computed", "feasibility-only"}:
         result["action"] = "Review the checker reports and claims before rebuilding."
+    if warnings:
+        result["warnings"] = {code: warnings.count(code) for code in sorted(set(warnings))}
+        result["action"] = (result.get("action", "") + " A feasible checker report also lists violations. Read the"
+                            " checker and the report, and decide before the upload whether the evaluator will"
+                            " accept such an answer.").strip()
     return result

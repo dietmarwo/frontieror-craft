@@ -102,6 +102,9 @@ def handoff(bundle):
                     "local_checker": flow.read(frozen / "inputs" / slug / "task.json").get("checker_mode")}
              for slug, row in status.items()}
     for slug, risk in risks.items():
+        warnings = sorted({row["checker_warning"] for row in checks[slug] if row.get("checker_warning")})
+        if warnings:
+            risk["checker_warning"] = warnings
         if flow.stage1_floor_only(flow.read(frozen / "inputs" / slug / "task.json")):
             risk["stage1_floor_only"] = True
             risk["objective_evidence"] = sorted({row["objective_evidence"] for row in checks[slug]})

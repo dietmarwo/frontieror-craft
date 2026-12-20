@@ -277,14 +277,21 @@ def _published_check(base, checker, original, inp, out, report, label, *,
     # A historical rehearsal may have its own computed value, but an
     # adapter can never establish that a published field is missing.
     allow_rehearsal = allow_rehearsal and isinstance(result, dict) and "computed_objective_value" in result
-    return stage1.checker_objective_report(result, claim, allow_missing=allow_missing,
-                                           allow_rehearsal=allow_rehearsal)
+    warning = stage1.verdict_warning(result)
+    try:
+        return stage1.checker_objective_report(result, claim, allow_missing=allow_missing,
+                                               allow_rehearsal=allow_rehearsal), warning
+    except stage1.CheckerIssue as issue:
+        issue.warning = warning
+        raise
 
 
 def _trial_failure(name, limit, error):
     row = {"instance": name, "limit": limit, "error": str(error)}
     if isinstance(error, stage1.CheckerIssue):
         row["checker_status"] = error.code
+        if error.warning:
+            row["checker_warning"] = error.warning
     return row
 
 
@@ -350,7 +357,7 @@ def case(work, slug, name, seconds, checker, cause="full", *, resources=None, de
             require(audit is not None or (isinstance(objective, (int, float))
                     and not isinstance(objective, bool) and math.isfinite(objective)), f"{label}: invalid objective")
         if checker:
-            objective_evidence = _published_check(
+            objective_evidence, warning = _published_check(
                 base, checker, original, inp, out, report, label,
                 allow_missing=stage1_floor, allow_rehearsal=not (stage1_floor or deployed))
         row = {"instance": name, "limit": seconds, "elapsed_s": elapsed,
@@ -359,6 +366,8 @@ def case(work, slug, name, seconds, checker, cause="full", *, resources=None, de
                "independent_checker": bool(checker), "log": log}
         if checker:
             row["checker_status"] = objective_evidence
+            if warning:
+                row["checker_warning"] = warning
         if stage1_floor:
             row["objective_evidence"] = objective_evidence
         if audit is not None:

@@ -21,10 +21,13 @@ Use the organizer checker as downloaded. The submission workflow rejects rehears
 | `missing-objective` | A feasible report omitted the canonical field. Review the recommendation above. |
 | `feasibility-only` | The explicitly enabled fallback accepted a missing field. No objective ranking is allowed. |
 | `null-objective`, `malformed-objective`, `objective-mismatch` | The field exists but is null, has the wrong type, or differs numerically. Investigate the checker and the submitted decisions. |
-| `contradictory-violations`, `malformed-violations` | A true feasibility verdict has a nonempty violations list or an invalid violations type. Reject the report. An absent list or an empty list is acceptable. |
 | `alternate-objective-key`, `invalid-reported-objective` | Inspect the actual schema. A similar key or an inconsistent echo of the claim is unsafe evidence for a downgrade. |
-| `malformed-report`, `malformed-verdict`, `invalid-claim`, `infeasible`, `rehearsal-adapter` | Resolve the indicated defect. Invalid JSON, duplicate keys and nonfinite JSON numbers are malformed. |
+| `malformed-report`, `malformed-verdict`, `invalid-claim`, `infeasible`, `rehearsal-adapter` | Resolve the indicated defect. Invalid JSON and duplicate keys are malformed. A nonfinite computed objective is `malformed-objective`. A nonfinite number in any other field is ignored. |
 | `mixed` | Inspect the per-status counts and trial rows. No automatic fallback recommendation. |
+
+### A feasible verdict that lists violations
+
+The evaluator follows the checker's `feasible` verdict, so the wrapper and the external gate do the same. A report with `feasible: true` is never rejected because of its `violations` field, whatever its type. An empty, null or absent value is ordinary. Any other value adds `checker_warning: feasible-with-violations` to the trial row. `checker_runtime` then counts it under `warnings`, withholds the floor-only recommendation, and the handoff lists it under the task's risks. Read the checker and the report before the upload: a note or a per-category count of zero is harmless, a real violation under a true verdict is a checker defect to raise with the organizers.
 
 ## Numerical comparison
 

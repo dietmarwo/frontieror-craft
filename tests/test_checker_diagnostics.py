@@ -1,4 +1,6 @@
 """Checker contract diagnostics must never turn a failed trial into a selection."""
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -71,8 +73,6 @@ class Diagnostics(unittest.TestCase):
             (', "computed_objective_value": 1.0000000000000002', "objective-mismatch"),
             (', "computed_cost": 1', "alternate-objective-key"),
             (', "rehearsal_only": True', "rehearsal-adapter"),
-            (', "violations": ["impossible"]', "contradictory-violations"),
-            (', "violations": None', "malformed-violations"),
             (', "reported_objective_value": 3', "invalid-reported-objective"),
         ):
             with self.subTest(status=status):
@@ -88,26 +88,80 @@ class Diagnostics(unittest.TestCase):
         for stage in ("testing", "final", None):
             self.assertNotIn("recommendation", checker_intake.assessment(rows, stage))
         self.assertNotIn("recommendation", checker_intake.assessment(rows, "qualification", floor_only=True))
-        for other in ("computed", "infeasible", "contradictory-violations", "malformed-report",
+        for other in ("computed", "infeasible", "malformed-report",
                       "objective-mismatch", "null-objective", "alternate-objective-key"):
             mixed = rows + [{"checker_status": other}]
             self.assertNotIn("recommendation", checker_intake.assessment(mixed, "qualification"))
-        for data in ({"feasible": True, "violations": ["broken"]},
-                     {"feasible": True, "computed_objective_value": True},
+        warned = checker_intake.assessment(
+            rows + [{"checker_status": "missing-objective", "checker_warning": "feasible-with-violations"}],
+            "qualification")
+        self.assertNotIn("recommendation", warned)
+        self.assertEqual(warned["warnings"], {"feasible-with-violations": 1})
+        self.assertIn("lists violations", warned["action"])
+        for data in ({"feasible": True, "computed_objective_value": True},
                      {"feasible": True, "reported_objective_value": False},
                      {"feasible": True, "objective_value": 1},
                      {"feasible": True, "rehearsal_only": True}):
             with self.assertRaises(stage1.CheckerIssue):
                 stage1.checker_objective_report(data, 1, allow_missing=True)
 
-    def test_embedded_contradiction_and_correction(self):
-        task = self.fixture(', "computed_objective_value": 1, "violations": ["capacity"]')
+    SHAPES = (', "violations": None', ', "violations": 0', ', "violations": ""', ', "violations": {}',
+              ', "violations": []', ', "gap": float("nan")', ', "bound": float("inf")')
+    LISTED = (', "violations": ["capacity"]', ', "violations": {"capacity": 0}', ', "violations": 2')
+
+    def test_feasible_verdict_is_followed_and_listed_violations_only_warn(self):
+        """The evaluator follows the verdict, so the wrapper and the gate must publish what main published."""
         for enabled in (False, True):
-            task["stage1_floor_only"] = enabled
-            flow.save(self.base / "task.json", task)
-            rows = choose.evaluate(self.root, self.slug, self.source)
-            self.assertEqual(rows[0]["checker_status"], "contradictory-violations", rows)
-            self.assertTrue(all("error" in row for row in rows))
+            for fields in self.SHAPES + self.LISTED:
+                with self.subTest(floor_only=enabled, fields=fields):
+                    task = self.fixture(', "computed_objective_value": 1' + fields)
+                    task["stage1_floor_only"] = enabled
+                    flow.save(self.base / "task.json", task)
+                    rows = choose.evaluate(self.root, self.slug, self.source)
+                    self.assertTrue(rows and all("error" not in row and row["checker_status"] == "computed"
+                                                 and row["objective"] == 1 for row in rows), rows)
+                    self.assertEqual([row.get("checker_warning") for row in rows],
+                                     [("feasible-with-violations" if fields in self.LISTED else None)] * len(rows))
+        self.assertIsNone(stage1.verdict_warning({"feasible": False, "violations": ["capacity"]}))
+        self.assertIsNone(stage1.verdict_warning([]))
+
+        class Unclear:
+            def __bool__(self):
+                raise ValueError("ambiguous")
+        self.assertEqual(stage1.verdict_warning({"feasible": True, "violations": Unclear()}),
+                         "feasible-with-violations")
+
+    def test_listed_violations_withhold_the_recommendation(self):
+        self.fixture(', "violations": ["capacity"]', assets=True)
+        rows = choose.evaluate(self.root, self.slug, self.source)
+        self.assertTrue(all("error" in row and row["checker_status"] == "missing-objective"
+                            and row["checker_warning"] == "feasible-with-violations" for row in rows), rows)
+        self.assertNotIn("recommendation", checker_intake.assessment(rows, "qualification"))
+
+    def test_listed_violations_reach_status_and_handoff(self):
+        populate_qualification(self.root)
+        for old in self.base.glob("sample-*.json"):
+            old.unlink()
+        task = self.fixture(', "violations": ["capacity"]')
+        task["stage1_floor_only"] = True
+        flow.save(self.base / "task.json", task)
+        slugs = sorted(p.name for p in self.base.parent.iterdir())
+        qualification.prepare(self.root, profile(), "qualification", 1, slugs, attempts=1)
+        settings = auto.settings_for(self.root)
+        pending = auto.batch(self.root, settings, floor_only=True)[self.slug]
+        auto.record(self.root, settings, self.slug, pending["request_id"], self.source, "fixture")
+        self.assertEqual(auto.batch(self.root, settings)[self.slug]["winner"], "floor")
+        state = qualification.progress(self.root)["tasks"][self.slug]["checker_runtime"]
+        self.assertEqual(state["status"], "feasibility-only")
+        self.assertEqual(set(state["warnings"]), {"feasible-with-violations"})
+        archive = self.root.parent / "bundle"
+        with redirect_stdout(io.StringIO()):
+            auto.build(self.root, archive)
+        risks = qualification.handoff(archive)["risks"]
+        self.assertEqual(risks[self.slug]["checker_warning"], ["feasible-with-violations"])
+        self.assertTrue(all("checker_warning" not in risk for slug, risk in risks.items() if slug != self.slug))
+
+    def test_correction_of_a_claim(self):
         self.fixture(', "computed_objective_value": 1.0000000000000002, "violations": []')
         rows = choose.evaluate(self.root, self.slug, self.source)
         self.assertTrue(all(row.get("objective") == 1.0000000000000002 and
@@ -115,13 +169,15 @@ class Diagnostics(unittest.TestCase):
 
     def test_malformed_report_cannot_trigger_advice(self):
         self.fixture(assets=True)
-        for malformed in ('{"feasible":true,"feasible":true}', '{"feasible":true',
-                          '{"feasible":true,"computed_objective_value":NaN}'):
+        for malformed, status in (('{"feasible":true,"feasible":true}', "malformed-report"),
+                                  ('{"feasible":true', "malformed-report"),
+                                  ('{"feasible":true,"computed_objective_value":NaN}', "malformed-objective"),
+                                  ('{"feasible":true,"computed_objective_value":1e999}', "malformed-objective")):
             (self.base / "checker.py").write_text(
                 CHECKER.rsplit("args.result_path.write_text", 1)[0] +
                 f"args.result_path.write_text({malformed!r})\n")
             rows = choose.evaluate(self.root, self.slug, self.source)
-            self.assertTrue(all(r.get("checker_status") == "malformed-report" for r in rows), rows)
+            self.assertTrue(all(r.get("checker_status") == status for r in rows), rows)
             self.assertNotIn("recommendation", checker_intake.assessment(rows, "qualification"))
 
     def test_slow_floor_diagnosed_from_full_failure(self):

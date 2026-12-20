@@ -9,7 +9,7 @@ def finite_objective(value):
 
 
 def read_checker_report(path):
-    """Reject ambiguous JSON, including duplicate keys and nonfinite numbers."""
+    """Reject ambiguous JSON. A nonfinite number outside the objective fields is the checker's business."""
     def pairs(items):
         result = {}
         for key, value in items:
@@ -18,17 +18,10 @@ def read_checker_report(path):
             result[key] = value
         return result
 
-    def finite(value):
-        number = float(value)
-        if not math.isfinite(number):
-            raise ValueError("nonfinite checker report number")
-        return number
-
     if not path.is_file() or path.is_symlink():
         raise ValueError("missing regular checker report")
     try:
-        return json.loads(path.read_bytes(), object_pairs_hook=pairs, parse_float=finite,
-                          parse_constant=finite)
+        return json.loads(path.read_bytes(), object_pairs_hook=pairs)
     except RecursionError as error:
         raise ValueError("checker report nesting exceeds parser limit") from error
 
@@ -38,6 +31,7 @@ class CheckerIssue(ValueError):
 
     def __init__(self, code):
         self.code = code
+        self.warning = None
         super().__init__(f"independent checker rejected output [{code}]")
 
 
@@ -46,11 +40,16 @@ def check_verdict(report):
         raise CheckerIssue("malformed-verdict")
     if not report["feasible"]:
         raise CheckerIssue("infeasible")
-    if "violations" in report:
-        if not isinstance(report["violations"], list):
-            raise CheckerIssue("malformed-violations")
-        if report["violations"]:
-            raise CheckerIssue("contradictory-violations")
+
+
+def verdict_warning(report):
+    """Name a feasible verdict that also lists violations. The evaluator follows the verdict,
+    so this is for a person to read and never a reason to withhold an answer."""
+    try:
+        listed = isinstance(report, dict) and report.get("feasible") is True and bool(report.get("violations"))
+    except Exception:
+        listed = True
+    return "feasible-with-violations" if listed else None
 
 
 _ALTERNATE = re.compile(r"(?:(?:actual|calculated|computed|recomputed|total|true|verified)_)?"
