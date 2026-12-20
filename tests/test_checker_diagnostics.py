@@ -100,7 +100,6 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(warned["warnings"], {"feasible-with-violations": 1})
         self.assertIn("lists violations", warned["action"])
         for data in ({"feasible": True, "computed_objective_value": True},
-                     {"feasible": True, "reported_objective_value": False},
                      {"feasible": True, "rehearsal_only": True}):
             with self.assertRaises(stage1.CheckerIssue):
                 stage1.checker_objective_report(data, 1, allow_missing=True)
@@ -173,10 +172,31 @@ class Diagnostics(unittest.TestCase):
         self.assertTrue(all("checker_warning" not in risk for slug, risk in risks.items() if slug != self.slug))
 
     def test_correction_of_a_claim(self):
-        self.fixture(', "computed_objective_value": 1.0000000000000002, "violations": []')
-        rows = choose.evaluate(self.root, self.slug, self.source)
-        self.assertTrue(all(row.get("objective") == 1.0000000000000002 and
-                            row.get("checker_status") == "computed" for row in rows), rows)
+        """Both wrappers take the checker's recomputation once, also when the first verdict is false."""
+        verdicts = ('"feasible": True, "computed_objective_value": 1.0000000000000002, "violations": []',
+                    '"feasible": answer["objective_value"] == 1.5, "computed_objective_value": 1.5')
+        for enabled in (False, True):
+            for verdict in verdicts:
+                with self.subTest(floor_only=enabled, verdict=verdict):
+                    task = self.fixture()
+                    task["stage1_floor_only"] = enabled
+                    flow.save(self.base / "task.json", task)
+                    (self.base / "checker.py").write_text(CHECKER.replace('"feasible": feasible', verdict))
+                    rows = choose.evaluate(self.root, self.slug, self.source)
+                    expected = 1.5 if "1.5" in verdict else 1.0000000000000002
+                    self.assertTrue(rows and all(row.get("objective") == expected and
+                                                 row.get("checker_status") == "computed" for row in rows), rows)
+
+    def test_floor_only_follows_a_feasible_verdict_whatever_the_claim_echo(self):
+        for echo in ("None", "7", '"1"'):
+            with self.subTest(echo=echo):
+                task = self.fixture(', "reported_objective_value": ' + echo)
+                self.assertTrue(all(row.get("checker_status") == "invalid-reported-objective"
+                                    for row in choose.evaluate(self.root, self.slug, self.source)))
+                task["stage1_floor_only"] = True
+                flow.save(self.base / "task.json", task)
+                rows = choose.evaluate(self.root, self.slug, self.source)
+                self.assertTrue(rows and all(row.get("checker_status") == "feasibility-only" for row in rows), rows)
 
     def test_malformed_report_cannot_trigger_advice(self):
         self.fixture(assets=True)

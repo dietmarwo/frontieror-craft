@@ -82,13 +82,13 @@ def checker_objective_report(report, objective, *, allow_missing=False, allow_re
         if not allow_missing and (_nested_field(report) or any(
                 isinstance(k, str) and _ALTERNATE.fullmatch(k.lower()) for k in report)):
             raise CheckerIssue("alternate-objective-key")
+        if allow_missing:
+            return "feasibility-only"
         if "reported_objective_value" in report:
             claimed = report["reported_objective_value"]
             if not finite_objective(claimed) or claimed != objective:
                 raise CheckerIssue("invalid-reported-objective")
-        if not allow_missing:
-            raise CheckerIssue("missing-objective")
-        return "feasibility-only"
+        raise CheckerIssue("missing-objective")
     computed = report["computed_objective_value"]
     if computed is None:
         raise CheckerIssue("null-objective")

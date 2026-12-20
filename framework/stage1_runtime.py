@@ -42,11 +42,19 @@ def _stage1_child(args):
         objective = answer.get("objective_value") if isinstance(answer, dict) else None
         if not finite_objective(objective):
             raise ValueError("floor returned no finite objective")
-        payload = json.dumps(answer, allow_nan=False, separators=(",", ":")).encode()
-        if len(payload) > _OUTPUT_BYTES:
-            raise ValueError("output too large")
-        if _CHECKER_SOURCE:
+        def encode():
+            payload = json.dumps(answer, allow_nan=False, separators=(",", ":")).encode()
+            if len(payload) > _OUTPUT_BYTES:
+                raise ValueError("output too large")
+            return payload
+
+        def check(payload):
+            if not _CHECKER_SOURCE:
+                # Asset-backed checker remains external. Pass a copy so validate
+                # cannot mutate the payload that will be published.
+                return environment["validate"](instance, json.loads(payload))
             incoming, report = work / "checking.json", work / "report.json"
+            report.unlink(missing_ok=True)
             incoming.write_bytes(payload)
             previous = sys.argv
             try:
@@ -61,11 +69,17 @@ def _stage1_child(args):
                             raise
             finally:
                 sys.argv = previous
-            result = read_checker_report(report)
-        else:
-            # Asset-backed checker remains external. Pass a copy so validate
-            # cannot mutate the payload that will be published.
-            result = environment["validate"](instance, json.loads(payload))
+            return read_checker_report(report)
+
+        payload = encode()
+        result = check(payload)
+        computed = result.get("computed_objective_value") if isinstance(result, dict) else None
+        if finite_objective(computed) and computed != objective:
+            # As in the standard wrapper: take the checker's recomputation once
+            # and recheck the same decisions.
+            answer["objective_value"] = objective = computed
+            payload = encode()
+            result = check(payload)
         evidence = checker_objective_report(result, objective, allow_missing=bool(_CHECKER_SOURCE))
         incoming = work / "incumbent.tmp"
         incoming.write_bytes(payload)

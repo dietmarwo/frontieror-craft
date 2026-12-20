@@ -21,7 +21,7 @@ Use the organizer checker as downloaded. The submission workflow rejects rehears
 | `missing-objective` | A feasible report omitted the canonical field. Review the recommendation above. |
 | `feasibility-only` | The explicitly enabled fallback accepted a missing field. No objective ranking is allowed. |
 | `null-objective`, `malformed-objective`, `objective-mismatch` | The field exists but is null, has the wrong type, or differs numerically. Investigate the checker and the submitted decisions. |
-| `alternate-objective-key`, `invalid-reported-objective` | Inspect the actual schema. A similar top-level key, a nested `computed_objective_value` or an inconsistent echo of the claim is unsafe evidence for a downgrade. Once a task explicitly enables `stage1_floor_only`, a similar key no longer blocks its feasibility-only floor. |
+| `alternate-objective-key`, `invalid-reported-objective` | Inspect the actual schema. A similar top-level key, a nested `computed_objective_value` or an inconsistent echo of the claim is unsafe evidence for a downgrade. Once a task explicitly enables `stage1_floor_only`, neither a similar key nor the echo blocks its feasibility-only floor. |
 | `malformed-report`, `malformed-verdict`, `invalid-claim`, `infeasible`, `rehearsal-adapter` | Resolve the indicated defect. Invalid JSON and duplicate keys are malformed. A nonfinite computed objective is `malformed-objective`. A nonfinite number in any other field is ignored. |
 | `mixed` | Inspect the per-status counts and trial rows. No automatic fallback recommendation. |
 
@@ -31,6 +31,6 @@ The evaluator follows the checker's `feasible` verdict, so the wrapper and the e
 
 ## Numerical comparison
 
-The normal wrapper can replace the proposed claim with a finite checker recomputation and recheck the same decisions once. It will only publish on a consistent feasible verdict. The explicit floor-only path and external gate require equality when a computed value is present. No global absolute or relative tolerance is applied. Preserve required integer types, units, decision order and the checker's summation order. Never round an objective for display before submitting it. With sidecar assets compare the generated validator to the external checker on public instances.
+The normal wrapper and the floor-only wrapper can replace the proposed claim with a finite checker recomputation and recheck the same decisions once. Each publishes only on a consistent feasible verdict. The external gate requires equality when a computed value is present. No global absolute or relative tolerance is applied. Preserve required integer types, units, decision order and the checker's summation order. Never round an objective for display before submitting it. With sidecar assets compare the generated validator to the external checker on public instances.
 
 The assembled runtime and framework hashes changed. Keep older builds with their exact checkout for replay. Prepare a fresh profile, workspace, requests and lock for the new version.
