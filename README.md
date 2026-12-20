@@ -8,6 +8,8 @@ The [automatic workflow](AUTOMATION.md) classifies new optimization tasks, ranks
 
 [Run the pre-upload discovery loop](FrontierOR-discovery-plan.md) to request independent reviews, compare challengers on rotating panels and check the frozen winner on a single held-out panel.
 
+[Use larger offline searches to find missing moves](FrontierOR-offline-search.md). Plan work across a workstation, a home lab or a cluster. Replay combinations of edits, prototype a bounded repair and test it through a released library wheel.
+
 ## Try a complete offline round
 
 On Linux with Python 3.12, run the following from this checkout. The demonstration uses three original problems and needs no credentials or extra packages.
