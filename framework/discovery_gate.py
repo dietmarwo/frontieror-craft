@@ -111,7 +111,7 @@ def assess(rows, *, sense="minimize", min_gain=0.002, max_loss=0.02, min_familie
 
     Average safe pairs first across seeds within a case, then evenly across
     cases within a family, then evenly across families. A pair may lose at
-    most max_loss and a family mean at most min(0.005, max_loss). Promotion
+    most min(0.02, max_loss) and a family mean at most min(0.005, max_loss). Promotion
     requires min_families observed, every trial safe, and a positive mean at
     least min_gain. A safe trial that rescues an unsafe base can instead
     promote at a nonnegative comparable mean. Rescued pairs count toward
@@ -141,6 +141,7 @@ def assess(rows, *, sense="minimize", min_gain=0.002, max_loss=0.02, min_familie
 
     direction = 1 if sense == "maximize" else -1
     family_floor = min(Fraction(1, 200), Fraction(str(max_loss)))
+    pair_floor = min(Fraction(1, 50), Fraction(str(max_loss)))
     family_means = []
     worst = []
     for family, family_rows in sorted(groups.items()):
@@ -168,8 +169,8 @@ def assess(rows, *, sense="minimize", min_gain=0.002, max_loss=0.02, min_familie
     average = mean(family_means)
     worst_gain = min(worst)
     result.update(mean_gain=float(average), worst_gain=float(worst_gain))
-    if worst_gain < -Fraction(str(max_loss)):
-        reasons.append(f"Worst paired loss exceeds {max_loss:g}")
+    if worst_gain < -pair_floor:
+        reasons.append(f"Worst paired loss exceeds {float(pair_floor):g}")
     rescue = result["rescued_pairs"] > 0
     if rescue and average < 0:
         reasons.append("Reliability rescue requires a nonnegative comparable mean gain")

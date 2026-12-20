@@ -29,11 +29,15 @@ def _file(value, label, directory=None):
     if not isinstance(value, str) or not value:
         raise ValueError(f"{label} must name a file")
     path = Path(value)
-    if not path.is_absolute():
-        if directory is None:
-            raise ValueError(f"{label} must be an absolute path")
+    if directory is not None:
+        if path.is_absolute():
+            raise ValueError(f"{label} must be relative to the case bank")
         path = directory / path
+    elif not path.is_absolute():
+        raise ValueError(f"{label} must be an absolute path")
     path = path.resolve()
+    if directory is not None and not path.is_relative_to(directory.resolve()):
+        raise ValueError(f"{label} escapes the case bank directory")
     if not path.is_file():
         raise ValueError(f"{label} does not name an existing file")
     return path

@@ -242,6 +242,26 @@ class PairedReplay(unittest.TestCase):
                 replay.evaluate(self.request, self.bank_path)
             launch.assert_not_called()
 
+    def test_bank_paths_must_stay_inside_the_bank_directory(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        stray = Path(outside.name) / "stray.json"
+        stray.write_text(json.dumps({"values": [24, 19]}))
+        (self.root / "link.json").symlink_to(stray)
+        valid = self.case("valid")
+        escapes = (str(stray), str(Path("..") / Path(outside.name).name / "stray.json"), "link.json")
+        with patch.object(replay.race_workers, "run_jobs") as launch:
+            for path in escapes:
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, "case bank"):
+                    self.bank([valid | {"path": path}])
+                    replay.evaluate(self.request, self.bank_path)
+            self.bank([valid])
+            bank = json.loads(self.bank_path.read_text()) | {"checker": str(self.root / "checker.py")}
+            self.bank_path.write_text(json.dumps(bank))
+            with self.assertRaisesRegex(ValueError, "case bank"):
+                replay.evaluate(self.request, self.bank_path)
+            launch.assert_not_called()
+
     def test_missing_panel_or_relative_solver_raises(self):
         self.bank([])
         with self.assertRaisesRegex(ValueError, "nonempty panel"):

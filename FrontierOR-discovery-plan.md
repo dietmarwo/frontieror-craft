@@ -12,7 +12,7 @@ Each problem gets its own campaign, panel bank and budget. Do a portfolio-wide v
 
 ## 2. Choose resources explicitly
 
-| Setting | Travel | Home from 15 January 2027 |
+| Setting | Travel (smaller host) | Home workstation |
 |---|---|---|
 | Profile | `travel` | `home16` |
 | Discovery | GPT-6.3 Astra, extra high | Codex default model at extra high. Claude Code handles independent formulation and skeptical review at extra high |
@@ -22,7 +22,7 @@ Each problem gets its own campaign, panel bank and budget. Do a portfolio-wide v
 | Example with two CPUs per solver | Up to 4 simultaneous solver runs | Up to 8 simultaneous solver runs |
 | Memory estimate per run | 1,024 MiB | 2,048 MiB |
 
-The January date is a planning assumption. Switching requires an explicit profile selection. No date trigger, paid model call or change of reasoning effort occurs at installation. The home split is an editable starting point. The CLI's installed default may differ between hosts. Pin explicit model names supported by each account before a controlled campaign. Leave discovery at `xhigh` unless the budget decision changes.
+Switching requires an explicit profile selection. No date trigger, paid model call or change of reasoning effort occurs at installation. The home split is an editable starting point. The CLI's installed default may differ between hosts. Pin explicit model names supported by each account before a controlled campaign. Leave discovery at `xhigh` unless the budget decision changes.
 
 The travel profile inherits the campaign's review and implementation commands. In chat, dispatch short role packets to agents and capture their reports through an offline adapter. A Python program cannot directly invoke an in-chat agent. The home profile uses the local CLI bridge. To switch builders, change `implement_command` to `["{python}", "-B", "{bridge}", "claude"]` and choose the implementation model and effort independently. Override any of the seven review roles with `command`, `model` and `reasoning_effort`. Use `default` to leave CLI model selection to the installed environment. A provider change does not change the checker, gates or competition CPU allowance.
 
@@ -99,15 +99,15 @@ python -B framework/discovery.py run campaign.json private/run-01 \
   --profiles examples/discovery_profiles.json --profile home16 --dry-run
 ```
 
-After checking the account, data sharing permissions and spend limits, remove `--dry-run` to execute. Use `--profile travel` with the chat or transcript adapters. To verify a copied campaign without the original adapters, run `python -B framework/discovery.py verify private/run-01`.
+After checking the account, data sharing permissions and spend limits, remove `--dry-run` to execute. The travel profile sets no commands, so supply your own review and implementation adapters in the configuration, for example one that replays reports captured from chat. This patch ships none. To verify a copied campaign without the original adapters, run `python -B framework/discovery.py verify private/run-01`.
 
 | Interface | Contract |
 |---|---|
 | Review command | Reads one JSON packet on stdin. Writes one object containing a nonempty finding and an ideas array. Each idea has id, proposal, impact, confidence and effort. |
 | Implementation command | Receives problem, round, incumbent path, ranked queue, candidate limit and model settings. Returns candidates with proposal ID and local Python file path. May include dismissed IDs mapped to reasons. |
 | Evaluation command | Use `["python", "-B", "framework/discovery_replay.py", "/absolute/bank.json"]` or a trusted equivalent. Receives phase, round, problem, base, trial and CPU settings. Returns solver and checker SHA-256 values and matched rows. |
-| Case bank | Contains checker path and panels keyed by `development:1`, `challenge:1`, subsequent round numbers and `holdout:0`. Each item has path, case, family, integer seed and integer limit. Paths are relative to the bank. The seed identifies the input draw. |
-| Configuration | Declare `panel_sizes` for every reachable panel, `checker_sha256`, and preferably `panel_sha256` using the example's sorted signature. Use `cpus` for each solver, `panel_cpus` for explicit overrides and `host_cpus` for total machine capacity. |
+| Case bank | Contains checker path and panels keyed by `development:1`, `challenge:1`, subsequent round numbers and `holdout:0`. Each item has path, case, family, integer seed and integer limit. Paths, including the checker path, are relative to the bank and must stay inside its directory; absolute paths, `..` escapes and links that leave the directory are rejected. The seed identifies the input draw. |
+| Configuration | Declare `panel_sizes` for every reachable panel (required). Pin `checker_sha256` and preferably `panel_sha256` using the example's sorted signature; both are optional, and without `checker_sha256` the runner only requires the checker to stay the same within the campaign. `gate` passes `sense`, `min_gain`, `max_loss` and `min_families` to the gate; `max_loss` can only tighten the 2% and 0.5% caps. Use `cpus` for each solver, `panel_cpus` for explicit overrides and `host_cpus` for total machine capacity. |
 | Verification | Recomputes ranking, gates, freeze, fallback, selection, hashes and file roster. It verifies captured evidence. Re-execution and process isolation remain separate controls. |
 
 Use JSON on stdout and diagnostics on stderr. Treat adapters and generated programs as sensitive. Execute untrusted solver code only in a suitable isolated environment. The two CLI providers can receive problem or source content when enabled. A model requested by a packet is a routing instruction. Keep provider receipts separately if actual model identity must be attested.

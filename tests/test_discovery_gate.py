@@ -24,6 +24,11 @@ class DiscoveryGateTests(unittest.TestCase):
         self.assertIn(reason, " ".join(result["reasons"]).lower())
         json.dumps(result, allow_nan=False)
 
+    def test_configured_loss_cap_can_only_tighten_the_pair_cap(self):
+        rows = [pair("a", "A", 1000, 900), pair("a2", "A", 1000, 1030),
+                pair("b", "B", 1000, 900), pair("b2", "B", 1000, 1030)]
+        self.assert_rejected(assess(rows, max_loss=0.5), "worst paired loss exceeds 0.02")
+
     def test_minimize_maximize_and_negative_costs(self):
         for sense, rows in (
             ("minimize", [pair("a", "A", -100, -101), pair("b", "B")]),

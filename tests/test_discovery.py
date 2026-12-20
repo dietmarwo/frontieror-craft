@@ -44,6 +44,21 @@ if action == "review":
     print(json.dumps(dict(finding="Synthetic discovery proposal", ideas=ideas)))
 elif action == "build":
     candidates = []
+    if scenario == "repeat-id":
+        first, second = fixture / "same.py", fixture / "other.py"
+        first.write_text("NAME = 'base'\\n")
+        second.write_text("NAME = 'strong'\\n")
+        print(json.dumps(dict(candidates=[dict(id="fast", path=str(first)),
+                                          dict(id="fast", path=str(second))])))
+        sys.exit(0)
+    if scenario == "duplicate-bytes":
+        path = fixture / "copy.py"
+        path.write_text("NAME = 'base'\\n")
+        print(json.dumps(dict(candidates=[dict(id=request["queue"][0]["id"], path=str(path))])))
+        sys.exit(0)
+    if scenario == "bad-dismissal":
+        print(json.dumps(dict(candidates=[], dismissed=["fast"])))
+        sys.exit(0)
     if scenario != "pending":
         for idea in request["queue"]:
             path = fixture / (idea["id"] + ".py")
@@ -85,8 +100,11 @@ elif action == "evaluate":
         rows.reverse()
     if scenario == "incomplete":
         rows.pop()
-    print(json.dumps(dict(rows=rows, base_sha256=digest(base.read_bytes()),
-                          trial_sha256=digest(trial_source), checker_sha256=digest(checker))))
+    text = json.dumps(dict(rows=rows, base_sha256=digest(base.read_bytes()),
+                           trial_sha256=digest(trial_source), checker_sha256=digest(checker)))
+    if scenario == "duplicate-keys":
+        text = '{"rows": [], ' + text[1:]
+    print(text)
 """
 
 
@@ -203,7 +221,22 @@ class DiscoveryIntegrationTests(unittest.TestCase):
         self.assertEqual(result["selected"], "r1-c1.py")
         self.assertEqual(result["selected_sha256"], result["finalist"])
         self.assertTrue(result["holdout"]["promote"])
+        holdout = read(work / "holdout.json")
+        self.assertEqual(holdout["base_sha256"], result["original"])
+        self.assertEqual(holdout["trial_sha256"], result["finalist"])
         self.assertEqual(verify(work), result)
+
+    def test_duplicate_bytes_block_the_flat_counter_and_existing_work_is_refused(self):
+        work = self.root / "duplicate"
+        result = Session(work).run(self.config("duplicate-bytes", max_rounds=2, patience=1))
+        self.assertEqual([result[key] for key in ("stop", "rounds", "flat")], ["budget", 2, 0])
+        self.assertEqual(read(work / "r1-summary.json")["results"], [{"id": "fast", "duplicate": True}])
+        self.assertEqual(self.evaluations(), [])
+        existing = self.root / "existing"
+        existing.mkdir()
+        with self.assertRaises(FileExistsError):
+            Session(existing).run(self.config())
+        self.assertEqual(list(existing.iterdir()), [])
 
     def test_changed_or_unusable_panels_abort_without_freezing(self):
         for scenario, reason in (
@@ -219,6 +252,18 @@ class DiscoveryIntegrationTests(unittest.TestCase):
                     Session(work).run(self.config(scenario, max_rounds=1))
                 self.assertFalse((work / "freeze.json").exists())
                 self.assertFalse((work / "holdout-opened.json").exists())
+
+    def test_repeated_ids_malformed_dismissals_and_duplicate_keys_abort(self):
+        for scenario, error, reason in (
+            ("repeat-id", ValueError, "repeated or unknown proposal"),
+            ("bad-dismissal", ValueError, "invalid dismissal"),
+            ("duplicate-keys", ValueError, "duplicate JSON object keys"),
+        ):
+            with self.subTest(scenario=scenario):
+                work = self.root / scenario
+                with self.assertRaisesRegex(error, reason):
+                    Session(work).run(self.config(scenario, max_rounds=1, max_candidates=2))
+                self.assertFalse((work / "freeze.json").exists())
 
     def test_candidate_cap_is_enforced_before_evaluation(self):
         work = self.root / "work"

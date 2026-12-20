@@ -29,12 +29,17 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def strict_object(pairs):
+    require(len({key for key, _ in pairs}) == len(pairs), "duplicate JSON object keys")
+    return dict(pairs)
+
+
 def invoke(command, packet, timeout):
     require(isinstance(command, list) and command and all(isinstance(x, str) for x in command),
             "expected a command argument list")
     proc = subprocess.run(command, input=encode(packet), stdout=subprocess.PIPE,
                           timeout=timeout, check=True)
-    return json.loads(proc.stdout)
+    return json.loads(proc.stdout, object_pairs_hook=strict_object)
 
 
 def panel_signature(rows):
@@ -176,6 +181,7 @@ class Session:
             candidates = plan["candidates"]
             require(isinstance(candidates, list) and len(candidates) <= width, "invalid build count")
             closed = plan.get("dismissed", {})
+            require(isinstance(closed, dict), "invalid dismissal")
             for idea_id, reason in closed.items():
                 require(idea_id in backlog and isinstance(reason, str) and reason.strip(),
                         "invalid dismissal")
@@ -184,9 +190,11 @@ class Session:
             report = dict(round=number, results=[], dismissed=closed, promoted=None)
             eligible = []
             blocked = False
+            offered = set()
             for i, candidate in enumerate(candidates):
                 idea_id = candidate["id"]
-                require(idea_id in backlog, "repeated or unknown proposal")
+                require(idea_id in backlog and idea_id not in offered, "repeated or unknown proposal")
+                offered.add(idea_id)
                 key = prefix + f"-c{i}"
                 trial = self.snapshot(key, candidate["path"])
                 if self.files[trial] in known:
