@@ -7,7 +7,7 @@ import test_discovery
 from discovery import Session, digest, encode, read, verify
 from discovery_gate import assess
 from discovery_replay import distribution_commitment
-from distribution_calibration import compare
+from distribution_calibration import _policy, compare, manifest
 
 
 def response_profile(families, base_sha256="a" * 64, trial_sha256="b" * 64):
@@ -56,14 +56,91 @@ class ProfileComparisonTests(unittest.TestCase):
         self.assertTrue(any("unusable" in reason for reason in result["strata"][0]["reasons"]))
 
 
+def relative_profile(gains, tolerance):
+    """Anchors whose relative_objective savings are exactly the given decimal fractions."""
+    anchors = [dict(family="sparse", stratum="small", evidence_id=f"row-{index}",
+                    evidence_sha256=digest(f"row-{index}".encode()), baseline=10000, trial=10000 - gain)
+               for index, gain in enumerate(gains)]
+    return dict(id="relative", baseline_sha256="a" * 64, trial_sha256="b" * 64,
+                metric="relative_objective", tolerance=tolerance, anchors=anchors)
+
+
+def saving(case, units, seed=1):
+    """One checked minimization pair saving units / 10000."""
+    row = response(case, 10000 - units, seed)
+    row["base"]["cost"] = 10000
+    return row
+
+
 class ComparisonRuleTests(unittest.TestCase):
+    def reasons(self, profile, rows):
+        [stratum] = compare(profile, rows, "minimize")["strata"]
+        return stratum["reasons"]
+
+    def test_range_bounds_include_the_tolerance_edges(self):
+        profile = relative_profile([100, 500], 0.003)  # 1% to 5%, plus or minus 0.3 points
+        self.assertEqual(self.reasons(profile, [saving("a", 70), saving("b", 530)]), [])
+        for units in (69, 531):
+            outside = self.reasons(profile, [saving("a", units), saving("b", 300 + (units < 100) * 200)])
+            self.assertTrue(any("range" in reason for reason in outside), (units, outside))
+
+    def test_repeats_of_one_input_are_reduced_to_their_median(self):
+        profile = relative_profile([100, 500], 0.003)
+        repeated = [saving("a", 0, 1), saving("a", 120, 2), saving("a", 130, 3), saving("b", 480)]
+        self.assertEqual(self.reasons(profile, repeated), [])
+        reordered = [saving("a", 120, 1), saving("a", 0, 2), saving("a", 130, 3), saving("b", 480)]
+        self.assertEqual(self.reasons(profile, reordered), [])
+
+    def test_each_rule_rejects_on_its_own(self):
+        cases = (
+            # Positive targets, yet the local median is zero.
+            ([20, 40], 0.005, [-20, 0, 20], "direction"),
+            # Every local response sits in the middle of a wide historical range.
+            ([100, 500], 0.003, [290, 300, 310], "cover"),
+            # Range and coverage hold, but the medians disagree.
+            ([100, 200, 500], 0.003, [100, 450, 500], "median"),
+        )
+        for gains, tolerance, units, expected in cases:
+            with self.subTest(expected=expected):
+                profile = relative_profile(gains, tolerance)
+                rows = [saving(f"case-{index}", value) for index, value in enumerate(units)]
+                reasons = self.reasons(profile, rows)
+                self.assertEqual(len(reasons), 1, reasons)
+                self.assertIn(expected, reasons[0])
+
     def test_objectives_outside_the_score_ratio_domain_reject_without_aborting(self):
         profile = response_profile(["sparse"])
         for cost in (0, -5):
             with self.subTest(cost=cost):
-                [stratum] = compare(profile, [response("a", 80), response("b", 79), response("c", cost)],
-                                    "minimize")["strata"]
-                self.assertTrue(any("unusable" in reason for reason in stratum["reasons"]), stratum)
+                reasons = self.reasons(profile, [response("a", 80), response("b", 79), response("c", cost)])
+                self.assertTrue(any("unusable" in reason for reason in reasons), reasons)
+
+    def test_policy_limits_tolerance_and_requires_anchors_in_every_stratum(self):
+        strata = [dict(family="sparse", stratum="small"), dict(family="dense", stratum="small")]
+        policy = dict(mode="historical", source="Synthetic record", sense="minimize", strata=strata,
+                      profiles=[response_profile(["sparse", "dense"])])
+        self.assertEqual(len(_policy(policy)), 2)
+        for tolerance in (0.0501, 0, True):
+            policy["profiles"][0]["tolerance"] = tolerance
+            with self.subTest(tolerance=tolerance), self.assertRaisesRegex(ValueError, "tolerance"):
+                _policy(policy)
+        policy["profiles"] = [response_profile(["sparse"])]
+        with self.assertRaisesRegex(ValueError, "cover every stratum"):
+            _policy(policy)
+
+    def test_numeric_manifest_needs_two_distinct_calibration_inputs_per_stratum(self):
+        def row(case, seed=1):
+            return dict(case=case, family="sparse", stratum="small", seed=seed, limit=1,
+                        input_sha256=digest(case.encode()))
+
+        policy = dict(mode="historical", source="Synthetic record", sense="minimize",
+                      strata=[dict(family="sparse", stratum="small")], profiles=[response_profile(["sparse"])])
+        panels = {"failure:1": [row("f")], "holdout:0": [row("h1"), row("h2")],
+                  "calibration:0": [row("c1"), row("c2")]}
+        self.assertIn("calibration:0", manifest("c" * 64, policy, panels)["panels"])
+        panels["calibration:0"] = [row("c1", 1), row("c1", 2)]
+        with self.assertRaisesRegex(ValueError, "calibration:0 lacks independent inputs"):
+            manifest("c" * 64, policy, panels)
 
 
 class CalibratedCampaignTests(unittest.TestCase):

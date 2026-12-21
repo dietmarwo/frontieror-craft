@@ -137,6 +137,11 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(race.compete(other)['winner'], 'baseline')
         dest = self.work / 'combined'
         screen = self.work / 'widget-screen'
+        extra = self.work / 'extra-approval'
+        with patch('discovery.verify_promotion', return_value='d' * 64), \
+             self.assertRaisesRegex(ValueError, 'without a replacement'):
+            candidates.portfolio([self.out, other], extra, calibrations={'widget': screen, 'second': screen})
+        self.assertFalse(extra.exists())
         with patch('discovery.verify_promotion', return_value='d' * 64) as verify_promotion:
             result = candidates.portfolio([self.out, other], dest, calibrations={'widget': screen})
         verify_promotion.assert_called_once_with(
