@@ -12,7 +12,7 @@ Each problem gets its own campaign, panel bank and budget. Do a portfolio-wide v
 
 ## Mandatory failure discovery
 
-Once a working solver exists, **demonstrate a material failure before investing in an algorithm change**. New discovery campaigns run this stage before review, implementation or challenger evaluation. It runs again before another round with a promoted incumbent. The separate [alternative request workflow](CANDIDATES.md) requires a verified standalone screen. First-solver construction, feasibility and checker repairs, diagnostics, and replay of existing work remain available. Historical campaigns can be verified but cannot authorize new work.
+Once a working solver exists, **demonstrate a material failure before investing in an algorithm change**. New discovery campaigns run this stage before review, implementation or challenger evaluation. It runs again before another round with a promoted incumbent. The separate [alternative request workflow](CANDIDATES.md) requires a verified standalone screen. First-solver construction, feasibility and checker repairs, diagnostics, and replay of existing work remain available. Historical campaigns can be verified but cannot authorize new work. This change also alters `framework/race_requests.py`, which `automation.framework()` hashes, so automation plans, bundles, race requests and method-slate requests recorded before it are rejected and must be regenerated. Round locks and manifests stay valid.
 
 ### Find cases with room for improvement
 
