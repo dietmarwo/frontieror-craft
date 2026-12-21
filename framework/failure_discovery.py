@@ -24,6 +24,11 @@ def thresholds(min_gain, min_cases, reference_limit):
         raise ValueError("invalid reference limit")
 
 
+def _exact(value):
+    """Order and compare objectives as written in JSON, never by their binary approximation."""
+    return Fraction(str(value))
+
+
 def classify(rows, *, min_gain, sense="minimize", min_cases=1, reference_limit=None):
     """One case per input. Feasible references can prove room without proving optimality."""
     if sense not in ("minimize", "maximize"):
@@ -64,11 +69,11 @@ def classify(rows, *, min_gain, sense="minimize", min_cases=1, reference_limit=N
                     bounds.append(bound["value"])
 
         def best(values):
-            return max(values, key=lambda x: sign * x, default=None)
+            return max(values, key=lambda x: sign * _exact(x), default=None)
 
         base, trial = best(bases), best(trials)
-        bound = min(bounds, key=lambda x: sign * x, default=None)
-        if bound is not None and any(sign * x > sign * bound for x in bases + trials):
+        bound = min(bounds, key=lambda x: sign * _exact(x), default=None)
+        if bound is not None and any(sign * _exact(x) > sign * _exact(bound) for x in bases + trials):
             raise ValueError("global bound contradicts a checked feasible objective")
         entry = dict(case=case, family=first["family"], input_sha256=first["input_sha256"],
                      valid_bases=len(bases), valid_references=len(trials), base=base,
@@ -77,11 +82,11 @@ def classify(rows, *, min_gain, sense="minimize", min_cases=1, reference_limit=N
             entry["reason"] = "repair baseline or measurement failures"
         else:
             # Compare decimal inputs exactly, including equality at the target.
-            b = Fraction(str(base))
-            threshold = Fraction(str(min_gain)) * max(1, abs(b))
+            b = _exact(base)
+            threshold = _exact(min_gain) * max(1, abs(b))
 
             def reaches(value):
-                return value is not None and sign * (Fraction(str(value)) - b) >= threshold
+                return value is not None and sign * (_exact(value) - b) >= threshold
 
             if bound is not None and not reaches(bound):
                 entry.update(status="ruled_out", reason="global bound excludes the target")

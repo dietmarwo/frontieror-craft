@@ -24,6 +24,18 @@ class Evidence(unittest.TestCase):
         self.assertFalse(classify(paired(100 * 10**19, 91 * 10**19 + 1), min_gain=.09)["allow"])
         self.assertFalse(classify(paired(), min_gain=.09, min_cases=2)["allow"])
 
+    def test_mixed_int_and_float_objectives_compare_as_written(self):
+        # 1.3333333333333333e20 exceeds 133333333333333329999 as written but not in binary.
+        rows = paired(10**20, 133333333333333329999)
+        rows[1]["trial"]["cost"] = 1.3333333333333333e20
+        result = classify(rows, sense="maximize", min_gain=0.3333333333333333)
+        self.assertTrue(result["allow"])
+        self.assertEqual(result["cases"][0]["reference"], 1.3333333333333333e20)
+        rows = paired(-5, 5e22)
+        rows[0]["bound"] = dict(scope="global", value=49999999999999999999995)
+        with self.assertRaisesRegex(ValueError, "contradicts"):
+            classify(rows, sense="maximize", min_gain=.09)
+
     def test_global_bound_is_one_sided_and_strict(self):
         for sense, base, bound in [("minimize", 100, 92), ("maximize", 100, 108)]:
             rows = paired(base, base)
