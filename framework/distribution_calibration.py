@@ -382,9 +382,13 @@ def compare(profile, rows, sense, *, groups=None):
         if any(_safety_issues(row[arm], row["limit"]) for arm in ("base", "trial")):
             invalid[group] += 1
             continue
-        samples[group][row["input_sha256"]].append(
-            _gain(row["base"]["cost"], row["trial"]["cost"], sense, profile["metric"])
-        )
+        try:
+            gain = _gain(row["base"]["cost"], row["trial"]["cost"], sense, profile["metric"])
+        except ValueError:
+            # A checked objective outside the metric's domain cannot calibrate. Record a rejection.
+            invalid[group] += 1
+            continue
+        samples[group][row["input_sha256"]].append(gain)
 
     tolerance = Fraction(str(profile["tolerance"]))
     results = []

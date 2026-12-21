@@ -56,6 +56,16 @@ class ProfileComparisonTests(unittest.TestCase):
         self.assertTrue(any("unusable" in reason for reason in result["strata"][0]["reasons"]))
 
 
+class ComparisonRuleTests(unittest.TestCase):
+    def test_objectives_outside_the_score_ratio_domain_reject_without_aborting(self):
+        profile = response_profile(["sparse"])
+        for cost in (0, -5):
+            with self.subTest(cost=cost):
+                [stratum] = compare(profile, [response("a", 80), response("b", 79), response("c", cost)],
+                                    "minimize")["strata"]
+                self.assertTrue(any("unusable" in reason for reason in stratum["reasons"]), stratum)
+
+
 class CalibratedCampaignTests(unittest.TestCase):
     setUp = test_discovery.DiscoveryIntegrationTests.setUp
     config = test_discovery.DiscoveryIntegrationTests.config
