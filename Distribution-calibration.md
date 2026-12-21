@@ -78,7 +78,7 @@ For numerical evidence use a block like the one below. Replace placeholders with
 }
 ```
 
-- `score_ratio` uses positive uncapped scores and positive local objectives. The observed score change represents a saving of `1 - base_score / trial_score`. The local quantity is `1 - trial_cost / base_cost` for minimization or `1 - base_value / trial_value` for maximization.
+- `score_ratio` uses positive uncapped scores and positive local objectives. The observed score change represents a saving of `1 - base_score / trial_score`. The local quantity is `1 - trial_cost / base_cost` for minimization or `1 - base_value / trial_value` for maximization. A checked zero or negative local objective counts as an unusable pair and rejects its stratum.
 - `relative_objective` uses the objective difference in the improving direction divided by `max(1, abs(base))`. Use this for raw comparable objectives.
 - The tolerance is an absolute difference in fractional gains. A tolerance of 0.003 means 0.3 percentage points. The implementation caps it at 0.05. Justify the chosen value with timing repeats, precision and measurement noise. Freeze it before evaluation.
 - A single profile requires two evidence records per stratum. With only one historical row, use at least two distinct pinned program comparisons. This does not add independent target instances. Each numerical comparison requires at least two distinct local inputs per stratum in calibration and again on the reserved holdout.
