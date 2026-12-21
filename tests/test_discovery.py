@@ -105,6 +105,15 @@ elif action == "evaluate":
         evidence["rows"] = [dict(row, base=run(1000),
                                  trial=run(980 if mismatch and row["family"] == "sparse" else 800))
                             for row in registry[key]]
+        if scenario.startswith("historical-joint-"):
+            # Two inputs per stratum answer 20% and 21%. The second profile pairs them the same way
+            # (joint-mismatch) or crosswise (joint-match) with the historical records.
+            swap = "second-response" in trial.name and (
+                scenario == "historical-joint-match"
+                or (scenario == "historical-joint-holdout-mismatch" and phase == "calibration"))
+            for row in evidence["rows"]:
+                late = row["case"].endswith("-second")
+                row["trial"] = run(790 if late != swap else 800)
         print(json.dumps(evidence))
         sys.exit(0)
     if scenario == "checker-drift" and phase == "challenge":

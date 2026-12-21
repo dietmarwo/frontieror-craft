@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from fractions import Fraction
 import json
+from math import ceil
 from pathlib import Path
 import re
 from statistics import median
@@ -80,9 +81,14 @@ def _policy(policy):
                          f"invalid structural feature for {group['family']}/{group['stratum']}")
         return groups
 
-    _require(policy.keys() == required | {"sense", "profiles"}
+    numerical = required | {"sense", "profiles"}
+    _require(numerical <= policy.keys() <= numerical | {"min_share"}
              and policy["sense"] in ("minimize", "maximize"),
              "numerical evidence requires profiles and an objective sense")
+    if "min_share" in policy:
+        share = policy["min_share"]
+        _require(_finite_number(share) and Fraction(1, 2) <= Fraction(str(share)) <= 1,
+                 "min_share must be a number from 0.5 to 1")
     profiles = policy["profiles"]
     _require(isinstance(profiles, list) and profiles, "missing target response profiles")
     profile_ids, profile_pairs = set(), set()
@@ -295,6 +301,9 @@ def read_bank(path):
     _require(isinstance(bank, dict), "invalid calibration bank")
     checker = _file(bank.get("checker"), "checker", path.parent)
     data = manifest(file_sha(checker), bank.get("distribution_calibration"), bank.get("panels"))
+    _require(data["policy"]["mode"] == "structural" or "min_share" in data["policy"],
+             "numerical calibration needs min_share fixed in the bank before any run; "
+             "only manifests recorded without it verify under the earlier rule")
     paths = {}
     for key, rows in bank["panels"].items():
         for row in rows:
@@ -361,23 +370,15 @@ def prepare(data, config):
     return data
 
 
-def compare(profile, rows, sense, *, groups=None):
-    """Compare checked per-input responses with evidence anchors for one pinned solver pair."""
-    _require(sense in ("minimize", "maximize")
-             and profile["metric"] in ("score_ratio", "relative_objective"),
-             "invalid response sense or metric")
+def _samples(profile, rows, sense, keep):
+    """Checked per-input gains of one solver pair, and the count of unusable pairs per stratum."""
     _group_rows(rows)
     signature(rows)
-    anchors = defaultdict(list)
-    for anchor in profile["anchors"]:
-        anchors[stratum(anchor)].append(
-            _gain(anchor["baseline"], anchor["trial"], sense, profile["metric"], anchor=True)
-        )
     samples = defaultdict(lambda: defaultdict(list))
     invalid = Counter()
     for row in rows:
         group = stratum(row)
-        if group not in anchors:
+        if group not in keep:
             continue
         if any(_safety_issues(row[arm], row["limit"]) for arm in ("base", "trial")):
             invalid[group] += 1
@@ -389,6 +390,32 @@ def compare(profile, rows, sense, *, groups=None):
             invalid[group] += 1
             continue
         samples[group][row["input_sha256"]].append(gain)
+    return samples, invalid
+
+
+def _share_needed(share, count):
+    return ceil(Fraction(str(share)) * count)
+
+
+def compare(profile, rows, sense, *, groups=None, min_share=None):
+    """Compare checked per-input responses with evidence anchors for one pinned solver pair.
+
+    Without ``min_share`` every local input must lie in the historical range plus tolerance
+    (the rule of the first manifests). With it, that share of the inputs must, rounded up, and
+    the median, direction and coverage of the range are judged on those inputs only, so an
+    excluded outlier can neither cover the range nor move the median.
+    """
+    _require(sense in ("minimize", "maximize")
+             and profile["metric"] in ("score_ratio", "relative_objective"),
+             "invalid response sense or metric")
+    _group_rows(rows)
+    signature(rows)
+    anchors = defaultdict(list)
+    for anchor in profile["anchors"]:
+        anchors[stratum(anchor)].append(
+            _gain(anchor["baseline"], anchor["trial"], sense, profile["metric"], anchor=True)
+        )
+    samples, invalid = _samples(profile, rows, sense, anchors.keys())
 
     tolerance = Fraction(str(profile["tolerance"]))
     results = []
@@ -403,21 +430,89 @@ def compare(profile, rows, sense, *, groups=None):
             reasons.append("unusable paired response")
         if len(observed) < 2:
             reasons.append("fewer than two independent checked cases")
-        if any(value < low - tolerance or value > high + tolerance for value in observed):
-            reasons.append("a local response lies outside the historical range and tolerance")
-        if observed_center is not None and abs(observed_center - expected_center) > tolerance:
+        kept = [value for value in observed if low - tolerance <= value <= high + tolerance]
+        inside = len(kept)
+        needed = len(observed) if min_share is None else _share_needed(min_share, len(observed))
+        if inside < needed:
+            reasons.append("a local response lies outside the historical range and tolerance"
+                           if min_share is None else
+                           f"only {inside} of {len(observed)} local responses lie inside the historical "
+                           f"range and tolerance; the fixed share needs {needed}")
+        shape = observed if min_share is None else kept
+        center = observed_center if min_share is None else (median(kept) if kept else None)
+        if center is not None and abs(center - expected_center) > tolerance:
             reasons.append("local median response does not match the historical median")
-        if observed and (min(observed) > low + tolerance or max(observed) < high - tolerance):
+        if shape and (min(shape) > low + tolerance or max(shape) < high - tolerance):
             reasons.append("local responses do not cover the historical response range")
-        if observed and ((low > 0 and observed_center <= 0) or (high < 0 and observed_center >= 0)):
+        if shape and ((low > 0 and center <= 0) or (high < 0 and center >= 0)):
             reasons.append("local responses miss the historical direction of change")
-        results.append(dict(family=group[0], stratum=group[1], cases=len(observed),
-                            evidence_rows=len(expected), expected_range=[float(low), float(high)],
-                            expected_median=float(expected_center),
-                            observed_median=float(observed_center) if observed else None,
-                            observed_range=[float(min(observed)), float(max(observed))] if observed else None,
-                            reasons=reasons, match=not reasons))
+        result = dict(family=group[0], stratum=group[1], cases=len(observed),
+                      evidence_rows=len(expected), expected_range=[float(low), float(high)],
+                      expected_median=float(expected_center),
+                      observed_median=float(observed_center) if observed else None,
+                      observed_range=[float(min(observed)), float(max(observed))] if observed else None,
+                      reasons=reasons, match=not reasons)
+        if min_share is not None:
+            result.update(in_range=inside, in_range_needed=needed,
+                          in_range_median=float(center) if kept else None)
+        results.append(result)
     return dict(profile=profile["id"], match=bool(results) and all(r["match"] for r in results),
+                strata=results)
+
+
+def joint(policy, rows_by_profile):
+    """Check each local input's response vector against single historical records.
+
+    Applies only to policies with ``min_share`` and two or more profiles. A historical record is
+    an evidence ID that anchors every profile. A local input matches when, on every profile, its
+    median response lies within that profile's tolerance of one and the same record. The fixed
+    share of the distinct inputs per stratum must match. Strata without such a record report
+    that their pairing cannot be checked and rely on the per-profile comparisons.
+    """
+    profiles = policy.get("profiles", [])
+    if "min_share" not in policy or len(profiles) < 2:
+        return None
+    sense, share = policy["sense"], policy["min_share"]
+    _require(isinstance(rows_by_profile, dict) and rows_by_profile.keys() == {p["id"] for p in profiles},
+             "joint calibration needs the rows of every response profile")
+    records = defaultdict(dict)
+    medians, tolerances = {}, {}
+    for profile in profiles:
+        name = profile["id"]
+        tolerances[name] = Fraction(str(profile["tolerance"]))
+        for anchor in profile["anchors"]:
+            records[(stratum(anchor), anchor["evidence_id"])][name] = _gain(
+                anchor["baseline"], anchor["trial"], sense, profile["metric"], anchor=True)
+        samples, _ = _samples(profile, rows_by_profile[name], sense,
+                              {stratum(row) for row in policy["strata"]})
+        medians[name] = {group: {sha: median(values) for sha, values in inputs.items()}
+                         for group, inputs in samples.items()}
+    names = [profile["id"] for profile in profiles]
+    results = []
+    for group in sorted(stratum(row) for row in policy["strata"]):
+        complete = [vector for (where, _), vector in sorted(records.items())
+                    if where == group and len(vector) == len(names)]
+        inputs = sorted(set().union(*(medians[name].get(group, {}).keys() for name in names)))
+        matched = 0
+        for sha in inputs:
+            vector = [medians[name].get(group, {}).get(sha) for name in names]
+            if None in vector:
+                continue
+            matched += any(all(abs(value - record[name]) <= tolerances[name]
+                               for name, value in zip(names, vector)) for record in complete)
+        reasons = []
+        needed = _share_needed(share, len(inputs))
+        if complete:
+            if len(inputs) < 2:
+                reasons.append("fewer than two independent checked cases")
+            if matched < needed:
+                reasons.append(f"only {matched} of {len(inputs)} local inputs reproduce one historical "
+                               f"record on every profile; the fixed share needs {needed}")
+        results.append(dict(family=group[0], stratum=group[1], records=len(complete),
+                            cases=len(inputs), matched=matched if complete else None,
+                            needed=needed if complete else None, checked=bool(complete),
+                            reasons=reasons, match=not reasons))
+    return dict(profiles=names, min_share=share, match=all(r["match"] for r in results),
                 strata=results)
 
 
