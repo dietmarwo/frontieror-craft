@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 from discovery_gate import assess
+from distribution_calibration import assess_holdout
 
 
 def pair(case, family, base=1000, trial=990, seed=0):
@@ -171,6 +172,54 @@ class DiscoveryGateTests(unittest.TestCase):
         ):
             with self.subTest(reason=reason):
                 self.assert_rejected(assess(rows, **settings), reason)
+
+
+class CalibratedHoldoutTests(unittest.TestCase):
+    def test_requires_safely_comparable_coverage_at_the_witnessed_limit(self):
+        witnesses = [dict(family="A", stratum="small", limit=10),
+                     dict(family="A", stratum="large", limit=10)]
+        rows = [dict(pair("small", "A"), stratum="small"),
+                dict(pair("large", "A", trial=900), stratum="large", limit=11),
+                dict(pair("unrelated", "B", trial=800), stratum="large")]
+        self.assertTrue(assess(rows)["promote"])
+        decision = assess_holdout(rows, witnesses, {})
+        self.assertFalse(decision["promote"])
+        self.assertEqual(decision["missing"], [witnesses[1]])
+
+        rows[1]["limit"] = 10
+        rows[1]["base"]["wall"] = 10
+        decision = assess_holdout(rows, witnesses, {})
+        self.assertFalse(decision["promote"])
+        self.assertEqual(decision["missing"], [witnesses[1]])
+
+        rows[1]["base"]["wall"] = 9.99
+        decision = assess_holdout(rows, witnesses, {})
+        self.assertTrue(decision["promote"])
+        self.assertEqual(decision["missing"], [])
+        self.assertEqual(decision["gate"]["pairs"], 2)
+
+    def test_unrelated_gains_cannot_make_a_tied_matched_pair_pass(self):
+        witness = dict(family="A", stratum="small", limit=10)
+        rows = [dict(pair("matched", "A", trial=1000), stratum="small"),
+                dict(pair("same-family", "A", trial=970), stratum="large"),
+                dict(pair("different-family", "B", trial=950), stratum="small")]
+        self.assertTrue(assess(rows)["promote"])
+        decision = assess_holdout(rows, [witness], {})
+        self.assertFalse(decision["promote"])
+        self.assertEqual(decision["missing"], [])
+        self.assertEqual(decision["gate"]["mean_gain"], 0)
+
+    def test_gain_in_one_stratum_cannot_mask_excess_loss_in_the_same_family(self):
+        small = dict(family="A", stratum="small", limit=10)
+        large = dict(family="A", stratum="large", limit=10)
+        rows = [dict(pair("small", "A", trial=800), stratum="small"),
+                dict(pair("large", "A", trial=1006), stratum="large"),
+                dict(pair("other", "B", trial=1000), stratum="small")]
+        self.assertTrue(assess(rows)["promote"])
+        decision = assess_holdout(rows, [small, large], {})
+        self.assertFalse(decision["promote"])
+        self.assertTrue(decision["gate"]["promote"])
+        self.assertEqual(decision["regressed"], [dict(large, mean_gain=-0.006)])
 
 
 if __name__ == "__main__":

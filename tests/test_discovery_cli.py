@@ -79,13 +79,17 @@ class DiscoveryCli(unittest.TestCase):
         cfg = test_discovery.DiscoveryIntegrationTests.config(self, problem=self.problem)
         result = Session(self.campaign).run(cfg, screen_only=True)
         self.base = self.campaign / "original.py"
-        self.proof = dict(failure_round=1, failure_discovery=result["failure_discovery"]["brief"])
+        self.proof = dict(failure_round=1, failure_discovery=result["failure_discovery"]["brief"],
+                          distribution_calibration=cfg["distribution_calibration"]["sha256"])
 
     def test_missing_or_stale_screen_fails_before_build(self):
         request = {"problem": self.problem, "base": str(self.base), "queue": [{"id": "a"}],
                    "max_candidates": 1}
         failed = self.run_mock("codex", request, {})
         self.assertIn("missing failure screen", failed.stderr)
+        stale = self.proof | {"distribution_calibration": "0" * 64}
+        failed = self.run_mock("codex", request | stale, {})
+        self.assertIn("stale distribution calibration", failed.stderr)
         self.base.write_bytes(b"pass")
         failed = self.run_mock("codex", request | self.proof, {})
         self.assertIn("solver drift", failed.stderr)

@@ -19,25 +19,30 @@ def draft(root, slug, previous, ideas, packages, out, *, screen=None):
     decision, task, checker, instances, _ = automation.describe(root, slug, packages)
     require(not flow.stage1_floor_only(task), 'A floor-only task cannot enter an improvement race')
     require(task.get('checker') and not task.get('checker_assets'), 'Require a standalone checker')
-    source_bytes = previous.read_bytes()
-    source = source_bytes.decode('utf8')
+    source = previous.read_bytes().decode('utf8')
     requests_auto.validate_source(source)
+    proof = _screen(root, slug, task, decision['files'], source, screen)
+    require(decision['files'] == input_files(root, slug), 'Inputs changed during screen verification')
+    return _render_requests(decision, task, checker, instances, source, ideas, packages, out,
+                            proof=proof, screen_directory=Path(screen).resolve())
+
+
+def _screen(root, slug, task, files, source, directory):
     base = root / 'inputs' / slug
     with tempfile.TemporaryDirectory() as scratch:
         snapshot = Path(scratch) / 'previous.py'
-        snapshot.write_bytes(source_bytes)
+        snapshot.write_bytes(source.encode('utf8'))
         assembled = snapshot.with_name('solve.py')
         assemble_task(snapshot, task, base, assembled)
-        proof = discovery.verify_screen(
-            screen, slug=slug, base_sha256=flow.sha(assembled),
-            checker_sha256=decision['files'][(base / task['checker']).relative_to(root).as_posix()],
+        return discovery.verify_screen(
+            directory, slug=slug, base_sha256=flow.sha(assembled),
+            checker_sha256=files[(base / task['checker']).relative_to(root).as_posix()],
             sense=task['objective'],
         )
-    require(decision['files'] == input_files(root, slug), 'Inputs changed during screen verification')
-    return _render_requests(decision, task, checker, instances, source, ideas, packages, out, proof=proof)
 
 
-def _render_requests(decision, task, checker, instances, source, ideas, packages, out, *, proof=None):
+def _render_requests(decision, task, checker, instances, source, ideas, packages, out,
+                     *, proof=None, screen_directory=None):
     """Render public-task prompts and keep screen metadata in the local request envelope."""
     requests = {}
     for name, hypothesis in ideas.items():
@@ -57,6 +62,7 @@ def _render_requests(decision, task, checker, instances, source, ideas, packages
         req['alternative'] = name
         if proof is not None:
             req['screen'] = proof
+            req['screen_directory'] = str(screen_directory)
         req['request_id'] = flow.digest(req)
         requests[name] = req
     out.mkdir()
@@ -68,12 +74,21 @@ def _render_requests(decision, task, checker, instances, source, ideas, packages
 def record(root, folder, request_id, model, answer):
     """Bind an exact reply and assemble a fresh standalone solve.py under response/."""
     request = flow.read(folder / 'request.json')
+    proof = request.get('screen')
+    calibration = proof.get('distribution_calibration') if isinstance(proof, dict) else None
+    require(isinstance(calibration, str) and re.fullmatch(r'[0-9a-f]{64}', calibration),
+            'Draft a new alternative request from a calibrated discovery screen')
     slug = request['task']['slug']
     task, _, _ = automation.read_problem(root, slug)
     require(request['files'] == input_files(root, slug)
             and request['framework'] == automation.framework(), 'Inputs or framework changed')
     reply = dict(request_id=request_id, model=model, source=answer.read_bytes().decode('utf8'))
     _, source = requests_auto.parse_reply(request, reply)
+    value = request.get('screen_directory')
+    require(isinstance(value, str) and Path(value).is_absolute(), 'Expected calibrated screen directory')
+    previous = json.loads(request['messages'][1]['content'])['previous_floor_source']
+    require(_screen(root, slug, task, request['files'], previous, Path(value)) == proof,
+            'Alternative request distribution calibration changed')
     target = folder / 'response'
     require(not target.exists(), 'Already recorded')
     with tempfile.TemporaryDirectory(dir=folder) as scratch:
@@ -82,6 +97,7 @@ def record(root, folder, request_id, model, answer):
         (stage / 'source.py').write_bytes(source.encode('utf8'))
         require(not flow.stage1_floor_only(task), 'A floor-only task cannot enter an improvement race')
         assemble_task(stage / 'source.py', task, root / 'inputs' / slug, stage / 'solve.py')
+        require(request['files'] == input_files(root, slug), 'Inputs changed during screen verification')
         receipt = dict(request_id=request_id, model=model, hashes=flow.inventory(stage))
         save(stage / 'receipt.json', receipt)
         stage.rename(target)

@@ -11,7 +11,13 @@ import unittest
 
 FRAMEWORK = Path(__file__).resolve().parents[1] / "framework"
 sys.path.insert(0, str(FRAMEWORK))
-from discovery import Session, digest, encode, panel_signature, read, verify
+from discovery import Session, digest, encode, panel_signature, read, verify, verify_promotion
+from discovery_gate import assess
+from discovery_replay import distribution_commitment
+
+
+FAMILIES = ("sparse", "dense")
+STRUCTURAL_SIZES = {"sparse": 1, "dense": 2}
 
 
 ADAPTER = """\
@@ -78,24 +84,44 @@ elif action == "evaluate":
     if phase == "failure":
         panel = json.loads((fixture / "failure-panel.json").read_text())
         evidence["rows"] = [dict(row, base=run(1000), trial=run(900)) for row in panel]
+        if scenario.startswith("matched-"):
+            for row in evidence["rows"]:
+                if row["family"] == "dense":
+                    row["trial"] = run(1000)
         print(json.dumps(evidence))
         sys.exit(0)
 
     with (fixture / "evaluations.jsonl").open("a") as stream:
         stream.write(json.dumps([phase, number, trial.name]) + "\\n")
-    if phase == "holdout":
+    if phase in ("holdout", "calibration_holdout"):
         assert (trial.parent / "freeze.json").read_bytes() == (
             trial.parent / "holdout-opened.json"
         ).read_bytes()
+    registry = json.loads((fixture / "bank.json").read_text())["panels"]
+    if phase in ("calibration", "calibration_holdout"):
+        key = "calibration:0" if phase == "calibration" else "holdout:0"
+        mismatch = (phase, scenario) in (("calibration", "historical-preflight-mismatch"),
+                                         ("calibration_holdout", "historical-holdout-mismatch"))
+        evidence["rows"] = [dict(row, base=run(1000),
+                                 trial=run(980 if mismatch and row["family"] == "sparse" else 800))
+                            for row in registry[key]]
+        print(json.dumps(evidence))
+        sys.exit(0)
     if scenario == "checker-drift" and phase == "challenge":
         evidence["checker_sha256"] = digest(checker + b" changed")
 
     rows = []
-    for family in ("sparse", "dense"):
-        case = f"{phase}-{number}-{family}"
+    for item in registry[f"{phase}:{number}"]:
+        case, family = item["case"], item["family"]
         cost = 970 if strong else 990
-        if phase == "holdout" and scenario != "accept-holdout":
-            cost = 1020
+        if family == "sparse" and scenario == "matched-" + phase + "-tie":
+            cost = 1000
+        if phase == "holdout":
+            if scenario == "matched-tie":
+                cost = 1000 if family == "sparse" else 980
+            elif (not scenario.startswith("historical-") and
+                  scenario not in ("accept-holdout", "matched-unsafe", "holdout-stratum-drift")):
+                cost = 1020
         content = case
         if scenario == "panel-drift" and strong and family == "dense":
             content += " changed"
@@ -103,9 +129,15 @@ elif action == "evaluate":
             content = f"development-{number}-{family}"
         if scenario == "aliased":
             content = "same input"
-        rows.append(dict(case=case, family=family, seed=42, limit=1,
-                         input_sha256=digest(content.encode()),
+        path = fixture / (content + ".json")
+        data = path.read_bytes() if path.is_file() else content.encode()
+        rows.append(dict(item, input_sha256=digest(data),
                          base=run(1000), trial=run(cost, valid=scenario != "unsafe")))
+        if phase == "holdout" and family == "sparse":
+            if scenario == "matched-unsafe":
+                rows[-1]["base"] = run(None, valid=False)
+            if scenario == "holdout-stratum-drift":
+                rows[-1]["stratum"] = "unregistered"
     if strong:
         rows.reverse()
     if scenario == "incomplete":
@@ -121,13 +153,43 @@ elif action == "evaluate":
 def failure_config(fixtures):
     reference = fixtures / "reference.py"
     reference.write_text("NAME = 'reference'\n")
-    rows = [dict(case="failure-witness", family="sparse", seed=seed, limit=1,
-                 input_sha256=digest(b"independent failure input")) for seed in (41, 42)]
-    (fixtures / "failure-panel.json").write_bytes(encode(rows))
-    return dict(checker_sha256=digest(b"independent checker"), failure_discovery=dict(
-        reference=str(reference.resolve()), min_gain=0.05,
-        panel_sha256=digest(encode(panel_signature(rows))),
-    ))
+    checker = fixtures / "checker.py"
+    checker.write_bytes(b"independent checker")
+
+    def item(case, family, seed=42):
+        path = fixtures / (case + ".json")
+        path.write_bytes(encode(dict(case=case, values=[1] * STRUCTURAL_SIZES[family])))
+        return dict(path=path.name, case=case, family=family, stratum="small", seed=seed,
+                    limit=1, input_sha256=digest(path.read_bytes()))
+
+    panels = {
+        f"{phase}:{number}": [item(f"{phase}-{number}-{family}", family) for family in FAMILIES]
+        for phase, numbers in (("development", range(1, 7)), ("challenge", range(1, 7)),
+                               ("holdout", (0,)), ("calibration", (0,)))
+        for number in numbers
+    }
+    failure = [item(f"failure-witness-{family}", family, seed) for family in FAMILIES
+               for seed in (41, 42)]
+    panels["failure:1"] = failure
+    (fixtures / "failure-panel.json").write_bytes(encode(failure))
+    bank = fixtures / "bank.json"
+    bank.write_bytes(encode({
+        "checker": checker.name,
+        "distribution_calibration": dict(
+            mode="structural",
+            source="Synthetic comparisons of short and long decision vectors.",
+            strata=[dict(family=family, stratum="small", features=[
+                dict(path=["values"], measure="length", min=count, max=count),
+            ]) for family, count in STRUCTURAL_SIZES.items()],
+        ),
+        "panels": panels,
+    }))
+    return dict(
+        checker_sha256=digest(checker.read_bytes()),
+        failure_discovery=dict(reference=str(reference.resolve()), min_gain=0.05,
+                               panel_sha256=digest(encode(panel_signature(failure)))),
+        distribution_calibration=distribution_commitment(bank),
+    )
 
 
 class DiscoveryIntegrationTests(unittest.TestCase):
@@ -261,7 +323,8 @@ class DiscoveryIntegrationTests(unittest.TestCase):
 
     def test_holdout_acceptance_selects_the_frozen_finalist(self):
         work = self.root / "work"
-        result = Session(work).run(self.config("accept-holdout", max_rounds=1))
+        cfg = self.config("accept-holdout", max_rounds=1)
+        result = Session(work).run(cfg)
         self.assertEqual(result["stop"], "budget")
         self.assertEqual(result["selected"], "r1-c1.py")
         self.assertEqual(result["selected_sha256"], result["finalist"])
@@ -270,6 +333,51 @@ class DiscoveryIntegrationTests(unittest.TestCase):
         self.assertEqual(holdout["base_sha256"], result["original"])
         self.assertEqual(holdout["trial_sha256"], result["finalist"])
         self.assertEqual(verify(work), result)
+
+        identity = dict(slug=cfg["problem"]["slug"], sense="minimize",
+                        base_sha256=result["original"], trial_sha256=result["finalist"],
+                        checker_sha256=cfg["checker_sha256"])
+        approved = verify_promotion(work, **identity)
+        self.assertEqual(approved, digest((work / "manifest.json").read_bytes()))
+        for key, wrong in (("slug", "different"), ("sense", "maximize"),
+                           ("base_sha256", "c" * 64), ("trial_sha256", "d" * 64),
+                           ("checker_sha256", "e" * 64)):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "promotion needs"):
+                verify_promotion(work, **(identity | {key: wrong}))
+
+    def test_broad_holdout_gain_cannot_replace_gain_in_the_witnessed_stratum(self):
+        for scenario in ("matched-tie", "matched-unsafe"):
+            with self.subTest(scenario=scenario):
+                work = self.root / scenario
+                result = Session(work).run(self.config(scenario, max_rounds=1))
+                self.assertNotEqual(result["finalist"], result["original"])
+                self.assertEqual(result["selected_sha256"], result["original"])
+                self.assertTrue(assess(read(work / "holdout.json")["rows"])["promote"])
+                self.assertFalse(result["holdout"]["promote"])
+                self.assertFalse(result["holdout"]["matched_distribution"]["promote"])
+                self.assertEqual(verify(work), result)
+
+    def test_local_promotion_requires_gains_in_the_witnessed_stratum(self):
+        for phase in ("development", "challenge"):
+            with self.subTest(phase=phase):
+                work = self.root / phase
+                result = Session(work).run(self.config(f"matched-{phase}-tie", max_rounds=1))
+                source = "r1-c1-dev" if phase == "development" else "r1-challenge"
+                self.assertTrue(assess(read(work / (source + ".json"))["rows"])["promote"])
+                decision = read(work / (source + "-decision.json"))
+                self.assertFalse(decision["promote"])
+                self.assertFalse(decision["matched_distribution"]["promote"])
+                self.assertEqual(result["finalist"], result["original"])
+                self.assertIsNone(result["holdout"])
+                self.assertFalse((work / "holdout-opened.json").exists())
+                self.assertEqual(verify(work), result)
+
+    def test_holdout_evaluator_cannot_relabel_committed_strata(self):
+        work = self.root / "campaign"
+        with self.assertRaisesRegex(ValueError, "strat|commit|panel"):
+            Session(work).run(self.config("holdout-stratum-drift", max_rounds=1))
+        self.assertEqual(read(work / "freeze.json"), read(work / "holdout-opened.json"))
+        self.assertFalse((work / "result.json").exists())
 
     def test_duplicate_bytes_block_the_flat_counter_and_existing_work_is_refused(self):
         work = self.root / "duplicate"
@@ -285,10 +393,10 @@ class DiscoveryIntegrationTests(unittest.TestCase):
 
     def test_changed_or_unusable_panels_abort_without_freezing(self):
         for scenario, reason in (
-            ("panel-drift", "different challenger panels"),
-            ("reused", "input reused across panels"),
-            ("aliased", "aliased input"),
-            ("incomplete", "incomplete development:1"),
+            ("panel-drift", "development:1 differs from the calibrated panel"),
+            ("reused", "challenge:1 differs from the calibrated panel"),
+            ("aliased", "aliased case input"),
+            ("incomplete", "development:1 differs from the calibrated panel"),
             ("checker-drift", "unexpected checker"),
         ):
             with self.subTest(scenario=scenario):

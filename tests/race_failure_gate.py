@@ -173,6 +173,19 @@ class FailureGate(unittest.TestCase):
                 self.assertEqual(status['clean_full_limit_runs'], 3 + soak)
                 self.assertEqual(status['run_count_gate_passed'], count_passed)
                 self.assertEqual(status['memory_gate_passed'], memory_passed)
+                self.assertFalse(status['distribution_calibration_passed'])
+                self.assertFalse(status['evidence_gates_passed'])
+                directory = self.work / 'calibrated'
+                with patch('discovery.verify_promotion', return_value='d' * 64) as verify_promotion:
+                    status = race.upload_readiness(out, discovery_campaign=directory)
+                frozen = out / 'frozen'
+                verify_promotion.assert_called_once_with(
+                    directory, slug='widget', base_sha256=flow.sha(frozen / 'solvers/baseline.py'),
+                    trial_sha256=flow.sha(frozen / 'solvers/strong.py'),
+                    checker_sha256=flow.sha(frozen / 'inputs/widget/checker.py'), sense='maximize',
+                )
+                self.assertTrue(status['distribution_calibration_passed'])
+                self.assertEqual(status['discovery_manifest_sha256'], 'd' * 64)
                 self.assertEqual(status['evidence_gates_passed'], count_passed and memory_passed)
 
     def test_resource_extremes_aggregate_across_full_limit_stages(self):

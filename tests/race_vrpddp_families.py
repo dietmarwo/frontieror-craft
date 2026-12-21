@@ -260,7 +260,11 @@ class CampaignTests(unittest.TestCase):
                 self.assertIn(f"| paired | {family} | 1 |", report.getvalue())
 
             build = root / "portfolio"
-            self.assertEqual(candidates.portfolio([campaign], build)["changed"], ["delivery_toy"])
+            screen = root / "discovery"
+            with patch("discovery.verify_promotion", return_value="d" * 64) as verify_promotion:
+                receipt = candidates.portfolio([campaign], build, calibrations={"delivery_toy": screen})
+            self.assertEqual(receipt["changed"], ["delivery_toy"])
+            verify_promotion.assert_called_once()
             self.assertEqual(read_zip(build / "candidate.zip"), {"delivery_toy": challenger.read_bytes()})
 
 

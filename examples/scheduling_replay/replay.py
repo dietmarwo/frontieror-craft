@@ -1,4 +1,4 @@
-"""Exercise synthetic scheduling requests through the unmodified offline supervisor.
+"""Exercise fixed synthetic scheduling templates through the offline supervisor.
 
 Run under Python 3.12 on Linux, with the pinned scheduling-craft source
 checkout on PYTHONPATH for its campaign generators. See CANDIDATES.md.
@@ -112,22 +112,25 @@ def prepare(root, model, first, count):
         prompt = json.loads(flow.read(directory / "request.json")["messages"][1]["content"])
         if prompt["hypothesis"] != ideas[arm]:
             raise ValueError("Incorrect experiment in candidate request")
-        # Deterministic template expansion, not a hosted or unconstrained model call.
+        # Evaluate the fixed historical templates as diagnostic solver sources.
         template = backend_template((HERE / "worker.py").read_text(), CONTROLS[slug].backend)
         if arm == "native":
             template = template.replace("USE_EXTERNAL = True", "USE_EXTERNAL = False")
         reply = directory / "answer.py"
         reply.write_text(FLOOR + "\n\n" + source(slug) + "\n" + template)
-        race_requests.record(root, directory, ids[arm], "offline-template-s3-v1", reply)
 
 
 def evaluate(root, model):
     slug = model.replace("-", "_")
     for arm in ("native", model + "-second-process"):
         directory = root / "race" / arm
-        reply = directory / "response/source.py"
+        reply = directory / "answer.py"
         rows = choose.evaluate(root, slug, reply)
-        flow.save(directory / "trials.json", rows)
+        trials = directory / "trials.json"
+        flow.save(trials, rows)
+        request = flow.read(directory / "request.json")
+        flow.save(directory / "diagnostic.json", dict(request_id=request["request_id"],
+                  source_sha256=flow.sha(reply), trials_sha256=flow.sha(trials)))
         print(model, arm, len(rows), "checks", flush=True)
         errors = [row for row in rows if "error" in row]
         if errors:

@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 
+import distribution_calibration as distribution
 import failure_discovery
 from discovery_gap import ARCHITECTURE_BRIEF, CompetitiveGap
 from discovery_gate import assess
@@ -64,10 +65,16 @@ class Session:
         self.panels = {}
         self.checker = None
         self.used = set()
+        self.distribution = None
+        self.distribution_receipt = None
+        self.witnesses = []
+        self.active_witnesses = []
+        self.input_content = {}
 
     def record(self, name, data):
         path = self.root / name
         if self.verify:
+            require(not path.is_symlink(), f"linked campaign record {name}")
             require(path.read_bytes() == data, f"changed record {name}")
         else:
             with path.open("xb") as stream:
@@ -87,14 +94,25 @@ class Session:
         self.record(name, data)
         return name
 
-    def evaluate(self, key, phase, number, base, trial):
+    def bind_input_content(self, panel, rows, content):
+        distribution.verify_content(rows, content)
+        if panel == "calibration:0":
+            require(content == self.distribution["content_sha256"], "calibration input content changed")
+        for sha, normalized in content.items():
+            require(self.input_content.setdefault(normalized, (panel, sha)) == (panel, sha),
+                    "equivalent JSON input reused across panels")
+
+    def evaluate(self, key, phase, number, base, trial, *, profile=None):
         cfg = self.cfg
         screen = phase == "failure"
-        panel = "failure:1" if screen else f"{phase}:{number}"
+        panel = ("failure:1" if screen else "holdout:0" if phase == "calibration_holdout"
+                 else f"{phase}:{number}")
         cpus = cfg.get("panel_cpus", {}).get(panel, cfg.get("cpus", 1))
         require(type(cpus) is int and cpus in (1, 2), "invalid panel CPU count")
         request = dict(problem=cfg["problem"], phase=phase, round=number, cpus=cpus,
                        base=str(self.root / base), trial=str(self.root / trial))
+        if self.distribution is not None:
+            request["distribution_calibration"] = cfg["distribution_calibration"]["sha256"]
         if screen and "reference_limit" in cfg["failure_discovery"]:
             request["reference_limit"] = cfg["failure_discovery"]["reference_limit"]
             require(self.quiet_policy is None, "quiet replay requires matched limits")
@@ -105,7 +123,20 @@ class Session:
             request["quiet_acceptance"] = self.quiet_policy
             require(str(cpus) in self.quiet_policy["cpu_lanes"], "quiet acceptance has no lane for this panel")
         require(request.get("host_cpus", cpus) >= cpus, "host budget smaller than worker")
-        evidence = self.exchange(key, lambda: invoke(cfg["evaluate_command"], request, self.timeout))
+        structural = self.distribution is not None and self.distribution["policy"]["mode"] == "structural"
+
+        def capture():
+            observations = {}
+            if self.distribution is not None:
+                bank = Path(cfg["distribution_calibration"]["bank"]).resolve()
+                observations = distribution.observe_panel(bank, self.distribution, panel)
+                self.bind_input_content(panel, self.distribution["panels"][panel],
+                                        observations["content_sha256"])
+            result = invoke(cfg["evaluate_command"], request, self.timeout)
+            require(not observations.keys() & result.keys(), "observations must come from the case bank")
+            return result | observations
+
+        evidence = self.exchange(key, capture)
         require(self.quiet_policy is not None or "quiet_acceptance" not in evidence,
                 "quiet acceptance evidence without a configured policy")
         for arm, name in (("base", base), ("trial", trial)):
@@ -118,11 +149,21 @@ class Session:
             self.checker = checker
         require(checker == self.checker, "checker changed")
         rows = evidence["rows"]
+        if self.distribution is not None:
+            expected = self.distribution["panels"].get(panel)
+            require(expected is not None and distribution.signature(rows) == expected,
+                    f"{panel} differs from the calibrated panel")
+            self.bind_input_content(panel, rows, evidence["content_sha256"])
+        if structural:
+            distribution.verify_structure(self.distribution["policy"], rows, evidence["structural_features"])
         if screen:
             policy = cfg["failure_discovery"]
             verdict = failure_discovery.classify(
                 rows, sense=self.policy.get("sense", "minimize"), min_gain=policy["min_gain"],
-                min_cases=policy.get("min_cases", 1), reference_limit=policy.get("reference_limit"))
+                min_cases=policy.get("min_cases", 1), reference_limit=policy.get("reference_limit"),
+                strata=self.strata if self.distribution is not None else None)
+        elif profile is not None:
+            verdict = distribution.compare(profile, rows, self.distribution["policy"]["sense"])
         else:
             verdict = assess(rows, **self.policy)
             require(verdict["pairs"] == len(rows) > 0, "invalid evidence or policy")
@@ -134,7 +175,7 @@ class Session:
         sig = panel_signature(rows)
         if screen:
             require(digest(encode(sig)) == policy["panel_sha256"], "unplanned failure panel")
-        else:
+        elif profile is None and self.distribution is None:
             require(len(sig) == cfg["panel_sizes"][panel], f"incomplete {panel}")
             if "panel_sha256" in cfg:
                 require(digest(encode(sig)) == cfg["panel_sha256"][panel], "unplanned panel")
@@ -145,20 +186,82 @@ class Session:
             require(hashes.isdisjoint(self.used), "input reused across panels")
             self.used.update(hashes)
             self.panels[panel] = sig
-        self.record(key + "-decision.json", encode(verdict))
+        if phase == "holdout" and self.distribution is not None:
+            matched = distribution.assess_holdout(rows, self.witnesses, self.policy)
+            verdict["matched_distribution"] = matched
+            if not matched["promote"]:
+                verdict.update(promote=False, mode=None)
+                verdict["reasons"].append("Matched holdout did not substantiate the witnessed strata")
+        if phase in ("development", "challenge") and self.distribution is not None:
+            matched = distribution.assess_matched(rows, self.active_witnesses, self.policy, complete=False)
+            verdict["matched_distribution"] = matched
+            if not matched["promote"]:
+                verdict.update(promote=False, mode=None)
+                verdict["reasons"].append("Paired gains did not pass in the witnessed strata")
+        if phase != "holdout" or self.distribution is None:
+            self.record(key + "-decision.json", encode(verdict))
         return verdict
+
+    def calibrate(self, original):
+        """Pin the full panel registry, then check historical solver responses if supplied."""
+        name = "distribution-calibration.json"
+        cfg = self.cfg
+        block = cfg.get("distribution_calibration")
+        require(isinstance(block, dict) and isinstance(block.get("bank"), str)
+                and Path(block["bank"]).is_absolute(),
+                "a pinned distribution_calibration bank is required")
+        if self.verify:
+            previous = read(self.root / name)
+            require(previous["base_sha256"] == self.files[original], "solver drift from calibration")
+            manifest = previous["manifest"]
+        else:
+            manifest = distribution.read_bank(Path(block["bank"]).resolve())
+        self.distribution = distribution.prepare(manifest, cfg)
+        self.bind_input_content("calibration:0", manifest["panels"]["calibration:0"],
+                                manifest["content_sha256"])
+        policy = manifest["policy"]
+        self.strata = {distribution.stratum(row) for row in policy["strata"]}
+        self.profile_sources = {}
+        for profile in policy.get("profiles", []):
+            profile_id = profile["id"]
+            paths = block["solvers"][profile_id]
+            pair = tuple(self.snapshot(f"distribution-{profile_id}-{arm}", paths[arm])
+                         for arm in ("base", "trial"))
+            require(tuple(self.files[source] for source in pair) ==
+                    (profile["baseline_sha256"], profile["trial_sha256"]),
+                    f"calibration solver drift in {profile_id}")
+            self.profile_sources[profile_id] = pair
+        results = self.response_profiles("calibration")
+        self.distribution_receipt = {
+            "mode": policy["mode"], "allow": all(result["match"] for result in results),
+            "sha256": block["sha256"], "profiles": results, "base_sha256": self.files[original],
+            "problem_sha256": digest(encode(cfg["problem"])),
+            "sense": self.policy.get("sense", "minimize"),
+        }
+        self.record(name, encode({"manifest": manifest, **self.distribution_receipt}))
+        return self.distribution_receipt["allow"]
+
+    def response_profiles(self, phase):
+        return [
+            self.evaluate(f"distribution-{phase}-{profile['id']}", phase, 0,
+                          *self.profile_sources[profile["id"]], profile=profile)
+            for profile in self.distribution["policy"].get("profiles", [])
+        ]
 
     def run(self, cfg, *, screen_only=False):
         if not self.verify:
             self.root.mkdir(parents=True, exist_ok=False)
         self.cfg = cfg
         self.record("config.json", encode(cfg))
-        # Only replay can read historical campaigns. Never authorize a build from one.
-        legacy = self.verify and not (self.root / "mode.json").exists() and "failure_discovery" not in cfg
-        if not legacy:
+        # Historical campaigns may be replayed, with the exact formats they recorded.
+        modern = not self.verify or "distribution_calibration" in cfg
+        mode_file = self.root / "mode.json"
+        screened = modern or mode_file.exists()
+        if screened:
             failure_discovery.validate(cfg.get("failure_discovery"))
             require("checker_sha256" in cfg, "pin checker_sha256 before screening")
-            self.record("mode.json", encode({"screen_only": screen_only}))
+            mode = {"screen_only": screen_only}
+            self.record("mode.json", encode(mode | {"schema": 2} if modern else mode))
         problem = cfg["problem"]
         require(isinstance(problem["slug"], str) and problem["slug"], "missing slug")
         self.timeout = cfg.get("timeout", 1800)
@@ -185,22 +288,29 @@ class Session:
         build = dict(model=cfg.get("implementation_model", "gpt-6.2-sol"),
                      reasoning_effort=cfg.get("implementation_effort", "high"))
         original = incumbent = self.snapshot("original", cfg["base"])
+        calibrated = self.calibrate(original) if modern else True
+        if modern and not screen_only:
+            require(all(f"{phase}:{number}" in self.distribution["panels"]
+                        for number in range(1, cap + 1) for phase in ("development", "challenge")),
+                    "planned rounds are missing calibrated development or challenge panels")
         screening = None
-        if not legacy:
+        if screened:
             reference = self.snapshot("reference", cfg["failure_discovery"]["reference"])
         known = {self.files[original]}
         history, backlog, attempted = [], {}, set()
         deferred, seen_proposals, architectural_ideas = {}, set(), set()
-        flat, stop = 0, "budget"
-        for number in range(1, cap + 1):
+        flat, stop = 0, "budget" if calibrated else "distribution_calibration"
+        for number in range(1, cap + 1 if calibrated else 1):
             prefix = f"r{number}"
-            if not legacy and (screening is None or screening["base_sha256"] != self.files[incumbent]):
+            if screened and (screening is None or screening["base_sha256"] != self.files[incumbent]):
                 key = prefix + "-failure"
                 decision = self.evaluate(key, "failure", number, incumbent, reference)
                 screening = dict(base_sha256=self.files[incumbent], allow=decision["allow"],
                                  counts=decision["counts"], record=key + "-decision.json")
                 evidence = failure_discovery.brief(decision, self.files[screening["record"]])
                 screening.update(round=number, brief=evidence)
+                if self.distribution is not None:
+                    self.active_witnesses = evidence.get("strata", [])
                 if screen_only or not decision["allow"]:
                     stop = "screen" if decision["allow"] else "failure_discovery"
                     break
@@ -213,7 +323,7 @@ class Session:
                     prompt["brief"] += " " + ARCHITECTURE_BRIEF
             commands = {}
             for role, prompt in prompts.items():
-                if not legacy and not prompt["blind"]:
+                if screened and not prompt["blind"]:
                     prompt["failure_discovery"] = evidence
                     prompt["brief"] += " Target a witnessed family and describe a falsifiable mechanism."
                 route = roles.get(role, {})
@@ -241,11 +351,13 @@ class Session:
             self.record(prefix + "-queue.json", encode(queue))
             spec = dict(problem=problem, round=number, base=str(self.root / incumbent),
                         queue=queue, max_candidates=width, **build)
-            if not legacy:
+            if screened:
                 require(digest((self.root / incumbent).read_bytes()) == self.files[incumbent],
                         "solver drift before implementation")
                 spec["failure_discovery"] = evidence
                 spec["failure_round"] = screening["round"]
+                if modern:
+                    spec["distribution_calibration"] = self.distribution_receipt["sha256"]
             if gap:
                 spec["allow_deferrals"] = True
             if reset:
@@ -298,7 +410,8 @@ class Session:
                 if reset and idea_id in architectural_ideas and not trial_blocked:
                     tested.add(idea_id)
                 if gate["promote"]:
-                    eligible.append((gate["rescued_pairs"], gate["mean_gain"], idea_id, trial))
+                    ranking = gate["matched_distribution"]["gate"] if modern else gate
+                    eligible.append((ranking["rescued_pairs"], ranking["mean_gain"], idea_id, trial))
             if eligible:
                 _, _, idea_id, trial = max(eligible)
                 decision = self.evaluate(prefix + "-challenge", "challenge", number, incumbent, trial)
@@ -309,6 +422,8 @@ class Session:
                 if decision["promote"]:
                     incumbent = trial
                     report["promoted"] = idea_id
+                    if modern:
+                        self.witnesses.extend(evidence["strata"])
             made_comparison = any("development" in item for item in report["results"])
             if gap:
                 stalled = gap.observe(report, tested)
@@ -332,8 +447,10 @@ class Session:
 
         freeze = dict(stop=stop, rounds=len(history), flat=flat, pending=sorted(backlog),
                       original=self.files[original], finalist=self.files[incumbent])
-        if not legacy:
+        if screened:
             freeze["failure_discovery"] = screening
+        if modern:
+            freeze["distribution_calibration"] = self.distribution_receipt
         if gap:
             freeze["competitive_gap"] = dict(
                 gap.status(), deferred=dict(deferred),
@@ -345,6 +462,15 @@ class Session:
         if original != incumbent:
             self.record("holdout-opened.json", encode(freeze))
             holdout = self.evaluate("holdout", "holdout", 0, original, incumbent)
+            if modern and holdout["promote"]:
+                responses = self.response_profiles("calibration_holdout")
+                if responses:
+                    holdout["distribution_profiles"] = responses
+                if any(not response["match"] for response in responses):
+                    holdout.update(promote=False, mode=None)
+                    holdout["reasons"].append("Held responses do not match the historical profiles")
+            if modern:
+                self.record("holdout-decision.json", encode(holdout))
             if not holdout["promote"]:
                 incumbent = original
         summary = dict(**freeze, selected=incumbent, selected_sha256=self.files[incumbent],
@@ -375,12 +501,32 @@ def verify_screen(directory, *, slug, base_sha256, checker_sha256, sense):
     """Replay a standalone screen before exporting improvement requests."""
     root = Path(directory)
     cfg = read(root / "config.json")
+    require("distribution_calibration" in cfg, "need a calibrated discovery screen")
     result = Session(root, True).run(cfg, screen_only=True)
     require(result["stop"] == "screen" and result["original"] == base_sha256
             and cfg["problem"]["slug"] == slug and cfg["checker_sha256"] == checker_sha256
             and cfg.get("gate", {}).get("sense", "minimize") == sense,
             "need a passing screen matching solver, checker, problem and objective")
-    return result["failure_discovery"]["brief"]
+    return result["failure_discovery"]["brief"] | {
+        "distribution_calibration": result["distribution_calibration"]["sha256"],
+    }
+
+
+def verify_promotion(directory, *, slug, base_sha256, trial_sha256, checker_sha256, sense):
+    """Bind a final calibrated decision to the exact replacement and current incumbent."""
+    root = Path(directory)
+    cfg = read(root / "config.json")
+    require("distribution_calibration" in cfg and cfg["problem"]["slug"] == slug
+            and cfg["checker_sha256"] == checker_sha256
+            and cfg.get("gate", {}).get("sense", "minimize") == sense,
+            "promotion needs calibrated evidence for the same problem, checker and objective")
+    result = verify(root)
+    require(result["original"] == base_sha256 and base_sha256 != trial_sha256
+            and result["selected_sha256"] == trial_sha256
+            and result["distribution_calibration"]["allow"]
+            and result["holdout"] and result["holdout"]["promote"],
+            "promotion needs passing calibrated holdout evidence for the exact solver pair")
+    return digest((root / "manifest.json").read_bytes())
 
 
 def verify_build(packet, base, source):
@@ -393,7 +539,19 @@ def verify_build(packet, base, source):
     require(cfg["problem"] == packet["problem"] and "checker_sha256" in cfg,
             "incorrect build problem or checker")
     session.policy = cfg.get("gate", {})
-    session.quiet_policy = cfg.get("quiet_acceptance")
+    session.quiet_policy = None
+    if "quiet_acceptance" in cfg:
+        from quiet_acceptance import policy
+
+        session.quiet_policy = policy(cfg["quiet_acceptance"])
+    mode = read(session.root / "mode.json")
+    require(mode.keys() == {"screen_only", "schema"} and mode["schema"] == 2
+            and type(mode["screen_only"]) is bool,
+            "need a calibrated campaign for build")
+    original = session.snapshot("original", None)
+    require(session.calibrate(original) and
+            packet.get("distribution_calibration") == session.distribution_receipt["sha256"],
+            "missing or stale distribution calibration")
     session.files[base.name] = digest(source.encode("utf-8"))
     reference = session.snapshot("reference", None)
     key = f"r{number}-failure"

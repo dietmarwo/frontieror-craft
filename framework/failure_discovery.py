@@ -29,7 +29,7 @@ def _exact(value):
     return Fraction(str(value))
 
 
-def classify(rows, *, min_gain, sense="minimize", min_cases=1, reference_limit=None):
+def classify(rows, *, min_gain, sense="minimize", min_cases=1, reference_limit=None, strata=None):
     """One case per input. Feasible references can prove room without proving optimality."""
     if sense not in ("minimize", "maximize"):
         raise ValueError("invalid failure objective sense")
@@ -78,7 +78,13 @@ def classify(rows, *, min_gain, sense="minimize", min_cases=1, reference_limit=N
         entry = dict(case=case, family=first["family"], input_sha256=first["input_sha256"],
                      valid_bases=len(bases), valid_references=len(trials), base=base,
                      reference=trial, global_bound=bound, status="unresolved")
-        if len(bases) != len(group):
+        if strata is not None:
+            from distribution_calibration import stratum
+
+            entry.update(stratum=first["stratum"], limit=first["limit"])
+        if strata is not None and stratum(first) not in strata:
+            entry["reason"] = "outside the calibrated distribution"
+        elif len(bases) != len(group):
             entry["reason"] = "repair baseline or measurement failures"
         else:
             # Compare decimal inputs exactly, including equality at the target.
@@ -104,6 +110,13 @@ def classify(rows, *, min_gain, sense="minimize", min_cases=1, reference_limit=N
 
 
 def brief(decision, decision_sha256):
-    return dict(witnesses=decision["counts"]["witness"],
-                families=sorted({c["family"] for c in decision["cases"] if c["status"] == "witness"}),
-                min_gain=decision["min_gain"], decision_sha256=decision_sha256)
+    covered = [c for c in decision["cases"] if c["status"] == "witness"]
+    result = dict(witnesses=decision["counts"]["witness"],
+                  families=sorted({c["family"] for c in covered}),
+                  min_gain=decision["min_gain"], decision_sha256=decision_sha256)
+    if covered and "stratum" in covered[0]:
+        result["strata"] = [dict(family=family, stratum=stratum, limit=limit)
+                            for family, stratum, limit in sorted({
+                                (c["family"], c["stratum"], c["limit"]) for c in covered
+                            })]
+    return result
