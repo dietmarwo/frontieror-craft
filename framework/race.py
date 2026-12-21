@@ -457,7 +457,21 @@ def compete(root, verify=False, *, audit=False):
     return decision
 
 
-def upload_readiness(root):
+def calibrated_replacement(root, decision, directory):
+    """Verify that independent calibrated discovery approved these exact solver bytes."""
+    from discovery import verify_promotion
+
+    require(directory is not None, f"{decision['slug']}: changed solver needs calibrated discovery evidence")
+    files = root / 'frozen'
+    slug = decision['slug']
+    inputs = files / 'inputs' / slug
+    task = flow.read(inputs / 'task.json')
+    return verify_promotion(directory, slug=slug, base_sha256=flow.sha(files / 'solvers/baseline.py'),
+                            trial_sha256=decision['source'], checker_sha256=flow.sha(inputs / task['checker']),
+                            sense=task['objective'])
+
+
+def upload_readiness(root, *, discovery_campaign=None):
     """Check the run-count requirement for a timing- or memory-changing upload."""
     decision = compete(root, audit=True)
     require(flow.read(root / 'lock.json')['version'] == FORMAT,
@@ -476,7 +490,11 @@ def upload_readiness(root):
     memory_passed = (complete_peaks and reference is not None and challenger is not None
                      and challenger <= reference)
     count_passed = decision['winner'] != BASE and clean_runs >= UPLOAD_RUNS
+    calibration = (calibrated_replacement(root, decision, discovery_campaign)
+                   if decision['winner'] != BASE and discovery_campaign is not None else None)
     return dict(winner=decision['winner'], clean_full_limit_runs=clean_runs,
                 required_clean_full_limit_runs=UPLOAD_RUNS, run_count_gate_passed=count_passed,
                 reference_peak_kib=reference, finalist_peak_kib=challenger,
-                memory_gate_passed=memory_passed, evidence_gates_passed=count_passed and memory_passed)
+                memory_gate_passed=memory_passed, distribution_calibration_passed=calibration is not None,
+                discovery_manifest_sha256=calibration,
+                evidence_gates_passed=count_passed and memory_passed and calibration is not None)

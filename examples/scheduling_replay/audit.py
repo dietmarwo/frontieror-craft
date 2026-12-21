@@ -101,18 +101,28 @@ def audit(root, model):
     values, sources, statuses, times = {}, {}, Counter(), {1: [], 10: [], 60: []}
     for arm in ("native", key):
         directory = root / "race" / arm
-        response = directory / "response"
         draft = flow.read(directory / "request.json")
-        receipt = flow.read(response / "receipt.json")
-        label, source = parse_reply(draft, flow.read(response / "reply.json"))
         require(draft["framework"] == automation.framework()
                 and draft["files"] == input_files(root, slug), "Inputs or framework changed")
-        require(receipt["model"] == label and receipt["request_id"] == draft["request_id"]
-                and draft["alternative"] == arm, "Receipt mismatch")
-        require(source == (response / "source.py").read_text() == (directory / "answer.py").read_text(),
-                "Changed answer")
-        require(receipt["hashes"] == {n: flow.sha(response / n) for n in ("source.py", "solve.py", "reply.json")},
-                "Changed solver")
+        require(draft["alternative"] == arm and
+                draft["request_id"] == flow.digest({k: v for k, v in draft.items() if k != "request_id"}),
+                "Changed request")
+        source = (directory / "answer.py").read_text()
+        if (directory / "diagnostic.json").is_file():
+            receipt = flow.read(directory / "diagnostic.json")
+            require(receipt == dict(request_id=draft["request_id"],
+                                    source_sha256=flow.sha(directory / "answer.py"),
+                                    trials_sha256=flow.sha(directory / "trials.json")),
+                    "Changed diagnostic source or trials")
+        else:
+            response = directory / "response"
+            receipt = flow.read(response / "receipt.json")
+            label, recorded = parse_reply(draft, flow.read(response / "reply.json"))
+            require(receipt["model"] == label and receipt["request_id"] == draft["request_id"],
+                    "Receipt mismatch")
+            require(source == (response / "source.py").read_text() == recorded, "Changed answer")
+            require(receipt["hashes"] == {n: flow.sha(response / n) for n in ("source.py", "solve.py", "reply.json")},
+                    "Changed solver")
         if arm == key:
             prompt = json.loads(draft["messages"][1]["content"])
             require(prompt["hypothesis"] == ideas[key], "Changed hypothesis")

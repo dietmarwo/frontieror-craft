@@ -14,7 +14,7 @@ import flow
 import race_workers
 
 
-_PHASES = ("development", "challenge", "holdout", "failure")
+_PHASES = ("development", "challenge", "holdout", "failure", "calibration", "calibration_holdout")
 _ARMS = ("base", "trial")
 _RESERVED_NAMES = {"checker.py", "solution.json", "check.json", "task.json", "peak-kib"}
 
@@ -52,10 +52,12 @@ def _request(request):
     if not flow.plain_name(slug):
         raise ValueError("problem.slug must be a plain name")
     phase, round_no = request.get("phase"), request.get("round")
-    if phase not in _PHASES or type(round_no) is not int or round_no < int(phase != "holdout"):
+    early = phase in ("development", "challenge", "failure")
+    if (phase not in _PHASES or type(round_no) is not int or round_no < int(early)
+            or (phase.startswith("calibration") and round_no != 0)):
         raise ValueError("invalid phase or round")
     sources = {arm: _file(request.get(arm), arm) for arm in _ARMS}
-    panel = f"{phase}:{0 if phase == 'holdout' else round_no}"
+    panel = "holdout:0" if phase in ("holdout", "calibration_holdout") else f"{phase}:{round_no}"
     return slug, "failure:1" if phase == "failure" else panel, sources
 
 
@@ -105,9 +107,15 @@ def _panel(bank_path, key):
             raise ValueError(f"{label} duplicates a case and seed or changes a case family")
         seen.add((case, seed))
         path = _file(item.get("path"), label, bank_path.parent)
-        if "input_sha256" in item and item["input_sha256"] != _sha(path):
+        pinned = item.get("input_sha256")
+        if "input_sha256" in item and pinned != _sha(path):
             raise ValueError("case content differs from pin")
-        cases.append((path, dict(case=case, family=family, seed=seed, limit=limit)))
+        row = dict(case=case, family=family, seed=seed, limit=limit)
+        if "stratum" in item:
+            row["stratum"] = item["stratum"]
+        if "input_sha256" in item:
+            row["input_sha256"] = pinned
+        cases.append((path, row))
     return checker, cases
 
 
@@ -144,6 +152,8 @@ def _stage_pairs(cases, inputs, staged, slug):
         instance = folder / name
         shutil.copyfile(source, instance)
         digest = _sha(instance)
+        if row.get("input_sha256", digest) != digest:
+            raise ValueError("staged case content differs from pin")
         if input_hashes.setdefault(source, digest) != digest:
             raise ValueError("case bank input changed between pairs")
         row["input_sha256"] = digest
@@ -160,6 +170,13 @@ def _stage_pairs(cases, inputs, staged, slug):
 def evaluate(request, bank_path, *, calibration=None, journal_dir=None):
     """Run a whole paired panel. Paths in the case bank are relative to its directory."""
     slug, key, sources = _request(request)
+    bank_path = Path(bank_path).resolve()
+    distribution = request.get("distribution_calibration")
+    if "distribution_calibration" in request:
+        if distribution_commitment(bank_path)["sha256"] != distribution:
+            raise ValueError("case bank differs from the distribution calibration pin")
+    elif request["phase"] in ("calibration", "calibration_holdout"):
+        raise ValueError("a distribution calibration pin is required")
     cpus = request.get("cpus", 1)
     if type(cpus) is not int or cpus not in (1, 2):
         raise ValueError("expected one or two CPUs")
@@ -174,11 +191,11 @@ def evaluate(request, bank_path, *, calibration=None, journal_dir=None):
         not quiet and (calibration is not None or journal_dir is not None)
     ):
         raise ValueError("quiet acceptance requires both --calibration and --journal and an explicit request policy")
-    if key == "failure:1":
+    if request["phase"] in ("failure", "calibration", "calibration_holdout"):
         host_cpus = cpus  # prevent paired arms from competing for the same CPU allocation
     options = dict(threads=host_cpus, job_mib=job_mib, cpus_per_job=cpus,
                    single_search_thread=cpus == 1)
-    checker, cases = _panel(Path(bank_path).resolve(), key)
+    checker, cases = _panel(bank_path, key)
     sources["checker"] = checker
     rows = []
     hashes = {}
@@ -249,17 +266,32 @@ def commitment(bank_path):
     return dict(checker_sha256=_sha(checker), panel_sha256=digest(encode(panel_signature(rows))))
 
 
+def distribution_commitment(bank_path):
+    """Pin checked calibration inputs and the sealed panel registry without running solvers."""
+    from discovery import digest, encode
+    from distribution_calibration import read_bank
+
+    bank_path = Path(bank_path).resolve()
+    return dict(bank=str(bank_path), sha256=digest(encode(read_bank(bank_path))))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case_bank", type=Path)
     parser.add_argument("--commit-failure", action="store_true",
                         help="print the checker and failure panel pins without running solvers")
+    parser.add_argument("--commit-distribution", action="store_true",
+                        help="pin calibration inputs and the sealed panel registry")
     parser.add_argument("--calibration", type=Path, help="calibrated CPU profile for quiet acceptance")
     parser.add_argument("--journal", type=Path, help="directory for durable quiet acceptance event logs")
     args = parser.parse_args()
     try:
-        if args.commit_failure:
-            print(json.dumps(commitment(args.case_bank)))
+        if args.commit_failure or args.commit_distribution:
+            output = commitment(args.case_bank) if args.commit_failure else {}
+            if args.commit_distribution:
+                block = distribution_commitment(args.case_bank)
+                output = {**output, "distribution_calibration": block} if output else block
+            print(json.dumps(output))
             return
         request = json.load(sys.stdin, object_pairs_hook=_unique_fields)
         result = evaluate(request, args.case_bank, calibration=args.calibration, journal_dir=args.journal)

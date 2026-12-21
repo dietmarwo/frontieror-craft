@@ -15,6 +15,7 @@ sys.path[:0] = [str(REPO / 'framework'), str(REPO / 'examples')]
 import race
 import race_demo
 import candidates
+import discovery_demo
 import flow
 from race_portfolio import read_zip
 from round import save
@@ -53,11 +54,19 @@ class Campaign(unittest.TestCase):
             self.assertEqual(race.compete(self.out, verify=True), result)
             self.assertEqual(race.compete(self.out), result)
             dest = self.work / 'portfolio'
-            receipt = candidates.portfolio([self.out], dest)
+            with self.assertRaisesRegex(ValueError, 'calibrat'):
+                candidates.portfolio([self.out], dest)
+            self.assertFalse(dest.exists())
+            proof = discovery_demo.run_demo(self.work / 'calibration')
+            calibrations = {'widget': Path(proof['campaign'])}
+            receipt = candidates.portfolio([self.out], dest, calibrations=calibrations)
             self.assertEqual(receipt['changed'], ['widget'])
+            manifest_sha = flow.sha(calibrations['widget'] / 'manifest.json')
+            self.assertEqual(flow.read(dest / 'portfolio.json')['distribution_calibration'],
+                             {'widget': manifest_sha})
             self.assertEqual(read_zip(dest / 'candidate.zip')['widget'], (self.source / 'strong.py').read_bytes())
             with self.assertRaisesRegex(ValueError, 'Duplicate decision'):
-                candidates.portfolio([self.out, self.out], self.work / 'duplicate')
+                candidates.portfolio([self.out, self.out], self.work / 'duplicate', calibrations=calibrations)
             path = self.out / 'trials/blind-1-strong.json'
             original = path.read_bytes()
             row = flow.read(path)
@@ -127,7 +136,14 @@ class Campaign(unittest.TestCase):
             with patch.object(self, "out", other):
                 self.assertEqual(race.compete(other)['winner'], 'baseline')
         dest = self.work / 'combined'
-        result = candidates.portfolio([self.out, other], dest)
+        screen = self.work / 'widget-screen'
+        with patch('discovery.verify_promotion', return_value='d' * 64) as verify_promotion:
+            result = candidates.portfolio([self.out, other], dest, calibrations={'widget': screen})
+        verify_promotion.assert_called_once_with(
+            screen, slug='widget', base_sha256=flow.sha(self.out / 'frozen/solvers/baseline.py'),
+            trial_sha256=flow.sha(self.source / 'strong.py'),
+            checker_sha256=flow.sha(self.source / 'inputs/widget/checker.py'), sense='maximize',
+        )
         self.assertEqual(result['changed'], ['widget'])
         loaded = read_zip(dest / 'candidate.zip')
         self.assertEqual(loaded['second'], read_zip(base)['second'])

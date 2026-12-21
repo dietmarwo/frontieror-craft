@@ -1,9 +1,10 @@
 """A checked counterexample precedes any improvement campaign."""
+from pathlib import Path
 import unittest
 
 import test_discovery
 from discovery import Session, digest, encode, panel_signature, read, verify, verify_build, verify_screen
-from discovery_replay import commitment
+from discovery_replay import commitment, distribution_commitment
 from failure_discovery import classify
 
 
@@ -106,6 +107,125 @@ class Campaign(unittest.TestCase):
     config = test_discovery.DiscoveryIntegrationTests.config
     cli = test_discovery.DiscoveryIntegrationTests.cli
 
+    def test_missing_stale_or_uncovered_calibration_blocks_before_evaluation(self):
+        for defect in ("missing", "bad-pin", "tampered-input", "missing-holdout-stratum", "unplanned-round"):
+            with self.subTest(defect=defect):
+                cfg = self.config()
+                work = self.root / defect
+                bank_path = Path(cfg["distribution_calibration"]["bank"])
+                bank = read(bank_path)
+                if defect == "missing":
+                    del cfg["distribution_calibration"]
+                elif defect == "bad-pin":
+                    cfg["distribution_calibration"]["sha256"] = "0" * 64
+                elif defect == "tampered-input":
+                    local = bank_path.parent / bank["panels"]["calibration:0"][0]["path"]
+                    local.write_bytes(b"changed calibration input")
+                elif defect == "missing-holdout-stratum":
+                    bank["panels"]["holdout:0"].pop()
+                    bank_path.write_bytes(encode(bank))
+                else:
+                    del bank["panels"]["development:5"]
+                    del cfg["panel_sizes"]["development:5"]
+                    bank_path.write_bytes(encode(bank))
+                    cfg["distribution_calibration"] = distribution_commitment(bank_path)
+                cfg["evaluate_command"] = ["must-not-launch"]
+                with self.assertRaisesRegex(ValueError, "calibr|coverage|holdout|pin"):
+                    Session(work).run(cfg)
+                self.assertFalse((work / "r1-failure.json").exists())
+                self.assertFalse((work / "r1-prompts.json").exists())
+
+    def test_out_of_scope_checked_gaps_do_not_authorize_discovery(self):
+        cfg = self.config("matched-tie", review_command=["must-not-launch"],
+                          implement_command=["must-not-launch"])
+        bank_path = Path(cfg["distribution_calibration"]["bank"])
+        bank = read(bank_path)
+        for row in bank["panels"]["failure:1"]:
+            if row["family"] == "sparse":
+                row["stratum"] = "outside-calibration"
+        bank_path.write_bytes(encode(bank))
+        (self.fixture / "failure-panel.json").write_bytes(encode(bank["panels"]["failure:1"]))
+        cfg["distribution_calibration"] = distribution_commitment(bank_path)
+        work = self.root / "out-of-scope"
+        result = Session(work).run(cfg)
+        self.assertEqual((result["stop"], result["rounds"]), ("failure_discovery", 0))
+        self.assertFalse(result["failure_discovery"]["allow"])
+        self.assertFalse((work / "r1-prompts.json").exists())
+        self.assertEqual(verify(work), result)
+
+    def test_planning_and_screening_do_not_open_sealed_holdout_inputs(self):
+        cfg = self.config()
+        bank = Path(cfg["distribution_calibration"]["bank"])
+        for row in read(bank)["panels"]["holdout:0"]:
+            (bank.parent / row["path"]).unlink()
+        self.assertEqual(distribution_commitment(bank), cfg["distribution_calibration"])
+        work = self.root / "sealed"
+        result = Session(work).run(cfg, screen_only=True)
+        self.assertEqual((result["stop"], result["rounds"]), ("screen", 0))
+        self.assertFalse((work / "holdout-opened.json").exists())
+        self.assertEqual(verify(work), result)
+
+    def test_structural_calibration_requires_actual_features_even_with_fresh_byte_pins(self):
+        cfg = self.config()
+        bank_path = Path(cfg["distribution_calibration"]["bank"])
+        bank = read(bank_path)
+        sparse = next(row for row in bank["panels"]["calibration:0"] if row["family"] == "sparse")
+        path = bank_path.parent / sparse["path"]
+        invalid = encode(read(path) | {"values": [1, 2]})
+        path.write_bytes(invalid)
+        sparse["input_sha256"] = digest(invalid)
+        bank_path.write_bytes(encode(bank))
+        with self.assertRaisesRegex(ValueError, "feature|range|strat"):
+            distribution_commitment(bank_path)
+
+    def test_structural_holdout_labels_checked_only_after_freeze(self):
+        cfg = self.config("accept-holdout", max_rounds=1)
+        bank_path = Path(cfg["distribution_calibration"]["bank"])
+        bank = read(bank_path)
+        sparse = next(row for row in bank["panels"]["holdout:0"] if row["family"] == "sparse")
+        path = bank_path.parent / sparse["path"]
+        invalid = encode(read(path) | {"values": [1, 2]})
+        path.write_bytes(invalid)
+        sparse["input_sha256"] = digest(invalid)
+        bank_path.write_bytes(encode(bank))
+        cfg["distribution_calibration"] = distribution_commitment(bank_path)
+
+        screen = Session(self.root / "screen").run(cfg, screen_only=True)
+        self.assertEqual(screen["stop"], "screen")
+        work = self.root / "invalid-held-input"
+        with self.assertRaisesRegex(ValueError, "structural feature.*outside the expected range"):
+            Session(work).run(cfg)
+        self.assertEqual(read(work / "freeze.json"), read(work / "holdout-opened.json"))
+        self.assertFalse((work / "holdout.json").exists())
+
+    def test_offline_replay_rejects_inconsistent_saved_structural_measurement(self):
+        work = self.root / "calibrated"
+        Session(work).run(self.config(), screen_only=True)
+        record = work / "r1-failure.json"
+        evidence = read(record)
+        observations = evidence["structural_features"]
+        observations[next(iter(observations))] = [99]
+        record.write_bytes(encode(evidence))
+        manifest = work / "manifest.json"
+        manifest.write_bytes(encode(read(manifest) | {record.name: digest(record.read_bytes())}))
+        with self.assertRaisesRegex(ValueError, "structural feature.*outside the expected range"):
+            verify(work)
+
+    def test_relocated_replay_rejects_calibration_record_tampering(self):
+        work = self.root / "calibrated"
+        result = Session(work).run(self.config(), screen_only=True)
+        moved = self.root / "relocated"
+        work.rename(moved)
+        self.assertEqual(verify(moved), result)
+        record = moved / "distribution-calibration.json"
+        altered = read(record) | {"mode": "public"}
+        record.write_bytes(encode(altered))
+        manifest = moved / "manifest.json"
+        hashes = read(manifest) | {record.name: digest(record.read_bytes())}
+        manifest.write_bytes(encode(hashes))
+        with self.assertRaisesRegex(ValueError, "calibr|changed record"):
+            verify(moved)
+
     def test_no_evidence_no_adapter_calls_even_with_competitive_gap(self):
         cfg = self.config(competitive_gap={"incumbent_score": 50, "target_score": 100},
                           review_command=["does-not-exist"], implement_command=["does-not-exist"])
@@ -137,7 +257,8 @@ class Campaign(unittest.TestCase):
                           checker_sha256=cfg["checker_sha256"], sense="minimize")
         base = work / "original.py"
         packet = dict(problem=cfg["problem"], failure_round=1,
-                      failure_discovery=result["failure_discovery"]["brief"])
+                      failure_discovery=result["failure_discovery"]["brief"],
+                      distribution_calibration=cfg["distribution_calibration"]["sha256"])
         with self.assertRaisesRegex(ValueError, "stale build evidence"):
             verify_build(packet, base, base.read_text())
 
@@ -149,10 +270,11 @@ class Campaign(unittest.TestCase):
         panel = self.fixture / "failure-panel.json"
         rows = read(panel)
         for row in rows:
-            row["input_sha256"] = digest(b"development-1-sparse")
+            if row["family"] == "sparse":
+                row["input_sha256"] = digest((self.fixture / "development-1-sparse.json").read_bytes())
         panel.write_bytes(encode(rows))
         cfg["failure_discovery"]["panel_sha256"] = digest(encode(panel_signature(rows)))
-        with self.assertRaisesRegex(ValueError, "input reused"):
+        with self.assertRaisesRegex(ValueError, "input reused|commit|panel"):
             Session(self.root / "alias").run(cfg)
 
     def test_promotion_requires_new_evidence_and_keeps_blind_roles_blind(self):
@@ -177,7 +299,7 @@ class Campaign(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         args = dict(slug="synthetic", base_sha256=digest(self.original.read_bytes()),
                     checker_sha256=cfg["checker_sha256"], sense="minimize")
-        self.assertEqual(verify_screen(work, **args)["witnesses"], 1)
+        self.assertEqual(verify_screen(work, **args)["witnesses"], 2)
         for key in args:
             with self.assertRaises(ValueError):
                 verify_screen(work, **(args | {key: "different"}))

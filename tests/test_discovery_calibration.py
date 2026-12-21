@@ -1,0 +1,143 @@
+"""Check numeric distribution calibration and its independent holdout controls."""
+
+import shutil
+import unittest
+
+import test_discovery
+from discovery import Session, digest, encode, read, verify
+from discovery_gate import assess
+from discovery_replay import distribution_commitment
+from distribution_calibration import compare
+
+
+def response_profile(families, base_sha256="a" * 64, trial_sha256="b" * 64):
+    anchors = []
+    for family in families:
+        for score in (80, 79):
+            evidence_id = f"public-{family}-{score}"
+            anchors.append(dict(family=family, stratum="small", evidence_id=evidence_id,
+                                evidence_sha256=digest(evidence_id.encode()), baseline=score, trial=100))
+    return dict(id="public-response", baseline_sha256=base_sha256, trial_sha256=trial_sha256,
+                metric="score_ratio", tolerance=0.01, anchors=anchors)
+
+
+def response(case, cost, seed=1):
+    def run(value):
+        return dict(cost=value, wall=0.5, valid=True, clean=True)
+
+    return dict(case=case, family="sparse", stratum="small", seed=seed, limit=1,
+                input_sha256=digest(case.encode()), base=run(100), trial=run(cost))
+
+
+class ProfileComparisonTests(unittest.TestCase):
+    def test_response_envelope_rejects_cancelling_outliers_even_when_medians_agree(self):
+        profile = response_profile(["sparse"])
+        good = compare(profile, [response("a", 80), response("b", 79)], "minimize")
+        self.assertTrue(good["match"])
+
+        wrong = compare(profile, [response("a", 95), response("b", 64)], "minimize")
+        self.assertFalse(wrong["match"])
+        [stratum] = wrong["strata"]
+        self.assertEqual(stratum["observed_median"], stratum["expected_median"])
+        self.assertTrue(any("range" in reason for reason in stratum["reasons"]))
+
+    def test_repeated_seeds_on_one_input_and_unsafe_pairs_do_not_satisfy_calibration(self):
+        profile = response_profile(["sparse"])
+        repeats = [response("one-case", 80, seed=1), response("one-case", 80, seed=2)]
+        result = compare(profile, repeats, "minimize")
+        self.assertFalse(result["match"])
+        self.assertEqual(result["strata"][0]["cases"], 1)
+
+        unsafe = response("another-case", 80)
+        unsafe["trial"]["wall"] = 1
+        result = compare(profile, repeats + [unsafe], "minimize")
+        self.assertFalse(result["match"])
+        self.assertEqual(result["strata"][0]["cases"], 1)
+        self.assertTrue(any("unusable" in reason for reason in result["strata"][0]["reasons"]))
+
+
+class CalibratedCampaignTests(unittest.TestCase):
+    setUp = test_discovery.DiscoveryIntegrationTests.setUp
+    config = test_discovery.DiscoveryIntegrationTests.config
+    evaluations = test_discovery.DiscoveryIntegrationTests.evaluations
+
+    def calibrated_config(self, scenario, **settings):
+        cfg = self.config(scenario, max_rounds=1, **settings)
+        bank_path = self.fixture / "bank.json"
+        bank = read(bank_path)
+        for key in ("calibration:0", "holdout:0"):
+            first_samples = bank["panels"][key]
+            for row in first_samples[:]:
+                case = row["case"] + "-second"
+                path = self.fixture / (case + ".json")
+                path.write_bytes(encode(dict(case=case, values=[1])))
+                first_samples.append(dict(row, case=case, path=path.name, input_sha256=digest(path.read_bytes())))
+        bank["distribution_calibration"].update(mode="historical", sense="minimize")
+        bank["distribution_calibration"]["strata"] = [
+            dict(family=family, stratum="small") for family in test_discovery.FAMILIES
+        ]
+        solvers = {arm: self.fixture / f"profile-{arm}.py" for arm in ("base", "trial")}
+        for arm, path in solvers.items():
+            path.write_text(f"NAME = {arm!r}\n")
+        base_sha, trial_sha = (digest(solvers[arm].read_bytes()) for arm in ("base", "trial"))
+        profile = response_profile(test_discovery.FAMILIES, base_sha, trial_sha)
+        bank["distribution_calibration"]["profiles"] = [profile]
+        bank_path.write_bytes(encode(bank))
+        cfg["distribution_calibration"] = distribution_commitment(bank_path) | {
+            "solvers": {profile["id"]: {arm: str(path) for arm, path in solvers.items()}},
+        }
+        cfg["panel_sizes"]["holdout:0"] = 4
+        return cfg
+
+    def test_numeric_preflight_blocks_review_on_wrong_response(self):
+        cfg = self.calibrated_config("historical-preflight-mismatch", review_command=["must-not-launch"])
+        work = self.root / "campaign"
+        result = Session(work).run(cfg)
+        self.assertEqual((result["stop"], result["rounds"]), ("distribution_calibration", 0))
+        self.assertEqual(result["selected_sha256"], result["original"])
+        [profile] = result["distribution_calibration"]["profiles"]
+        self.assertEqual([row["family"] for row in profile["strata"] if not row["match"]], ["sparse"])
+        self.assertEqual([phase for phase, _, _ in self.evaluations()], ["calibration"])
+        self.assertFalse((work / "r1-failure.json").exists())
+        self.assertFalse((work / "r1-prompts.json").exists())
+        self.assertFalse((work / "holdout-opened.json").exists())
+        self.assertEqual(verify(work), result)
+
+    def test_numeric_calibration_rejects_mismatched_held_cpu_width_before_evaluation(self):
+        cfg = self.calibrated_config("historical-match", panel_cpus={"holdout:0": 2},
+                                     evaluate_command=["must-not-launch"])
+        work = self.root / "campaign"
+        with self.assertRaisesRegex(ValueError, "same CPU width"):
+            Session(work).run(cfg)
+        self.assertEqual(self.evaluations(), [])
+        self.assertFalse((work / "r1-failure.json").exists())
+
+    def test_numeric_holdout_response_can_reject_a_high_scoring_finalist(self):
+        for scenario in ("historical-match", "historical-holdout-mismatch"):
+            with self.subTest(scenario=scenario):
+                cfg = self.calibrated_config(scenario)
+                work = self.root / scenario
+                log = self.fixture / "evaluations.jsonl"
+                log.unlink(missing_ok=True)
+                result = Session(work).run(cfg)
+                self.assertNotEqual(result["finalist"], result["original"])
+                promoted = scenario == "historical-match"
+                self.assertEqual(result["holdout"]["promote"], promoted)
+                self.assertTrue(assess(read(work / "holdout.json")["rows"])["promote"])
+                self.assertEqual(read(work / "holdout-decision.json"), result["holdout"])
+                [profile] = result["holdout"]["distribution_profiles"]
+                self.assertEqual(profile["match"], promoted)
+                self.assertEqual(result["selected_sha256"], result["finalist" if promoted else "original"])
+                calls = [phase for phase, _, _ in self.evaluations()]
+                self.assertEqual(calls[0], "calibration")
+                self.assertGreater(calls.index("calibration_holdout"), calls.index("challenge"))
+                self.assertEqual(verify(work), result)
+                if not promoted:
+                    relocated = self.root / "relocated"
+                    work.rename(relocated)
+                    shutil.rmtree(self.fixture)
+                    self.assertEqual(verify(relocated), result)
+
+
+if __name__ == "__main__":
+    unittest.main()

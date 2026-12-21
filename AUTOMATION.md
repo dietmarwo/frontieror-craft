@@ -1,5 +1,7 @@
 # Automatic solver workflow
 
+Before improving a working solver, [calibrate the instance distribution](Distribution-calibration.md) and [verify a material failure](FrontierOR-discovery-plan.md#mandatory-failure-discovery). Keep broad diagnostics separate from evidence for a change.
+
 Use `framework/auto.py` from a checkout on Linux with Python 3.12. The default path is offline. One directory represents one round, with a single set of package declarations and attempt limits. Use a separate directory for each new round or change in policy.
 
 Before changing a package pin, follow the [offline search and native release workflow](FrontierOR-offline-search.md). It separates algorithm changes from wheel changes and keeps the old deployment available for rollback.

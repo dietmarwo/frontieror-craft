@@ -15,6 +15,7 @@ from race_demo import BASELINE, CHECKER, STRONG, WEAK, solver_source
 FRAMEWORK = Path(__file__).resolve().parents[1] / "framework"
 sys.path.insert(0, str(FRAMEWORK))
 from discovery import Session, digest, encode, panel_signature, verify
+from discovery_replay import distribution_commitment
 
 
 IDEA_ID = "interval-dp"
@@ -47,7 +48,8 @@ def build(request, candidate):
 def make_bank(fixtures):
     panels = {}
     commitments = {}
-    names = ("development:1", "challenge:1", "development:2", "challenge:2", "holdout:0")
+    names = ("calibration:0", "development:1", "challenge:1", "development:2", "challenge:2",
+             "holdout:0")
     for index, panel in enumerate(names, start=1):
         families = {
             "adjacent": [[0, 4, 10 + index], [0, 2, 14], [2, 4, 15 + index]],
@@ -59,20 +61,39 @@ def make_bank(fixtures):
             path = case + ".json"
             data = encode({"orders": orders})
             (fixtures / path).write_bytes(data)
-            rows.append(dict(case=case, family=family, seed=index, limit=3, path=path,
+            rows.append(dict(case=case, family=family, stratum="one-machine", seed=index,
+                             limit=3, path=path,
                              input_sha256=digest(data)))
         panels[panel] = rows
-        commitments[panel] = digest(encode(panel_signature(rows)))
+        if panel != "calibration:0":
+            commitments[panel] = digest(encode(panel_signature(rows)))
 
-    case = "failure-overlapping-order"
-    path = case + ".json"
-    data = encode({"orders": [[0, 5, 3], [1, 4, 17], [4, 5, 11]]})
-    (fixtures / path).write_bytes(data)
-    failure_rows = [dict(case=case, family="overlapping", seed=seed, limit=3, path=path,
-                         input_sha256=digest(data)) for seed in (1, 2)]
+    failure_rows = []
+    witness_orders = {
+        "adjacent": [[0, 5, 3], [0, 2, 17], [2, 5, 11]],
+        "staggered": [[0, 5, 3], [1, 4, 17], [4, 5, 11], [5, 7, 2]],
+    }
+    for family, orders in witness_orders.items():
+        case = f"failure-{family}"
+        path = case + ".json"
+        data = encode({"orders": orders})
+        (fixtures / path).write_bytes(data)
+        failure_rows.extend(dict(case=case, family=family, stratum="one-machine", seed=seed,
+                                 limit=3, path=path, input_sha256=digest(data)) for seed in (1, 2))
     panels["failure:1"] = failure_rows
     bank = fixtures / "case-bank.json"
-    bank.write_bytes(encode({"checker": "checker.py", "panels": panels}))
+    bank.write_bytes(encode({
+        "checker": "checker.py",
+        "distribution_calibration": {
+            "mode": "structural",
+            "source": "Single-machine interval scheduling permits both adjacent and staggered "
+                      "compatible orders. The structural groups exercise these two patterns.",
+            "strata": [dict(family=family, stratum="one-machine", features=[
+                dict(path=["orders"], measure="length", min=len(orders), max=len(orders)),
+            ]) for family, orders in witness_orders.items()],
+        },
+        "panels": panels,
+    }))
     return bank, commitments, digest(encode(panel_signature(failure_rows)))
 
 
@@ -102,6 +123,7 @@ def run_demo(directory, calibration=None):
         "discovery_model": "offline-review-template",
         "implementation_model": "offline-implementation-template",
         "checker_sha256": digest((fixtures / "checker.py").read_bytes()),
+        "distribution_calibration": distribution_commitment(bank),
         "failure_discovery": {"reference": str(reference), "min_gain": 0.05,
                               "panel_sha256": failure_commitment},
         "panel_sizes": dict.fromkeys(commitments, 2),

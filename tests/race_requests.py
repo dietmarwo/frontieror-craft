@@ -21,7 +21,8 @@ ALGORITHM = """def floor(instance):
 def improve(instance, start, deadline, publish):
     pass
 """
-PROOF = dict(witnesses=2, families=['one', 'two'], min_gain=0.1, decision_sha256='a' * 64)
+PROOF = dict(witnesses=2, families=['one', 'two'], min_gain=0.1, decision_sha256='a' * 64,
+             distribution_calibration='b' * 64)
 
 
 class Proposals(unittest.TestCase):
@@ -35,6 +36,7 @@ class Proposals(unittest.TestCase):
         self.previous.write_text(ALGORITHM)
         self.dest = self.work / 'briefs'
         self.screen = self.work / 'screen'
+        self.screen.mkdir()
         self.ideas = {'alpha': 'Use dynamic programming', 'beta': 'Use swaps'}
         self.packages = ['scheduling-craft==0.1.0a4']
         with patch('discovery.verify_screen', return_value=PROOF) as verified:
@@ -46,7 +48,8 @@ class Proposals(unittest.TestCase):
                                    **options)
 
     def record(self, name, request, reply):
-        return race_requests.record(self.root, self.dest / name, request, 'test model', reply)
+        with patch('discovery.verify_screen', return_value=PROOF):
+            return race_requests.record(self.root, self.dest / name, request, 'test model', reply)
 
     def test_distinct_bound_replies(self):
         self.assertNotEqual(self.ids['alpha'], self.ids['beta'])
@@ -72,11 +75,38 @@ class Proposals(unittest.TestCase):
         for name, request_id in self.ids.items():
             request = flow.read(self.dest / name / 'request.json')
             self.assertEqual(request['screen'], PROOF)
+            self.assertEqual(request['screen_directory'], str(self.screen))
             self.assertEqual(request.pop('request_id'), request_id)
             self.assertEqual(flow.digest(request), request_id)
             self.assertNotEqual(flow.digest(dict(request, screen=dict(PROOF, min_gain=0.2))), request_id)
             self.assertNotIn(PROOF['decision_sha256'], json.dumps(request['messages']))
+            self.assertNotIn(PROOF['distribution_calibration'], json.dumps(request['messages']))
+            self.assertNotIn(str(self.screen), json.dumps(request['messages']))
             self.assertNotIn('screen', json.loads(request['messages'][1]['content']))
+
+    def test_uncalibrated_draft_cannot_record_a_new_alternative(self):
+        path = self.dest / 'alpha' / 'request.json'
+        request = flow.read(path)
+        request.pop('request_id')
+        request['screen'].pop('distribution_calibration')
+        request['request_id'] = flow.digest(request)
+        flow.save(path, request)
+        with self.assertRaisesRegex(ValueError, 'calibrat'):
+            self.record('alpha', request['request_id'], self.previous)
+        self.assertFalse((path.parent / 'response').exists())
+
+    def test_record_reverifies_the_screen_against_the_original_request(self):
+        folder = self.dest / 'alpha'
+        with patch('discovery.verify_screen', return_value=PROOF) as verify_screen:
+            race_requests.record(self.root, folder, self.ids['alpha'], 'test model', self.previous)
+        self.assertEqual(verify_screen.call_args, self.screen_call)
+
+        folder = self.dest / 'beta'
+        stale = dict(PROOF, distribution_calibration='c' * 64)
+        with patch('discovery.verify_screen', return_value=stale):
+            with self.assertRaisesRegex(ValueError, 'screen|calibrat'):
+                race_requests.record(self.root, folder, self.ids['beta'], 'test model', self.previous)
+        self.assertFalse((folder / 'response').exists())
 
     def test_missing_screen_fails_before_request_creation(self):
         out = self.work / 'no-screen'

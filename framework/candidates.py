@@ -6,14 +6,16 @@ import json
 from pathlib import Path
 
 import flow
-from race import BASE, FORMAT, compete, options, snapshot, upload_readiness, validate_options
+from race import (BASE, FORMAT, calibrated_replacement, compete, options, snapshot, upload_readiness,
+                  validate_options)
 from race_portfolio import build, PortfolioError
-from round import require, save
+from round import digest, require, save
 
 
-def portfolio(roots, destination):
+def portfolio(roots, destination, *, calibrations=None):
     """Consolidate one decision per problem against identical starting bytes."""
-    replacements, seen = {}, {}
+    replacements, seen, approvals = {}, {}, {}
+    calibrations = {} if calibrations is None else calibrations
     for root in roots:
         decision = compete(root, verify=True)
         slug = decision['slug']
@@ -27,8 +29,12 @@ def portfolio(roots, destination):
             first, common, settings = files, signature, config
         require(signature == common, 'Different starting portfolios or input inventories')
         if decision['winner'] != BASE:
-            replacements[slug] = (files / 'solvers' / (decision['winner'] + '.py')).read_bytes()
+            approvals[slug] = calibrated_replacement(root, decision, calibrations.get(slug))
+            source = (files / 'solvers' / (decision['winner'] + '.py')).read_bytes()
+            require(digest(source) == decision['source'], 'Approved solver changed during assembly')
+            replacements[slug] = source
     require(seen, 'At least one verified decision is required')
+    require(set(calibrations) == approvals.keys(), 'Discovery evidence supplied for a solver without a replacement')
     destination.mkdir()
     try:
         data = build(first / 'base.zip', replacements, first / 'inputs', destination / 'candidate.zip',
@@ -36,7 +42,7 @@ def portfolio(roots, destination):
     except PortfolioError as exc:
         save(destination / 'failed.json', exc.evidence)
         raise
-    data.update(decisions=seen, changed=sorted(replacements))
+    data.update(decisions=seen, changed=sorted(replacements), distribution_calibration=approvals)
     save(destination / 'portfolio.json', data)
     return {'archive_sha256': data['archive_sha256'], 'changed': data['changed']}
 
@@ -99,7 +105,7 @@ def report(root):
     decision = compete(root, verify=True, audit=version < FORMAT)
     config = validate_options(flow.read(root / 'frozen/config.json'), version)
     print(f"# {decision['slug']} candidate evaluation\n")
-    print(f"Selected **{decision['winner']}**. The mean improvement threshold was "
+    print(f"Race winner **{decision['winner']}**. The mean improvement threshold was "
           f"{config['threshold']:g}%. Positive changes favor the challenger.\n")
     for reason in decision['reasons']:
         print(f'- {reason}')
@@ -150,6 +156,10 @@ def main():
         p.add_argument('directory', type=Path)
         if action == 'build':
             p.add_argument('campaigns', nargs='+', type=Path)
+            p.add_argument('--discovery', action='append', default=[], metavar='SLUG=DIRECTORY',
+                           help='verified calibrated discovery approval for a changed solver')
+        if action == 'upload-readiness':
+            p.add_argument('--discovery', type=Path, help='verified calibrated discovery approval')
     args = parser.parse_args()
     root = args.directory.resolve()
     try:
@@ -161,7 +171,7 @@ def main():
         elif args.action == 'audit':
             result = dict(mode='evidence only', decision=compete(root, audit=True))
         elif args.action == 'upload-readiness':
-            result = upload_readiness(root)
+            result = upload_readiness(root, discovery_campaign=args.discovery)
             print(json.dumps(result, sort_keys=True, indent=2))
             if not result['evidence_gates_passed']:
                 raise SystemExit(1)
@@ -170,7 +180,13 @@ def main():
             report(root)
             return
         elif args.action == 'build':
-            result = portfolio([path.resolve() for path in args.campaigns], root)
+            approvals = {}
+            for value in args.discovery:
+                slug, equal, directory = value.partition('=')
+                require(equal and slug.isidentifier() and directory and slug not in approvals,
+                        'Use one --discovery SLUG=DIRECTORY per changed solver')
+                approvals[slug] = Path(directory).resolve()
+            result = portfolio([path.resolve() for path in args.campaigns], root, calibrations=approvals)
         elif args.action == 'resume':
             with exclusive(root):
                 result = compete(root)

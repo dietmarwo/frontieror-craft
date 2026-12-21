@@ -89,6 +89,83 @@ class PairedReplay(unittest.TestCase):
         bank = {"checker": "checker.py", "panels": {"development:1": cases, **panels}}
         self.bank_path.write_text(json.dumps(bank))
 
+    def calibrated_bank(self):
+        def stratum(name):
+            item = self.case(name)
+            path = self.root / item["path"]
+            return dict(item, stratum="small", input_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+
+        failure = stratum("witness")
+        bank = {
+            "checker": "checker.py",
+            "distribution_calibration": {
+                "mode": "structural",
+                "source": "The synthetic problem compares two choices with discrete integer costs.",
+                "strata": [{"family": "synthetic", "stratum": "small", "features": [
+                    {"path": ["values"], "measure": "length", "min": 2, "max": 2},
+                ]}],
+            },
+            "panels": {
+                "calibration:0": [stratum("calibration")],
+                "development:1": [stratum("development")],
+                "challenge:1": [stratum("challenge")],
+                "holdout:0": [stratum("holdout")],
+                "failure:1": [failure, dict(failure, seed=14)],
+            },
+        }
+        self.bank_path.write_text(json.dumps(bank))
+        return bank
+
+    def test_calibrated_commitment_and_replay_preserve_stratum_without_opening_holdout(self):
+        bank = self.calibrated_bank()
+        (self.root / bank["panels"]["holdout:0"][0]["path"]).unlink()
+        expected = replay.distribution_commitment(self.bank_path)
+        command = [sys.executable, "-B", replay.__file__, str(self.bank_path), "--commit-distribution"]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=10, check=True)
+        self.assertEqual(json.loads(result.stdout), expected)
+
+        request = self.request | {"distribution_calibration": expected["sha256"]}
+        report = replay.evaluate(request, self.bank_path)
+        [row] = report["rows"]
+        self.assertEqual((row["family"], row["stratum"]), ("synthetic", "small"))
+        self.assertEqual(row["input_sha256"], bank["panels"]["development:1"][0]["input_sha256"])
+        self.assertEqual((row["base"]["cost"], row["trial"]["cost"]), (24, 19))
+        with self.assertRaisesRegex(ValueError, "existing file|holdout"):
+            replay.evaluate(request | {"phase": "holdout", "round": 0}, self.bank_path)
+        with patch.object(replay.race_workers, "run_jobs") as run:
+            with self.assertRaisesRegex(ValueError, "calibr|pin"):
+                replay.evaluate(request | {"distribution_calibration": "0" * 64}, self.bank_path)
+            run.assert_not_called()
+
+    def test_calibration_and_reserved_input_aliases_fail_before_workers_launch(self):
+        for field in ("path", "input_sha256"):
+            with self.subTest(field=field):
+                bank = self.calibrated_bank()
+                calibration = bank["panels"]["calibration:0"][0]
+                bank["panels"]["holdout:0"][0][field] = calibration[field]
+                self.bank_path.write_text(json.dumps(bank))
+                with patch.object(replay.race_workers, "run_jobs") as run:
+                    with self.assertRaisesRegex(ValueError, "overlap|alias|reus"):
+                        replay.distribution_commitment(self.bank_path)
+                    run.assert_not_called()
+
+    def test_replay_verifies_staged_input_against_its_committed_digest(self):
+        self.calibrated_bank()
+        pinned = replay.distribution_commitment(self.bank_path)["sha256"]
+        copyfile = replay.shutil.copyfile
+
+        def change_staged_input(source, destination):
+            copied = copyfile(source, destination)
+            if Path(source).name == "development.json":
+                Path(destination).write_text('{"values": [24, 1]}')
+            return copied
+
+        with (patch.object(replay.shutil, "copyfile", side_effect=change_staged_input),
+              patch.object(replay.race_workers, "run_jobs") as run):
+            with self.assertRaisesRegex(ValueError, "staged case content differs from pin"):
+                replay.evaluate(self.request | {"distribution_calibration": pinned}, self.bank_path)
+            run.assert_not_called()
+
     def test_cli_evaluates_and_hashes_checked_arms(self):
         item = self.case("valid")
         self.bank([item])
