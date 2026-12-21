@@ -63,6 +63,7 @@ For numerical evidence use a block like the one below. Replace placeholders with
   "mode": "historical",
   "source": "Private evaluation ledger, fixed reference, 60 s per case",
   "sense": "minimize",
+  "min_share": 0.8,
   "strata": [{"family": "delivery", "stratum": "dense"}],
   "profiles": [{
     "id": "earlier-policy",
@@ -83,6 +84,10 @@ For numerical evidence use a block like the one below. Replace placeholders with
 - The tolerance is an absolute difference in fractional gains. A tolerance of 0.003 means 0.3 percentage points. The implementation caps it at 0.05. Justify the chosen value with timing repeats, precision and measurement noise. Freeze it before evaluation.
 - A single profile requires two evidence records per stratum. With only one historical row, use at least two distinct pinned program comparisons. This does not add independent target instances. Each numerical comparison requires at least two distinct local inputs per stratum in calibration and again on the reserved holdout.
 - The comparison takes the median across repeats per input. It checks the direction for consistently signed targets, the median, the range and its coverage. Individual outliers cannot cancel. These are conservative checks, not a statistical proof that a hidden population was identified.
+- `min_share` is required in every new numerical bank. Fix it before any run, together with the tolerances, and never lower it after a rejection: it is part of the pinned manifest. Per stratum, at least `ceil(min_share × n)` of the `n` distinct local inputs must lie in the historical range plus tolerance. The median, the direction and the coverage of the range are then judged on those inputs only, so an excluded outlier can neither cover the range nor move the median. Allowed values are 0.5 to 1; the team's value is 0.8. Rounding up means two to four inputs per stratum still need every input in range, five inputs allow one outlier and ten allow two. Plan five or more inputs per stratum where one outlier should not reject a generator.
+- With two or more profiles the check is also made per input. A historical record is an evidence ID that anchors every profile. An input matches when, on every profile, its median response lies within that profile's tolerance of one and the same record. The same share of inputs must match. This rejects a generated set that reproduces each profile separately while no input reproduces a recorded combination, for example records at (1%, 5%) and (5%, 1%) against inputs at (1%, 1%) and (5%, 5%). A stratum without a record seen by every profile has no pairing to check; the receipt marks it `checked: false` and the per-profile checks decide. The receipt reports this check as `joint`; the holdout repeats it as `distribution_joint`, and a failure there keeps the original.
+- Structural mode is unchanged: every input must satisfy every declared feature bound, because the generator controls those features directly.
+- A manifest recorded without `min_share` still verifies under the earlier rule (every input in range, no per-input check). It cannot be used for a new run.
 
 ## Run and verify
 

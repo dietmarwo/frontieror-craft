@@ -67,6 +67,7 @@ class Session:
         self.used = set()
         self.distribution = None
         self.distribution_receipt = None
+        self.profile_rows = {}
         self.witnesses = []
         self.active_witnesses = []
         self.input_content = {}
@@ -163,7 +164,10 @@ class Session:
                 min_cases=policy.get("min_cases", 1), reference_limit=policy.get("reference_limit"),
                 strata=self.strata if self.distribution is not None else None)
         elif profile is not None:
-            verdict = distribution.compare(profile, rows, self.distribution["policy"]["sense"])
+            policy = self.distribution["policy"]
+            share = {"min_share": policy["min_share"]} if "min_share" in policy else {}
+            verdict = distribution.compare(profile, rows, policy["sense"], **share)
+            self.profile_rows[(phase, profile["id"])] = rows
         else:
             verdict = assess(rows, **self.policy)
             require(verdict["pairs"] == len(rows) > 0, "invalid evidence or policy")
@@ -232,14 +236,26 @@ class Session:
                     f"calibration solver drift in {profile_id}")
             self.profile_sources[profile_id] = pair
         results = self.response_profiles("calibration")
+        paired = self.joint_responses("calibration")
         self.distribution_receipt = {
-            "mode": policy["mode"], "allow": all(result["match"] for result in results),
+            "mode": policy["mode"],
+            "allow": all(result["match"] for result in results) and (paired is None or paired["match"]),
             "sha256": block["sha256"], "profiles": results, "base_sha256": self.files[original],
             "problem_sha256": digest(encode(cfg["problem"])),
             "sense": self.policy.get("sense", "minimize"),
         }
+        if paired is not None:
+            self.distribution_receipt["joint"] = paired
         self.record(name, encode({"manifest": manifest, **self.distribution_receipt}))
         return self.distribution_receipt["allow"]
+
+    def joint_responses(self, phase):
+        """Per-input check of the response vector; None where the policy does not ask for it."""
+        policy = self.distribution["policy"]
+        return distribution.joint(policy, {
+            profile["id"]: self.profile_rows.get((phase, profile["id"]), [])
+            for profile in policy.get("profiles", [])
+        })
 
     def response_profiles(self, phase):
         return [
@@ -469,6 +485,12 @@ class Session:
                 if any(not response["match"] for response in responses):
                     holdout.update(promote=False, mode=None)
                     holdout["reasons"].append("Held responses do not match the historical profiles")
+                paired = self.joint_responses("calibration_holdout")
+                if paired is not None:
+                    holdout["distribution_joint"] = paired
+                    if not paired["match"]:
+                        holdout.update(promote=False, mode=None)
+                        holdout["reasons"].append("Held inputs do not reproduce single historical records")
             if modern:
                 self.record("holdout-decision.json", encode(holdout))
             if not holdout["promote"]:
