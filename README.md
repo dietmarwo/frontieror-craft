@@ -6,6 +6,8 @@ The [automatic workflow](AUTOMATION.md) classifies new optimization tasks, ranks
 
 [Compare multiple solver candidates](CANDIDATES.md) on two-CPU workers. Screen improvements, freeze a finalist, run paired blind checks and rebuild a complete portfolio locally. The [incremental plan](CANDIDATE-PLAN.md) describes the experiment design.
 
+**Before improving a working solver, [demonstrate a repeatable failure](FrontierOR-discovery-plan.md#mandatory-failure-discovery).** Both discovery campaigns and alternative drafts require checked evidence of a material gap. If none qualifies, broaden the case bank or strengthen the reference.
+
 [Run the pre-upload discovery loop](FrontierOR-discovery-plan.md) to request independent reviews, compare challengers on rotating panels and check the frozen winner on a single held-out panel.
 
 [Use larger offline searches to find missing moves](FrontierOR-offline-search.md). Plan work across a workstation, a home lab or a cluster. Replay combinations of edits, prototype a bounded repair and test it through a released library wheel.

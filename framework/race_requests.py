@@ -6,19 +6,39 @@ import re
 import tempfile
 
 import automation
+import discovery
 import flow
 import requests_auto
 from round import assemble_task, input_files, require, save
 
 
-def draft(root, slug, previous, ideas, packages, out):
-    """Create one offline request per hypothesis, without leaking evaluation fixtures."""
+def draft(root, slug, previous, ideas, packages, out, *, screen=None):
+    """Create one offline request per hypothesis after replaying a positive screen."""
+    require(screen is not None, 'Require a positive discovery screen before drafting alternatives')
     require(isinstance(ideas, dict) and ideas, 'Supply a JSON mapping of names to hypotheses')
     decision, task, checker, instances, _ = automation.describe(root, slug, packages)
     require(not flow.stage1_floor_only(task), 'A floor-only task cannot enter an improvement race')
     require(task.get('checker') and not task.get('checker_assets'), 'Require a standalone checker')
-    source = previous.read_bytes().decode('utf8')
+    source_bytes = previous.read_bytes()
+    source = source_bytes.decode('utf8')
     requests_auto.validate_source(source)
+    base = root / 'inputs' / slug
+    with tempfile.TemporaryDirectory() as scratch:
+        snapshot = Path(scratch) / 'previous.py'
+        snapshot.write_bytes(source_bytes)
+        assembled = snapshot.with_name('solve.py')
+        assemble_task(snapshot, task, base, assembled)
+        proof = discovery.verify_screen(
+            screen, slug=slug, base_sha256=flow.sha(assembled),
+            checker_sha256=decision['files'][(base / task['checker']).relative_to(root).as_posix()],
+            sense=task['objective'],
+        )
+    require(decision['files'] == input_files(root, slug), 'Inputs changed during screen verification')
+    return _render_requests(decision, task, checker, instances, source, ideas, packages, out, proof=proof)
+
+
+def _render_requests(decision, task, checker, instances, source, ideas, packages, out, *, proof=None):
+    """Render public-task prompts and keep screen metadata in the local request envelope."""
     requests = {}
     for name, hypothesis in ideas.items():
         require(re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_-]{0,63}', name) and name != 'baseline',
@@ -35,6 +55,8 @@ def draft(root, slug, previous, ideas, packages, out):
         req['messages'][1]['content'] = json.dumps(context, sort_keys=True)
         req.pop('request_id')
         req['alternative'] = name
+        if proof is not None:
+            req['screen'] = proof
         req['request_id'] = flow.digest(req)
         requests[name] = req
     out.mkdir()
@@ -75,6 +97,8 @@ def main():
     create.add_argument('previous', type=Path)
     create.add_argument('ideas', type=Path)
     create.add_argument('out', type=Path)
+    create.add_argument('--screen', type=Path, required=True, metavar='DIR',
+                        help='verified positive discovery screen for the assembled previous solver')
     create.add_argument('--package', action='append', default=[])
     accept = commands.add_parser('record')
     accept.add_argument('folder', type=Path)
@@ -84,7 +108,8 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == 'draft':
-            result = draft(args.root, args.slug, args.previous, flow.read(args.ideas), args.package, args.out)
+            result = draft(args.root, args.slug, args.previous, flow.read(args.ideas), args.package,
+                           args.out, screen=args.screen)
         else:
             result = record(args.root, args.folder, args.request_id, args.model, args.answer)
         print(json.dumps(result, sort_keys=True, indent=2))

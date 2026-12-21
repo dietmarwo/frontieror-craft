@@ -43,7 +43,7 @@ Before enabling the optional `round.py submit --confirmed-portal-schema PATH` ch
 
 The workflow builds one floor and one candidate per problem, and the first passing candidate ends the stage. Nothing in that path makes the model compare structurally different method families. `framework/method_slate.py` adds an offline, hash-bound method slate request per problem and turns the recorded slate into named hypotheses for `race_requests.py`, so that a second, structurally different candidate can race the incumbent.
 
-The slate is advisory. It never blocks a build, a recommendation or an upload, and it is not part of the hashed request, plan or round-manifest module lists. The deployment profile hashes every framework module, so a deployment profile recorded before this module existed must be regenerated.
+The slate advises which method families to pursue. Alternate draft requests require a separate positive discovery screen for the accepted incumbent. The deployment profile hashes every framework module, so a deployment profile recorded before this module existed must be regenerated.
 
 ```bash
 python -B framework/method_slate.py --root WORK draft SLUG OUT_DIR --package NAME[==VERSION] ...
@@ -74,4 +74,6 @@ Validation rejects missing or extra keys, duplicate keys, NaN, excessive nesting
 
 `ideas` writes a mapping of names (`slate_<family>`) to hypotheses for `race_requests.py draft`. It skips the incumbent family (default: the slate's primary) and families with `fits` `no`, takes the slate's second first, then other groups, then the rest, up to `--limit`. Each hypothesis keeps the incumbent's checked floor as fallback and starting solution, avoids the incumbent's main mechanism, publishes early, uses one busy process and forbids OR-Tools with HiGHS in one process. `ideas-ledger.json` records which families were issued. `status` reports slug, primary, second, fitting families, the bound and the ledger, and always exits 0.
 
-Intended use: draft and record the slate before the first candidate of a problem. From the second day of a round, for a problem with headroom, run `method_slate.py ideas`, then `race_requests.py draft` with the incumbent's accepted source, then the usual `candidates.py` comparison.
+Draft and record the slate before the first candidate of a problem. From the second day of a round, run `python -B framework/discovery.py screen config.json SCREEN` to verify headroom against the incumbent assembled from its accepted source. Follow the [assembly and screening steps](CANDIDATES.md#request-different-strategies-with-offline-chat).
+
+If the screen passes, run `method_slate.py ideas`, then `race_requests.py draft` with the incumbent's accepted source and `--screen SCREEN`, then the usual `candidates.py` comparison.

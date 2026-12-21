@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "framework"))
 from discovery import Session, read, verify
 from discovery_profiles import resolve
+from test_discovery import ADAPTER, failure_config
 
 
 class ProfileTests(unittest.TestCase):
@@ -38,10 +39,15 @@ print(json.dumps({'ideas': [],'finding': sys.argv[1] + '/' + p['model'] + '/' + 
             root = Path(tmp)
             base = root / "base.py"
             base.write_text("pass")
+            adapter = root / "adapter.py"
+            adapter.write_text(ADAPTER)
             cfg = dict(base=str(base), problem={"slug":"x"}, patience=1,
                        review_command=[sys.executable, "-c", script, "main"],
+                       evaluate_command=[sys.executable, "-B", str(adapter), "evaluate",
+                                         "normal", str(root)],
                        roles={"skeptic":dict(command=[sys.executable, "-c", script, "peer"],
-                                             model="alternate", reasoning_effort="high")})
+                                             model="alternate", reasoning_effort="high")},
+                       **failure_config(root))
             result = Session(root / "work").run(cfg)
             reports = read(root / "work/r1-reviews.json")
             self.assertEqual(reports["problem"]["finding"], "main/gpt-6.3-astra/xhigh")

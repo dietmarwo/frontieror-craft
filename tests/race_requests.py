@@ -1,16 +1,18 @@
 """Check that offline strategy proposals stay distinct and replies stay bound."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'framework'), str(ROOT / 'examples')]
 import flow
 import race_demo
 import race_requests
-from round import training_request
+from round import assemble_task, training_request
 from verify_race_response import verify
 
 ALGORITHM = """def floor(instance):
@@ -19,6 +21,7 @@ ALGORITHM = """def floor(instance):
 def improve(instance, start, deadline, publish):
     pass
 """
+PROOF = dict(witnesses=2, families=['one', 'two'], min_gain=0.1, decision_sha256='a' * 64)
 
 
 class Proposals(unittest.TestCase):
@@ -31,9 +34,16 @@ class Proposals(unittest.TestCase):
         self.previous = self.work / 'previous.py'
         self.previous.write_text(ALGORITHM)
         self.dest = self.work / 'briefs'
-        self.ids = race_requests.draft(self.root, 'widget', self.previous,
-                                       {'alpha': 'Use dynamic programming', 'beta': 'Use swaps'},
-                                       ['scheduling-craft==0.1.0a4'], self.dest)
+        self.screen = self.work / 'screen'
+        self.ideas = {'alpha': 'Use dynamic programming', 'beta': 'Use swaps'}
+        self.packages = ['scheduling-craft==0.1.0a4']
+        with patch('discovery.verify_screen', return_value=PROOF) as verified:
+            self.ids = self.draft(self.dest, screen=self.screen)
+        self.screen_call = verified.call_args
+
+    def draft(self, out, **options):
+        return race_requests.draft(self.root, 'widget', self.previous, self.ideas, self.packages, out,
+                                   **options)
 
     def record(self, name, request, reply):
         return race_requests.record(self.root, self.dest / name, request, 'test model', reply)
@@ -48,6 +58,50 @@ class Proposals(unittest.TestCase):
         self.assertEqual((dst / 'source.py').read_bytes(), self.previous.read_bytes())
         with self.assertRaisesRegex(ValueError, 'Already recorded'):
             self.record('alpha', self.ids['alpha'], self.previous)
+
+    def test_positive_screen_binds_request_metadata(self):
+        inputs = self.root / 'inputs/widget'
+        task = flow.read(inputs / 'task.json')
+        solver = self.work / 'solve.py'
+        assemble_task(self.previous, task, inputs, solver)
+        self.assertEqual(self.screen_call.args, (self.screen,))
+        self.assertEqual(self.screen_call.kwargs, dict(
+            slug='widget', base_sha256=flow.sha(solver), checker_sha256=flow.sha(inputs / task['checker']),
+            sense=task['objective'],
+        ))
+        for name, request_id in self.ids.items():
+            request = flow.read(self.dest / name / 'request.json')
+            self.assertEqual(request['screen'], PROOF)
+            self.assertEqual(request.pop('request_id'), request_id)
+            self.assertEqual(flow.digest(request), request_id)
+            self.assertNotEqual(flow.digest(dict(request, screen=dict(PROOF, min_gain=0.2))), request_id)
+            self.assertNotIn(PROOF['decision_sha256'], json.dumps(request['messages']))
+            self.assertNotIn('screen', json.loads(request['messages'][1]['content']))
+
+    def test_missing_screen_fails_before_request_creation(self):
+        out = self.work / 'no-screen'
+        with self.assertRaisesRegex(ValueError, 'Require a positive discovery screen'):
+            self.draft(out)
+        result = subprocess.run([
+            sys.executable, '-B', str(ROOT / 'framework/race_requests.py'), '--root', str(self.root),
+            'draft', 'widget', str(self.previous), str(self.work / 'missing-ideas.json'), str(out),
+        ], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--screen', result.stderr)
+        self.assertFalse(out.exists())
+
+    def test_mismatched_screen_fails_before_request_creation(self):
+        def verify_screen(directory, **identity):
+            if directory != self.screen or identity != self.screen_call.kwargs:
+                raise ValueError('Screen identity mismatch')
+            return PROOF
+
+        self.previous.write_text(ALGORITHM.replace("'objective_value': 0", "'objective_value': 1"))
+        out = self.work / 'wrong-screen'
+        with patch('discovery.verify_screen', side_effect=verify_screen):
+            with self.assertRaisesRegex(ValueError, 'Screen identity mismatch'):
+                self.draft(out, screen=self.screen)
+        self.assertFalse(out.exists())
 
     def test_dependency_and_changed_inputs(self):
         self.previous.write_text('import fancy_solver\n' + ALGORITHM)

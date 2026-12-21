@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "framework"), str(ROOT / "examples")]
@@ -26,6 +27,7 @@ SOURCE = """def floor(instance):
 def improve(instance, start, deadline, publish):
     pass
 """
+PROOF = dict(witnesses=2, families=['one', 'two'], min_gain=0.1, decision_sha256='a' * 64)
 
 
 class SchedulingHypothesesTests(unittest.TestCase):
@@ -46,10 +48,12 @@ class SchedulingHypothesesTests(unittest.TestCase):
                 previous = root / "previous.py"
                 previous.write_text(SOURCE)
                 packages = synthetic_request(model, external, [60], external[1])["packages"]
+                screen = root / "screen"
 
                 before = root / "before"
-                race_requests.draft(root, slug, previous, {"control": "Use the current strategy."},
-                                    packages, before)
+                with patch('discovery.verify_screen', return_value=PROOF):
+                    race_requests.draft(root, slug, previous, {"control": "Use the current strategy."},
+                                        packages, before, screen=screen)
                 control_path = before / "control" / "request.json"
                 control_bytes = control_path.read_bytes()
                 control = flow.read(control_path)
@@ -65,7 +69,9 @@ class SchedulingHypothesesTests(unittest.TestCase):
                 ideas_path = root / "ideas.json"
                 flow.save(ideas_path, ideas)
                 after = root / "after"
-                ids = race_requests.draft(root, slug, previous, flow.read(ideas_path), packages, after)
+                with patch('discovery.verify_screen', return_value=PROOF):
+                    ids = race_requests.draft(root, slug, previous, flow.read(ideas_path), packages,
+                                              after, screen=screen)
                 result = flow.read(after / name / "request.json")
                 self.assertEqual(result["request_id"], ids[name])
                 self.assertEqual(result["packages"], control["packages"])

@@ -292,9 +292,10 @@ Use [offline candidate selection](CANDIDATES.md) to challenge a checked archive.
 
 ### Compare serial search phases
 
-Use `python -B framework/race_requests.py` with `draft` to record each scheduling hypothesis and
-scope in a separate request. After `record`, freeze the byte SHA-256s of
-`request.json` and `response/receipt.json` in the experiment record.
+Use `python -B framework/race_requests.py` with `draft` and `--screen DIR` to record each scheduling
+hypothesis and scope in a separate request. Follow the [headroom screening steps](CANDIDATES.md#request-different-strategies-with-offline-chat).
+
+After `record`, freeze the byte SHA-256s of `request.json` and `response/receipt.json` in the experiment record.
 `python -B framework/verify_race_response.py --root ROOT TRIAL --request-sha256 HASH --receipt-sha256 HASH`
 checks the response against those hashes and the frozen inputs and framework.
 It assembles two fresh standalone files and checks both hashes against the

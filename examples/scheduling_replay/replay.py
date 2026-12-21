@@ -12,6 +12,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE.parents[1] / "framework")]
+import automation
 import choose
 import flow
 import race_requests
@@ -92,16 +93,20 @@ def prepare(root, model, first, count):
         if expected and expected != version(name):
             raise ValueError(f"Expected {package}")
     previous = root / "floor.py"
-    previous.write_text(FLOOR + "\n\ndef improve(instance, start, deadline, publish):\n    pass\n")
-    race_requests.draft(root, slug, previous, {"initial": "Preserve the feasible start."},
-                        packages, root / "before")
+    previous_source = FLOOR + "\n\ndef improve(instance, start, deadline, publish):\n    pass\n"
+    previous.write_text(previous_source)
+    decision, task, checker, instances, _ = automation.describe(root, slug, packages)
+    # Reproduce recorded prompt shapes for the fixed offline templates below.
+    race_requests._render_requests(decision, task, checker, instances, previous_source,
+                                   {"initial": "Preserve the feasible start."}, packages, root / "before")
     request = flow.read(root / "before/initial/request.json")
     ideas = hypotheses(request, workers=2, runtime_guard=True, historical_control=True)
     key = model + "-second-process"
     if list(ideas) != [key]:
         raise ValueError(f"Missing or ambiguous second process for {slug}: {list(ideas)}")
     ideas["native"] = "Use one native search and disable the external worker."
-    ids = race_requests.draft(root, slug, previous, ideas, packages, root / "race")
+    ids = race_requests._render_requests(decision, task, checker, instances, previous_source,
+                                         ideas, packages, root / "race")
     for arm in ids:
         directory = root / "race" / arm
         prompt = json.loads(flow.read(directory / "request.json")["messages"][1]["content"])

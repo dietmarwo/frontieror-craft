@@ -220,6 +220,8 @@ def bridge(provider, executable, packet, timeout):
         prompt = _REVIEW + json.dumps(packet, allow_nan=False)
         return _ask(provider, executable, packet, prompt, timeout)
     base, source, ids, limit = _build_inputs(packet)
+    from discovery import verify_build
+    verify_build(packet, base, source)
     inline = {key: value for key, value in packet.items() if key != "base"}
     inline["base_source"] = source
     allow_deferrals = packet.get("allow_deferrals", False)

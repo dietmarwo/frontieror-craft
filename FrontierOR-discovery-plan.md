@@ -2,13 +2,93 @@
 
 **20 December 2026 · Implementation and operating plan**
 
-Before spending an upload, ask independent reviewers what the current solution misses. Turn their best claims into executable challengers, change the validation cases as the search learns, and keep one genuinely unseen test for the frozen winner. Measure the chance of a zero before optimizing small score differences.
+First find checked cases where the working solver leaves a material improvement available. Then ask independent reviewers what caused those failures. Turn their best claims into executable challengers, change the validation cases as the search learns, and keep one genuinely unseen test for the frozen winner. Measure the chance of a zero before optimizing small score differences.
 
 ## 1. Start from a working submission
 
 Use the existing automatic workflow to classify a new task, build a cheap valid solution, run the official checker and save a standalone incumbent. For an existing problem, extract the solver from the exact incumbent ZIP. Record its digest, interpreter, package freeze, checker digest, problem version, direction of optimization, CPU and memory limits, output limit and time budget. Keep private evidence outside the public checkout.
 
 Each problem gets its own campaign, panel bank and budget. Do a portfolio-wide validity pass first. Prioritize unresolved feasibility, deadline and coverage gaps. Then spend the remaining time on problems with the highest plausible effect on the aggregate. A visible leaderboard gap motivates an experiment. It cannot establish the private instance distribution.
+
+## Mandatory failure discovery
+
+Once a working solver exists, **demonstrate a material failure before investing in an algorithm change**. New discovery campaigns run this stage before review, implementation or challenger evaluation. It runs again before another round with a promoted incumbent. The separate [alternative request workflow](CANDIDATES.md) requires a verified standalone screen. First-solver construction, feasibility and checker repairs, diagnostics, and replay of existing work remain available. Historical campaigns can be verified but cannot authorize new work.
+
+### Find cases with room for improvement
+
+1. Freeze the exact solver, checker, objective direction, deployment and normal budget. Choose a positive, decision-relevant gain in advance. Translate a score deficit to objective units under the task's actual scoring rule. Keep that target separate from the smaller threshold for promoting an individual improvement.
+2. Reserve validation and holdout blocks first. Vary structural interactions, scales, costs, scarcity and correlations independently. Include simple limiting regimes alongside difficult-looking cases. Change one factor at a time around failures and retain matched controls. A similar ordering of old solvers on hidden and generated inputs is a clue about relevance, never proof of a large attainable gain.
+3. Use [offline search](FrontierOR-offline-search.md) to compare checked baselines to older solvers, exact small models, higher-budget runs, independent constructions or relaxations followed by feasible repair. Try an intentionally simpler policy as well. A reference may wrap an offline portfolio and return its best checked solution. Keep all methods' input bytes and objective semantics identical. Larger resources establish opportunity only.
+4. Repeat promising baselines from cold on quiet CPUs at the real limit. Record time to the last accepted plan, unsafe runs and seed variation. Guard against an apparent gain produced by a slow baseline or an unfinished stage. Keep the full screening ledger, including null results.
+5. Inspect each witness before proposing changes. Decompose its objective difference, freeze one class of decisions at a time, and try transplanting edits alone and in combination. Distinguish a sufficient change from a necessary one. State a mechanism, a competing explanation and a small test that can refute it. The gate checks the numerical evidence. The team owns this causal interpretation.
+6. Use fresh cases to test transfer. Compare a cold bounded implementation to the frozen incumbent, including startup and output. Require the usual development, challenge and one-use holdout checks. Wins from the diagnostic bank do not count toward promotion.
+
+### Run a screen
+
+Add a dedicated `failure:1` panel to the case bank. Repeat an input with **the same case name, family, path and limit** and distinct integer repeat IDs in `seed`. The standard CLI uses these as trial labels and does not inject an RNG seed. Use a trusted adapter for seed control. Each family label must be safe to share with informed reviewers. Never put private identifiers or inputs in it.
+
+```json
+{
+  "checker": "checker.py",
+  "panels": {
+    "failure:1": [
+      {"case": "sample", "family": "tight", "path": "sample.json", "seed": 1, "limit": 60},
+      {"case": "sample", "family": "tight", "path": "sample.json", "seed": 2, "limit": 60}
+    ]
+  }
+}
+```
+
+Compute the panel commitment and the checker pin before looking at outcomes.
+
+```sh
+python -B framework/discovery_replay.py /absolute/bank.json --commit-failure
+```
+
+Copy the printed `checker_sha256` to the top level and `panel_sha256` under `failure_discovery`. Here is a standalone configuration after replacing paths and placeholders. Set the CPU and memory budget for the task. The five-percent target here is illustrative.
+
+```json
+{
+  "problem": {"slug": "widget"},
+  "base": "/absolute/solve.py",
+  "checker_sha256": "<checker digest>",
+  "gate": {"sense": "maximize"},
+  "cpus": 2,
+  "job_mib": 4096,
+  "evaluate_command": ["python", "-B", "framework/discovery_replay.py", "/absolute/bank.json"],
+  "failure_discovery": {
+    "reference": "/absolute/reference.py",
+    "min_gain": 0.05,
+    "min_cases": 1,
+    "panel_sha256": "<failure panel digest>"
+  }
+}
+```
+
+```sh
+python -B framework/discovery.py screen config.json private/screen
+python -B framework/discovery.py verify private/screen
+```
+
+A standalone screen contacts no reviewers or builders. Inspect `result.json` and `r1-failure-decision.json`. Successful execution can still mean no qualifying failure. Only `stop=screen` with a matching solver, checker, task and objective authorizes `race_requests.py draft --screen private/screen`. Normal `discovery.py run` uses the same fields and runs the screen itself. Add review and implementation commands, public problem details and the regular evaluation panels as in the demo. Set `timeout` high enough for the entire serial failure panel, including external checking.
+
+The standard adapter runs the diagnostic arms serially, alternates order and uses the independent checker's recomputed cost. Both arms normally get the row limit. An optional positive integer `failure_discovery.reference_limit` gives the reference its own seconds in ordinary replay. For quiet campaigns with matched limits, omit that setting. A precomputed offline reference can emit its saved feasible plan for independent checking. Retain separate provenance and compute costs for producing it. Use `panel_cpus["failure:1"]` to override the normal CPU width for this panel.
+
+### Decision and stop rules
+
+The reference snapshot is the trial arm. Custom adapters receive phase `failure`, current round and the usual evaluation fields. Use the same committed panel on every recheck. Deliver the standard raw pairs with `valid`, `clean`, `wall` and checker-derived `cost`. An optional row-level `bound` has the form `{"scope":"global","value":123}` or scope `restricted`. A global bound must cover the complete original problem in the correct direction. Retain the underlying proof privately. Adapter truthfulness and mathematical validity of a supplied bound remain the operator's responsibility.
+
+For the best safe baseline B, the target difference is `min_gain × max(1, abs(B))`. Reverse signs for maximization. Equality qualifies. Set a meaningful scale for zero or near-zero baselines. Use a consistent objective offset throughout.
+
+| Classification | Required evidence | Action |
+|---|---|---|
+| Witness | At least two clean, checked, in-budget baselines on the same input, every baseline safe, and a checked feasible reference meeting the target against the best baseline | Count once per input hash. At least `min_cases` distinct witnesses unlock review. |
+| Ruled out | A global lower bound for minimization or upper bound for maximization strictly excludes the target | Retain as a regression control for this target. Smaller improvements can remain. |
+| Unresolved | Insufficient repeat evidence, unsafe baseline, no adequate reference, or only a weak or restricted bound | Fix measurement, strengthen the reference, or vary the bank. A timeout alone proves nothing. |
+
+Malformed, contradictory or changed evidence aborts. When too few witnesses qualify, `stop=failure_discovery` prevents further reviews and builds, regardless of competitive pressure or patience. The original solver stays selected on an initial stop. A provisional winner still faces its holdout on a later stop. An unchanged incumbent can reuse its screen inside the campaign. Blind reviewers receive no screen information. Other reviewers and builders get the count, family labels, target and decision hash. Full evidence stays local.
+
+Keep a single external registry of content hashes across campaigns. The standard adapter checks bank paths and declared input hashes against the failure panel without opening sealed files. The standard bank requires `input_sha256` on every reserved panel entry to detect copied inputs early. The registry owner computes these hashes when sealing the inputs. A custom adapter must enforce equivalent separation. The session also checks actual hashes when each panel runs. Guard against semantic duplicates and related seed blocks externally. Verification replays decisions from captured evidence without running solvers. Preserve the manifest independently.
 
 ## 2. Choose resources explicitly
 
@@ -40,8 +120,8 @@ Use these planning proportions for each problem. The runner enforces round, cand
 
 | Share | Work | Exit condition |
 |---|---|---|
-| 20% | Read the checker independently, test the starting point, design cases and profile stages | A valid fallback, baseline measurements and a case bank |
-| 50% | Repeat discovery, development and adversarial comparisons | Three eligible flat rounds or a declared budget stop |
+| 30% | Check the floor, vary inputs, run references and repeat promising baselines | Enough witnessed failures or an explicit stop |
+| 40% | Repeat discovery, development and adversarial comparisons | Failure screen closes, eligible patience or a budget stop |
 | 20% | Freeze, run the one-use holdout, verify stability and resource use | A decision against the original baseline |
 | 10% | Build and replay the full ZIP | Exact bytes, all required solutions and a separate release decision |
 
@@ -120,7 +200,7 @@ For a discovery campaign, include these settings and replace the example hash wi
 }
 ```
 
-The policy applies to development, challenge and holdout panels. Quiet replay runs one arm at a time and alternates order within each matched pair. Every solver and checker inherits its worker's exact CPU affinity. The adapter takes live calibration probes across the full calibrated allocation before and after the panel. The host lock excludes other quiet replay panels sharing `/tmp/frontieror-quiet-acceptance.lock`. Keep unrelated jobs off these CPUs and share the local lock path across cooperating environments on the same host.
+The policy applies to failure, development, challenge and holdout panels. Quiet replay runs one arm at a time and alternates order within each matched pair. Every solver and checker inherits its worker's exact CPU affinity. The adapter takes live calibration probes across the full calibrated allocation before and after the panel. The host lock excludes other quiet replay panels sharing `/tmp/frontieror-quiet-acceptance.lock`. Keep unrelated jobs off these CPUs and share the local lock path across cooperating environments on the same host.
 
 Store the journal directory outside the campaign directory. The unique JSONL journal records the planned jobs, drift checks, commands, timestamps, CPU affinity, and finished or failed results. A journal without a completion event records an incomplete attempt. A checked solver failure stays in the denominator. A contention, drift, missing arm or provenance failure aborts evaluation before the promotion decision. Verification recomputes drift and checks provenance from the saved evidence without accessing the original hardware or journal. The quiet policy is opt-in and can be added to a newly configured campaign. Existing campaign verification continues to use its recorded configuration.
 
@@ -173,8 +253,8 @@ After checking the account, data sharing permissions and spend limits, remove `-
 | Review command | Reads one JSON packet on stdin. Writes one object containing a nonempty finding and an ideas array. Each idea has id, proposal, impact, confidence and effort. |
 | Implementation command | Receives problem, round, incumbent path, ranked queue, candidate limit and model settings. Returns candidates with proposal ID and local Python file path. May include dismissed IDs mapped to reasons. |
 | Evaluation command | Use `["python", "-B", "framework/discovery_replay.py", "/absolute/bank.json"]` or a trusted equivalent. Receives phase, round, problem, base, trial and CPU settings. Returns solver and checker SHA-256 values and matched rows. |
-| Case bank | Contains checker path and panels keyed by `development:1`, `challenge:1`, subsequent round numbers and `holdout:0`. Each item has path, case, family, integer seed and integer limit. Paths, including the checker path, are relative to the bank and must stay inside its directory; absolute paths, `..` escapes and links that leave the directory are rejected. The seed identifies the input draw. |
-| Configuration | Declare `panel_sizes` for every reachable panel (required). Pin `checker_sha256` and preferably `panel_sha256` using the example's sorted signature; both are optional, and without `checker_sha256` the runner only requires the checker to stay the same within the campaign. `gate` passes `sense`, `min_gain`, `max_loss` and `min_families` to the gate; `max_loss` can only tighten the 2% and 0.5% caps. Use `cpus` for each solver, `panel_cpus` for explicit overrides and `host_cpus` for total machine capacity. |
+| Case bank | Contains checker path and panels keyed by `failure:1`, `development:1`, `challenge:1`, subsequent round numbers and `holdout:0`. Each item has path, case, family, integer seed and integer limit. Paths, including the checker path, are relative to the bank and must stay inside its directory; absolute paths, `..` escapes and links that leave the directory are rejected. The seed identifies the input draw. |
+| Configuration | Require `checker_sha256` and `failure_discovery` as described above. Declare `panel_sizes` for every reachable promotion panel and preferably its `panel_sha256` using the example's sorted signature. `gate` passes `sense`, `min_gain`, `max_loss` and `min_families` to the gate; `max_loss` can only tighten the 2% and 0.5% caps. Use `cpus` for each solver, `panel_cpus` for explicit overrides and `host_cpus` for total machine capacity. |
 | Verification | Recomputes ranking, gates, freeze, fallback, selection, hashes and file roster. It verifies captured evidence. Re-execution and process isolation remain separate controls. |
 
 Use JSON on stdout and diagnostics on stderr. Treat adapters and generated programs as sensitive. Execute untrusted solver code only in a suitable isolated environment. The two CLI providers can receive problem or source content when enabled. A model requested by a packet is a routing instruction. Keep provider receipts separately if actual model identity must be attested.

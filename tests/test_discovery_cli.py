@@ -10,6 +10,10 @@ import tempfile
 import unittest
 
 
+import test_discovery
+from discovery import Session
+
+
 BRIDGE = Path(__file__).resolve().parents[1] / "framework/discovery_cli.py"
 MOCK = """
 import json
@@ -66,10 +70,25 @@ class DiscoveryCli(unittest.TestCase):
         self.executable.write_text(f"#!{sys.executable}\n" + MOCK)
         self.executable.chmod(0o700)
         self.campaign = self.root / "campaign"
-        self.campaign.mkdir()
+        self.fixture = self.root
+        self.original = self.root / "input.py"
+        self.original.write_bytes(b"VALUE = 3\r\nOTHER = 3\r\nraise RuntimeError('would execute')\r\n")
+        self.adapter = self.root / "adapter.py"
+        self.adapter.write_text(test_discovery.ADAPTER)
+        self.problem = {"slug": "synthetic", "statement": "Inline synthetic statement."}
+        cfg = test_discovery.DiscoveryIntegrationTests.config(self, problem=self.problem)
+        result = Session(self.campaign).run(cfg, screen_only=True)
         self.base = self.campaign / "original.py"
-        self.base.write_bytes(b"VALUE = 3\r\nOTHER = 3\r\nraise RuntimeError('would execute')\r\n")
-        self.problem = {"statement": "Inline synthetic statement."}
+        self.proof = dict(failure_round=1, failure_discovery=result["failure_discovery"]["brief"])
+
+    def test_missing_or_stale_screen_fails_before_build(self):
+        request = {"problem": self.problem, "base": str(self.base), "queue": [{"id": "a"}],
+                   "max_candidates": 1}
+        failed = self.run_mock("codex", request, {})
+        self.assertIn("missing failure screen", failed.stderr)
+        self.base.write_bytes(b"pass")
+        failed = self.run_mock("codex", request | self.proof, {})
+        self.assertIn("solver drift", failed.stderr)
 
     def run_mock(self, provider, packet, response):
         env = os.environ | {"DISCOVERY_MOCK_REPLY": json.dumps(response), "TMPDIR": str(self.campaign)}
@@ -89,7 +108,7 @@ class DiscoveryCli(unittest.TestCase):
                 self.assertEqual(json.loads(run.stdout), expected)
 
     def test_build_writes_independent_candidates_without_running_them(self):
-        request = {"problem": self.problem, "base": str(self.base),
+        request = {**self.proof, "problem": self.problem, "base": str(self.base),
                    "queue": [{"id": "a"}, {"id": "b"}, {"id": "c"}], "max_candidates": 2}
         reply = {"candidates": [
             {"id": "a", "edits": [{"search": "VALUE = 3", "replace": "VALUE = 4"}]},
@@ -107,7 +126,7 @@ class DiscoveryCli(unittest.TestCase):
         self.assertEqual(response["dismissed"], reply["dismissed"])
 
     def test_competitive_build_prioritizes_architecture_and_returns_deferrals(self):
-        request = {"problem": self.problem, "base": str(self.base),
+        request = {**self.proof, "problem": self.problem, "base": str(self.base),
                    "queue": [{"id": "fresh"}, {"id": "later"}], "max_candidates": 1,
                    "allow_deferrals": True,
                    "architectural_discovery": {"fresh_idea_ids": ["fresh"]}}
@@ -129,7 +148,7 @@ class DiscoveryCli(unittest.TestCase):
         self.assertIn("invalid build response fields", failed.stderr)
 
     def test_rejects_ambiguous_overlap_and_noncompiling_edits(self):
-        request = {"problem": self.problem, "base": str(self.base),
+        request = {**self.proof, "problem": self.problem, "base": str(self.base),
                    "queue": [{"id": "a"}], "max_candidates": 1}
         cases = [
             ([{"search": "= 3", "replace": "= 4"}], "exactly once"),
