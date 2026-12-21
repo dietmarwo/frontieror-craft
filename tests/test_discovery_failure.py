@@ -2,7 +2,7 @@
 import unittest
 
 import test_discovery
-from discovery import Session, digest, encode, panel_signature, read, verify, verify_screen
+from discovery import Session, digest, encode, panel_signature, read, verify, verify_build, verify_screen
 from discovery_replay import commitment
 from failure_discovery import classify
 
@@ -69,6 +69,25 @@ class Evidence(unittest.TestCase):
         self.assertFalse(classify(rows, min_gain=.09)["allow"])
         self.assertTrue(classify(rows, min_gain=.09, reference_limit=4)["allow"])
 
+    def test_one_unsafe_repeat_zero_scale_and_baseline_limit(self):
+        rows = paired()
+        rows[1]["base"]["wall"] = 2
+        result = classify(rows, min_gain=.09)
+        self.assertEqual((result["allow"], result["cases"][0]["reason"]),
+                         (False, "repair baseline or measurement failures"))
+        self.assertFalse(classify(paired(0, .05), sense="maximize", min_gain=.09)["allow"])
+        rows = paired()
+        rows[0]["base"]["wall"] = 3
+        self.assertFalse(classify(rows, min_gain=.09, reference_limit=4)["allow"])
+
+    def test_tightest_global_bound_decides(self):
+        rows = paired(100, 100)
+        rows[0]["bound"] = dict(scope="global", value=120)
+        rows[1]["bound"] = dict(scope="global", value=105)
+        self.assertEqual(classify(rows, sense="maximize", min_gain=.09)["cases"][0]["status"], "ruled_out")
+        rows[0]["bound"]["value"], rows[1]["bound"]["value"] = 80, 95
+        self.assertEqual(classify(rows, min_gain=.09)["cases"][0]["status"], "ruled_out")
+
     def test_relabels_and_invalid_evidence(self):
         for changes in [dict(seed=0), dict(input_sha256="b" * 64), dict(case="other"),
                         dict(limit=3), dict(split="holdout"), dict(split="challenge"),
@@ -102,6 +121,25 @@ class Campaign(unittest.TestCase):
         del cfg["failure_discovery"]
         with self.assertRaisesRegex(ValueError, "failure_discovery"):
             Session(self.root / "missing").run(cfg)
+
+    def test_checker_pin_denied_screen_and_stale_build(self):
+        cfg = self.config()
+        del cfg["checker_sha256"]
+        with self.assertRaisesRegex(ValueError, "pin checker_sha256"):
+            Session(self.root / "unpinned").run(cfg, screen_only=True)
+        cfg = self.config()
+        cfg["failure_discovery"]["min_gain"] = .11
+        work = self.root / "denied"
+        result = Session(work).run(cfg, screen_only=True)
+        self.assertEqual(result["stop"], "failure_discovery")
+        with self.assertRaisesRegex(ValueError, "need a passing screen"):
+            verify_screen(work, slug="synthetic", base_sha256=result["original"],
+                          checker_sha256=cfg["checker_sha256"], sense="minimize")
+        base = work / "original.py"
+        packet = dict(problem=cfg["problem"], failure_round=1,
+                      failure_discovery=result["failure_discovery"]["brief"])
+        with self.assertRaisesRegex(ValueError, "stale build evidence"):
+            verify_build(packet, base, base.read_text())
 
     def test_pin_and_input_overlap(self):
         cfg = self.config()
@@ -162,6 +200,15 @@ class Campaign(unittest.TestCase):
         bank.write_bytes(encode(data))
         with self.assertRaisesRegex(ValueError, "pin input_sha256"):
             commitment(bank)
+        data["panels"]["holdout:0"] = [{"path": "sealed/missing.json", "input_sha256": "f"*64}]
+        for change, message in ((dict(input_sha256="e"*64), "differs from pin"),
+                                (dict(split="holdout"), "invalid failure split")):
+            failure = data["panels"]["failure:1"]
+            data["panels"]["failure:1"] = [dict(failure[0], **change)] + failure[1:]
+            bank.write_bytes(encode(data))
+            with self.assertRaisesRegex(ValueError, message):
+                commitment(bank)
+            data["panels"]["failure:1"] = failure
         for item in (dict(path="case.json", input_sha256="b"*64), dict(path="other", input_sha256=digest(b"case"))):
             data["panels"]["holdout:0"] = [item]
             bank.write_bytes(encode(data))

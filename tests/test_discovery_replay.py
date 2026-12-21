@@ -151,6 +151,30 @@ class PairedReplay(unittest.TestCase):
         self.assertEqual(orders, [["base", "trial"], ["trial", "base"], ["base", "trial"],
                                   ["trial", "base"], ["base", "trial"]])
 
+    def test_failure_panel_runs_pairs_serially_and_gives_only_the_reference_its_limit(self):
+        development = self.case("development")
+        development["input_sha256"] = hashlib.sha256((self.root / "development.json").read_bytes()).hexdigest()
+        items = [dict(self.case("witness"), seed=seed) for seed in (1, 2)]
+        self.bank([development], **{"failure:1": items})
+        launched = []
+
+        def run_jobs(jobs, **options):
+            self.assertEqual((len(jobs), options["threads"]), (2, 2))
+            for job in jobs:
+                launched.append((job["arm"], job["limit"]))
+                # Late for the 4 s baseline, in time for the 9 s reference.
+                yield job, dict(ok=True, independent_checker=True, checker_status="computed",
+                                elapsed_s=5, objective=20)
+
+        request = self.request | {"phase": "failure", "round": 3, "cpus": 2, "host_cpus": 8,
+                                  "reference_limit": 9}
+        with patch.object(replay.race_workers, "run_jobs", side_effect=run_jobs):
+            rows = replay.evaluate(request, self.bank_path)["rows"]
+            with self.assertRaisesRegex(ValueError, "asymmetric"):
+                replay.evaluate(self.request | {"reference_limit": 9}, self.bank_path)
+        self.assertEqual(sorted(set(launched)), [("base", 4), ("trial", 9)])
+        self.assertEqual([(row["base"]["valid"], row["trial"]["valid"]) for row in rows], [(False, True)] * 2)
+
     def test_parallel_replay_can_schedule_sixteen_mock_slots_in_panel_order(self):
         cases = [self.case(f"case-{i}") for i in range(8)]
         self.bank(cases)
