@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 
+import failure_discovery
 from discovery_gap import ARCHITECTURE_BRIEF, CompetitiveGap
 from discovery_gate import assess
 from discovery_reviews import ROLES, dispatch, packets, rank
@@ -27,7 +28,7 @@ def encode(value):
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return json.loads(path.read_bytes(), object_pairs_hook=strict_object)
 
 
 def strict_object(pairs):
@@ -88,11 +89,15 @@ class Session:
 
     def evaluate(self, key, phase, number, base, trial):
         cfg = self.cfg
-        panel = f"{phase}:{number}"
+        screen = phase == "failure"
+        panel = "failure:1" if screen else f"{phase}:{number}"
         cpus = cfg.get("panel_cpus", {}).get(panel, cfg.get("cpus", 1))
         require(type(cpus) is int and cpus in (1, 2), "invalid panel CPU count")
         request = dict(problem=cfg["problem"], phase=phase, round=number, cpus=cpus,
                        base=str(self.root / base), trial=str(self.root / trial))
+        if screen and "reference_limit" in cfg["failure_discovery"]:
+            request["reference_limit"] = cfg["failure_discovery"]["reference_limit"]
+            require(self.quiet_policy is None, "quiet replay requires matched limits")
         for option in ("host_cpus", "job_mib"):
             if option in cfg:
                 request[option] = cfg[option]
@@ -113,17 +118,26 @@ class Session:
             self.checker = checker
         require(checker == self.checker, "checker changed")
         rows = evidence["rows"]
-        verdict = assess(rows, **self.policy)
-        require(verdict["pairs"] == len(rows) > 0, "invalid evidence or policy")
+        if screen:
+            policy = cfg["failure_discovery"]
+            verdict = failure_discovery.classify(
+                rows, sense=self.policy.get("sense", "minimize"), min_gain=policy["min_gain"],
+                min_cases=policy.get("min_cases", 1), reference_limit=policy.get("reference_limit"))
+        else:
+            verdict = assess(rows, **self.policy)
+            require(verdict["pairs"] == len(rows) > 0, "invalid evidence or policy")
         if self.quiet_policy is not None:
             from discovery_replay import _verdict
             from quiet_acceptance import enforce
 
             enforce(self.quiet_policy, request, evidence, _verdict)
         sig = panel_signature(rows)
-        require(len(sig) == cfg["panel_sizes"][panel], f"incomplete {panel}")
-        if "panel_sha256" in cfg:
-            require(digest(encode(sig)) == cfg["panel_sha256"][panel], "unplanned panel")
+        if screen:
+            require(digest(encode(sig)) == policy["panel_sha256"], "unplanned failure panel")
+        else:
+            require(len(sig) == cfg["panel_sizes"][panel], f"incomplete {panel}")
+            if "panel_sha256" in cfg:
+                require(digest(encode(sig)) == cfg["panel_sha256"][panel], "unplanned panel")
         if panel in self.panels:
             require(self.panels[panel] == sig, "different challenger panels")
         else:
@@ -134,11 +148,17 @@ class Session:
         self.record(key + "-decision.json", encode(verdict))
         return verdict
 
-    def run(self, cfg):
+    def run(self, cfg, *, screen_only=False):
         if not self.verify:
             self.root.mkdir(parents=True, exist_ok=False)
         self.cfg = cfg
         self.record("config.json", encode(cfg))
+        # Only replay can read historical campaigns. Never authorize a build from one.
+        legacy = self.verify and not (self.root / "mode.json").exists() and "failure_discovery" not in cfg
+        if not legacy:
+            failure_discovery.validate(cfg.get("failure_discovery"))
+            require("checker_sha256" in cfg, "pin checker_sha256 before screening")
+            self.record("mode.json", encode({"screen_only": screen_only}))
         problem = cfg["problem"]
         require(isinstance(problem["slug"], str) and problem["slug"], "missing slug")
         self.timeout = cfg.get("timeout", 1800)
@@ -165,12 +185,25 @@ class Session:
         build = dict(model=cfg.get("implementation_model", "gpt-6.2-sol"),
                      reasoning_effort=cfg.get("implementation_effort", "high"))
         original = incumbent = self.snapshot("original", cfg["base"])
+        screening = None
+        if not legacy:
+            reference = self.snapshot("reference", cfg["failure_discovery"]["reference"])
         known = {self.files[original]}
         history, backlog, attempted = [], {}, set()
         deferred, seen_proposals, architectural_ideas = {}, set(), set()
         flat, stop = 0, "budget"
         for number in range(1, cap + 1):
             prefix = f"r{number}"
+            if not legacy and (screening is None or screening["base_sha256"] != self.files[incumbent]):
+                key = prefix + "-failure"
+                decision = self.evaluate(key, "failure", number, incumbent, reference)
+                screening = dict(base_sha256=self.files[incumbent], allow=decision["allow"],
+                                 counts=decision["counts"], record=key + "-decision.json")
+                evidence = failure_discovery.brief(decision, self.files[screening["record"]])
+                screening.update(round=number, brief=evidence)
+                if screen_only or not decision["allow"]:
+                    stop = "screen" if decision["allow"] else "failure_discovery"
+                    break
             prompts = packets(problem, {"sha256": self.files[incumbent],
                                         "source": (self.root / incumbent).read_text(encoding="utf-8")},
                               history, number)
@@ -180,6 +213,9 @@ class Session:
                     prompt["brief"] += " " + ARCHITECTURE_BRIEF
             commands = {}
             for role, prompt in prompts.items():
+                if not legacy and not prompt["blind"]:
+                    prompt["failure_discovery"] = evidence
+                    prompt["brief"] += " Target a witnessed family and describe a falsifiable mechanism."
                 route = roles.get(role, {})
                 require(isinstance(route, dict) and set(route) <= {"command", "model", "reasoning_effort"},
                         "invalid review route")
@@ -205,6 +241,11 @@ class Session:
             self.record(prefix + "-queue.json", encode(queue))
             spec = dict(problem=problem, round=number, base=str(self.root / incumbent),
                         queue=queue, max_candidates=width, **build)
+            if not legacy:
+                require(digest((self.root / incumbent).read_bytes()) == self.files[incumbent],
+                        "solver drift before implementation")
+                spec["failure_discovery"] = evidence
+                spec["failure_round"] = screening["round"]
             if gap:
                 spec["allow_deferrals"] = True
             if reset:
@@ -291,10 +332,12 @@ class Session:
 
         freeze = dict(stop=stop, rounds=len(history), flat=flat, pending=sorted(backlog),
                       original=self.files[original], finalist=self.files[incumbent])
+        if not legacy:
+            freeze["failure_discovery"] = screening
         if gap:
             freeze["competitive_gap"] = dict(
                 gap.status(), deferred=dict(deferred),
-                cutoff="eligible_flat_rounds" if stop == "patience" else "round_budget",
+                cutoff={"patience": "eligible_flat_rounds", "budget": "round_budget"}.get(stop, stop),
                 flat_round_criterion_met=stop == "patience",
             )
         self.record("freeze.json", encode(freeze))
@@ -322,12 +365,51 @@ class Session:
 
 def verify(root):
     root = Path(root)
-    return Session(root, True).run(read(root / "config.json"))
+    mode = root / "mode.json"
+    screen_only = read(mode)["screen_only"] if mode.exists() else False
+    require(type(screen_only) is bool, "invalid screen mode")
+    return Session(root, True).run(read(root / "config.json"), screen_only=screen_only)
+
+
+def verify_screen(directory, *, slug, base_sha256, checker_sha256, sense):
+    """Replay a standalone screen before exporting improvement requests."""
+    root = Path(directory)
+    cfg = read(root / "config.json")
+    result = Session(root, True).run(cfg, screen_only=True)
+    require(result["stop"] == "screen" and result["original"] == base_sha256
+            and cfg["problem"]["slug"] == slug and cfg["checker_sha256"] == checker_sha256
+            and cfg.get("gate", {}).get("sense", "minimize") == sense,
+            "need a passing screen matching solver, checker, problem and objective")
+    return result["failure_discovery"]["brief"]
+
+
+def verify_build(packet, base, source):
+    """Recompute the active screen before the standalone bridge contacts a builder."""
+    number = packet.get("failure_round")
+    require(type(number) is int and number > 0, "missing failure screen for build")
+    session = Session(base.parent, True)
+    cfg = session.cfg = read(session.root / "config.json")
+    failure_discovery.validate(cfg.get("failure_discovery"))
+    require(cfg["problem"] == packet["problem"] and "checker_sha256" in cfg,
+            "incorrect build problem or checker")
+    session.policy = cfg.get("gate", {})
+    session.quiet_policy = cfg.get("quiet_acceptance")
+    session.files[base.name] = digest(source.encode("utf-8"))
+    reference = session.snapshot("reference", None)
+    key = f"r{number}-failure"
+    decision = session.evaluate(key, "failure", number, base.name, reference)
+    evidence = failure_discovery.brief(decision, session.files[key + "-decision.json"])
+    require(decision["allow"] and packet.get("failure_discovery") == evidence,
+            "missing or stale build evidence")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    screen = commands.add_parser("screen")
+    screen.add_argument("config", type=Path)
+    screen.add_argument("work", type=Path)
+    screen.add_argument("--quiet-cpus", metavar="AUTO_OR_IDS")
     run = commands.add_parser("run")
     run.add_argument("config", type=Path)
     run.add_argument("work", type=Path)
@@ -344,14 +426,15 @@ if __name__ == "__main__":
             output = verify(args.work)
         else:
             config = read(args.config)
-            if args.profiles or args.profile:
+            if args.action == "run" and (args.profiles or args.profile):
                 require(args.profiles and args.profile, "specify both --profiles and --profile")
                 config = resolve(config, read(args.profiles), args.profile)
             if args.quiet_cpus is not None:
                 from quiet_acceptance import configure_campaign
 
                 config = configure_campaign(config, args.work, args.quiet_cpus)
-            output = config if args.dry_run else Session(args.work).run(config)
+            output = config if getattr(args, "dry_run", False) else Session(args.work).run(
+                config, screen_only=args.action == "screen")
         sys.stdout.buffer.write(encode(output))
     except (OSError, KeyError, ValueError, RuntimeError, TypeError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"discovery failed: {exc}\n")

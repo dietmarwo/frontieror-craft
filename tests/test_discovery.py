@@ -11,7 +11,7 @@ import unittest
 
 FRAMEWORK = Path(__file__).resolve().parents[1] / "framework"
 sys.path.insert(0, str(FRAMEWORK))
-from discovery import Session, encode, read, verify
+from discovery import Session, digest, encode, panel_signature, read, verify
 
 
 ADAPTER = """\
@@ -70,15 +70,25 @@ elif action == "evaluate":
     trial_source = trial.read_bytes()
     strong = b"strong" in trial_source
     phase = request["phase"]
+    checker = b"independent checker"
+    evidence = dict(base_sha256=digest(base.read_bytes()), trial_sha256=digest(trial_source),
+                    checker_sha256=digest(checker))
+    if scenario == "quiet-evidence":
+        evidence["quiet_acceptance"] = {"status": "complete"}
+    if phase == "failure":
+        panel = json.loads((fixture / "failure-panel.json").read_text())
+        evidence["rows"] = [dict(row, base=run(1000), trial=run(900)) for row in panel]
+        print(json.dumps(evidence))
+        sys.exit(0)
+
     with (fixture / "evaluations.jsonl").open("a") as stream:
         stream.write(json.dumps([phase, number, trial.name]) + "\\n")
     if phase == "holdout":
         assert (trial.parent / "freeze.json").read_bytes() == (
             trial.parent / "holdout-opened.json"
         ).read_bytes()
-    checker = b"independent checker"
     if scenario == "checker-drift" and phase == "challenge":
-        checker += b" changed"
+        evidence["checker_sha256"] = digest(checker + b" changed")
 
     rows = []
     for family in ("sparse", "dense"):
@@ -100,15 +110,24 @@ elif action == "evaluate":
         rows.reverse()
     if scenario == "incomplete":
         rows.pop()
-    evidence = dict(rows=rows, base_sha256=digest(base.read_bytes()),
-                    trial_sha256=digest(trial_source), checker_sha256=digest(checker))
-    if scenario == "quiet-evidence":
-        evidence["quiet_acceptance"] = {"status": "complete"}
+    evidence["rows"] = rows
     text = json.dumps(evidence)
     if scenario == "duplicate-keys":
         text = '{"rows": [], ' + text[1:]
     print(text)
 """
+
+
+def failure_config(fixtures):
+    reference = fixtures / "reference.py"
+    reference.write_text("NAME = 'reference'\n")
+    rows = [dict(case="failure-witness", family="sparse", seed=seed, limit=1,
+                 input_sha256=digest(b"independent failure input")) for seed in (41, 42)]
+    (fixtures / "failure-panel.json").write_bytes(encode(rows))
+    return dict(checker_sha256=digest(b"independent checker"), failure_discovery=dict(
+        reference=str(reference.resolve()), min_gain=0.05,
+        panel_sha256=digest(encode(panel_signature(rows))),
+    ))
 
 
 class DiscoveryIntegrationTests(unittest.TestCase):
@@ -136,7 +155,7 @@ class DiscoveryIntegrationTests(unittest.TestCase):
                 for number in range(1, 6)
             } | {"holdout:0": 2},
             "max_rounds": 5, "patience": 2, "max_candidates": 2, "timeout": 5,
-        } | settings
+        } | failure_config(self.fixture) | settings
 
     def cli(self, *args):
         return subprocess.run(
@@ -158,8 +177,8 @@ class DiscoveryIntegrationTests(unittest.TestCase):
         run = self.cli("run", config, campaign)
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("complete serial acceptance evidence is required", run.stderr)
-        self.assertTrue((campaign / "r1-c0-dev.json").exists())
-        self.assertFalse((campaign / "r1-c0-dev-decision.json").exists())
+        self.assertTrue((campaign / "r1-failure.json").exists())
+        self.assertFalse((campaign / "r1-prompts.json").exists())
 
     def test_quiet_evidence_requires_a_configured_policy(self):
         config = self.root / "config.json"
@@ -168,7 +187,8 @@ class DiscoveryIntegrationTests(unittest.TestCase):
         run = self.cli("run", config, campaign)
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("quiet acceptance evidence without a configured policy", run.stderr)
-        self.assertFalse((campaign / "r1-c0-dev-decision.json").exists())
+        self.assertTrue((campaign / "r1-failure.json").exists())
+        self.assertFalse((campaign / "r1-prompts.json").exists())
 
     def test_cli_patience_freeze_holdout_rejection_and_relocated_verification(self):
         config = self.root / "config.json"
@@ -269,7 +289,7 @@ class DiscoveryIntegrationTests(unittest.TestCase):
             ("reused", "input reused across panels"),
             ("aliased", "aliased input"),
             ("incomplete", "incomplete development:1"),
-            ("checker-drift", "checker changed"),
+            ("checker-drift", "unexpected checker"),
         ):
             with self.subTest(scenario=scenario):
                 work = self.root / scenario

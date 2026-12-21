@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'framework'), str(ROOT / 'examples')]
@@ -195,8 +196,10 @@ class MethodSlate(unittest.TestCase):
         self.assertEqual(list(other)[:1], ['slate_full_model'])
         previous = self.work / 'previous.py'
         previous.write_text(ALGORITHM)
-        ids = race_requests.draft(self.root, 'widget', previous, many, ['scheduling-craft==0.1.0a4'],
-                                  self.work / 'race')
+        proof = dict(witnesses=2, families=['one', 'two'], min_gain=0.1, decision_sha256='a' * 64)
+        with patch('discovery.verify_screen', return_value=proof):
+            ids = race_requests.draft(self.root, 'widget', previous, many, ['scheduling-craft==0.1.0a4'],
+                                      self.work / 'race', screen=self.work / 'screen')
         self.assertEqual(set(ids), set(many))
         for name, text in many.items():
             request = flow.read(self.work / 'race' / name / 'request.json')

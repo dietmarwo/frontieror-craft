@@ -66,8 +66,15 @@ Copy `examples/race_vrpddp_families.py` into the workspace for this schema. Use 
 
 This optional path reuses automatic classification, the solver portfolio, package guides, strict reply validation and the supervisor. It accepts a checked function module with `floor(instance)` and `improve(instance, start, deadline, publish)`. The previous module is included in each request. Preserve the full exchange for later review. Existing standalone archives can be raced directly.
 
+Before drafting alternatives, assemble the exact accepted source and standalone checker with the task's objective sense and timing profile. For a minimization task using the default timing profile, run the first command below. If `task.json` declares a timing profile, pass its value with `--timing-profile`. Set `base` in `config.json` to the assembled solver, `checker_sha256` to the standalone checker's byte SHA-256 and `gate.sense` to the task's objective. Pin the failure panel and a checked reference solver using the [discovery configuration](FrontierOR-discovery-plan.md).
+
+The screen must show a material, reproducible objective gain. Drafting replays the saved decision against the accepted source, checker and objective before writing requests. The request ID binds a compact screen summary kept outside the model messages.
+
 ```sh
-# root contains inputs/, floor.py, and ideas.json
+# root contains inputs/, floor.py, and config.json
+python -B framework/assemble.py "$root/floor.py" "$root/inputs/nagy2015/checker.py" \
+  "$root/solve.py" --sense minimize
+python -B framework/discovery.py screen "$root/config.json" "$root/headroom"
 cat > "$root/ideas.json" <<'JSON'
 {
   "pricing": "Use smoothed prices to guide the generation of promising routes.",
@@ -76,7 +83,7 @@ cat > "$root/ideas.json" <<'JSON'
 }
 JSON
 python -B framework/race_requests.py --root "$root" draft nagy2015 \
-  "$root/floor.py" "$root/ideas.json" "$root/briefs" \
+  "$root/floor.py" "$root/ideas.json" "$root/briefs" --screen "$root/headroom" \
   --package numpy --package scipy --package highspy \
   --package lp-ip-craft==0.37.0 --package vrp-craft==0.6.0 \
   --package scheduling-craft==0.1.0

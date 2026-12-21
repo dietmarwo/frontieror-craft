@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import sys
 
-from race_demo import BASELINE, CHECKER, STRONG, solver_source
+from race_demo import BASELINE, CHECKER, STRONG, WEAK, solver_source
 
 
 FRAMEWORK = Path(__file__).resolve().parents[1] / "framework"
@@ -63,9 +63,17 @@ def make_bank(fixtures):
                              input_sha256=digest(data)))
         panels[panel] = rows
         commitments[panel] = digest(encode(panel_signature(rows)))
+
+    case = "failure-overlapping-order"
+    path = case + ".json"
+    data = encode({"orders": [[0, 5, 3], [1, 4, 17], [4, 5, 11]]})
+    (fixtures / path).write_bytes(data)
+    failure_rows = [dict(case=case, family="overlapping", seed=seed, limit=3, path=path,
+                         input_sha256=digest(data)) for seed in (1, 2)]
+    panels["failure:1"] = failure_rows
     bank = fixtures / "case-bank.json"
     bank.write_bytes(encode({"checker": "checker.py", "panels": panels}))
-    return bank, commitments
+    return bank, commitments, digest(encode(panel_signature(failure_rows)))
 
 
 def run_demo(directory, calibration=None):
@@ -74,8 +82,10 @@ def run_demo(directory, calibration=None):
     fixtures.mkdir(parents=True)
     baseline = fixtures / "baseline.py"
     baseline.write_text(solver_source(BASELINE), encoding="utf-8")
+    reference = fixtures / "reference.py"
+    reference.write_text(solver_source(WEAK), encoding="utf-8")
     (fixtures / "checker.py").write_text(CHECKER, encoding="utf-8")
-    bank, commitments = make_bank(fixtures)
+    bank, commitments, failure_commitment = make_bank(fixtures)
     python = [sys.executable, "-B"]
     local_adapter = [*python, str(Path(__file__).resolve())]
     config = {
@@ -92,6 +102,8 @@ def run_demo(directory, calibration=None):
         "discovery_model": "offline-review-template",
         "implementation_model": "offline-implementation-template",
         "checker_sha256": digest((fixtures / "checker.py").read_bytes()),
+        "failure_discovery": {"reference": str(reference), "min_gain": 0.05,
+                              "panel_sha256": failure_commitment},
         "panel_sizes": dict.fromkeys(commitments, 2),
         "panel_sha256": commitments,
         "gate": {"sense": "maximize"},
@@ -117,6 +129,8 @@ def run_demo(directory, calibration=None):
     result = Session(campaign).run(config)
     if verify(campaign) != result:
         raise RuntimeError("Campaign verification returned a different result")
+    if result["stop"] != "failure_discovery":
+        raise RuntimeError(f"The failure panel did not close discovery. See {campaign / 'result.json'}")
     if not result["holdout"] or not result["holdout"]["promote"]:
         raise RuntimeError(f"The example candidate failed promotion. See {campaign / 'result.json'}")
     return dict(campaign=str(campaign), verified=True, result=result)

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -13,7 +14,7 @@ import flow
 import race_workers
 
 
-_PHASES = ("development", "challenge", "holdout")
+_PHASES = ("development", "challenge", "holdout", "failure")
 _ARMS = ("base", "trial")
 _RESERVED_NAMES = {"checker.py", "solution.json", "check.json", "task.json", "peak-kib"}
 
@@ -55,7 +56,7 @@ def _request(request):
         raise ValueError("invalid phase or round")
     sources = {arm: _file(request.get(arm), arm) for arm in _ARMS}
     panel = f"{phase}:{0 if phase == 'holdout' else round_no}"
-    return slug, panel, sources
+    return slug, "failure:1" if phase == "failure" else panel, sources
 
 
 def _panel(bank_path, key):
@@ -68,6 +69,26 @@ def _panel(bank_path, key):
     if not isinstance(data, list) or not data:
         raise ValueError(f"case bank lacks a nonempty panel {key!r}")
 
+    if key == "failure:1":
+        # Inspect the registry only. Never open sealed inputs to check separation.
+        paths, hashes = set(), set()
+        for name, items in bank["panels"].items():
+            if name == key:
+                continue
+            if not isinstance(items, list):
+                raise ValueError("invalid panel registry")
+            for item in items:
+                if (not isinstance(item, dict) or not isinstance(item.get("path"), str)
+                        or not re.fullmatch("[0-9a-f]{64}", str(item.get("input_sha256")))):
+                    raise ValueError("pin input_sha256 for each reserved case before screening")
+                paths.add((bank_path.parent / item["path"]).resolve())
+                hashes.add(item["input_sha256"])
+        for item in data:
+            if not isinstance(item, dict) or item.get("split", "failure") != "failure":
+                raise ValueError("invalid failure split")
+            source = _file(item.get("path"), "failure case", bank_path.parent)
+            if source in paths or _sha(source) in hashes:
+                raise ValueError("failure case overlaps another panel")
     seen = set()
     families = {}
     cases = []
@@ -84,6 +105,8 @@ def _panel(bank_path, key):
             raise ValueError(f"{label} duplicates a case and seed or changes a case family")
         seen.add((case, seed))
         path = _file(item.get("path"), label, bank_path.parent)
+        if "input_sha256" in item and item["input_sha256"] != _sha(path):
+            raise ValueError("case content differs from pin")
         cases.append((path, dict(case=case, family=family, seed=seed, limit=limit)))
     return checker, cases
 
@@ -151,6 +174,8 @@ def evaluate(request, bank_path, *, calibration=None, journal_dir=None):
         not quiet and (calibration is not None or journal_dir is not None)
     ):
         raise ValueError("quiet acceptance requires both --calibration and --journal and an explicit request policy")
+    if key == "failure:1":
+        host_cpus = cpus  # prevent paired arms from competing for the same CPU allocation
     options = dict(threads=host_cpus, job_mib=job_mib, cpus_per_job=cpus,
                    single_search_thread=cpus == 1)
     checker, cases = _panel(Path(bank_path).resolve(), key)
@@ -168,6 +193,15 @@ def evaluate(request, bank_path, *, calibration=None, journal_dir=None):
         inputs = work / "inputs"
         inputs.mkdir()
         pairs = _stage_pairs(cases, inputs, staged, slug)
+        if "reference_limit" in request:
+            limit = request["reference_limit"]
+            if key != "failure:1" or quiet or type(limit) is not int or limit < 1:
+                raise ValueError("invalid asymmetric failure replay")
+            pairs = list(pairs)
+            for _, _, jobs in pairs:
+                for job in jobs:
+                    if job["arm"] == "trial":
+                        job["limit"] = limit
         if quiet:
             from cpu_calibration import load_profile
             from quiet_acceptance import run_panel
@@ -193,7 +227,7 @@ def evaluate(request, bank_path, *, calibration=None, journal_dir=None):
             jobs = [job for _, _, pair in batch for job in pair]
             for job, result in race_workers.run_jobs(jobs, **options):
                 row = by_instance[job["instance"]]
-                row[job["arm"]] = _verdict(result, row["limit"])
+                row[job["arm"]] = _verdict(result, job["limit"])
             for row, instance, _ in batch:
                 if any(arm not in row for arm in _ARMS):
                     raise RuntimeError("race worker did not evaluate the whole pair")
@@ -206,13 +240,27 @@ def evaluate(request, bank_path, *, calibration=None, journal_dir=None):
     return {"rows": rows, **hashes}
 
 
+def commitment(bank_path):
+    """Compute the pins from diagnostic inputs alone, before a campaign starts."""
+    from discovery import digest, encode, panel_signature
+
+    checker, cases = _panel(bank_path.resolve(), "failure:1")
+    rows = [dict(row, input_sha256=_sha(path)) for path, row in cases]
+    return dict(checker_sha256=_sha(checker), panel_sha256=digest(encode(panel_signature(rows))))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case_bank", type=Path)
+    parser.add_argument("--commit-failure", action="store_true",
+                        help="print the checker and failure panel pins without running solvers")
     parser.add_argument("--calibration", type=Path, help="calibrated CPU profile for quiet acceptance")
     parser.add_argument("--journal", type=Path, help="directory for durable quiet acceptance event logs")
     args = parser.parse_args()
     try:
+        if args.commit_failure:
+            print(json.dumps(commitment(args.case_bank)))
+            return
         request = json.load(sys.stdin, object_pairs_hook=_unique_fields)
         result = evaluate(request, args.case_bank, calibration=args.calibration, journal_dir=args.journal)
     except (OSError, ValueError, RuntimeError, KeyboardInterrupt) as error:

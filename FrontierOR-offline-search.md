@@ -2,7 +2,7 @@
 
 **The useful output of a large search is a small change the regular solver can discover for itself.** Take one checked plan that resisted the regular solver. Find a better feasible plan with more compute. Establish the smallest decision changes that help, implement a bounded way to find them, then test the resulting solver from a cold start on fresh inputs.
 
-Use this workflow before a first upload, after a material competitive gap triggers an architectural review, or when more runtime yields no new plans. It is an optional development step in `FrontierOR-discovery-plan.md`. All solver budgets, machine allocations and decision thresholds below are examples unless the framework or task sets them explicitly. A release and pin update are assumed available after qualification.
+Use this workflow before a first upload, after a material competitive gap triggers an architectural review, or when more runtime yields no new plans. [Failure discovery](FrontierOR-discovery-plan.md#mandatory-failure-discovery) is mandatory before algorithm development. Choose the least expensive reference that demonstrates sufficient room. Larger offline budgets are optional. All solver budgets, machine allocations and decision thresholds below are examples unless the framework or task sets them explicitly. A release and pin update are assumed available after qualification.
 
 ## 1. Run a small example
 
