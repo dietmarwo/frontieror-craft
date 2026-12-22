@@ -106,7 +106,7 @@ class Timing(unittest.TestCase):
             return [dict(instance="x", phase=phase, independent_checker=True, limit=limit,
                          elapsed_s=seconds, objective=value)
                     for phase, limit, value, seconds in
-                    [("floor", 1, 0, .1), ("full", 10, short, 1), ("full", 60, full, elapsed)]]
+                    [("floor", 5, 0, .1), ("full", 10, short, 1), ("full", 60, full, elapsed)]]
         a, b = rows(1, 1, 2), rows(.5, 1.000001, 51.5)
         self.assertGreater(score(task, b), score(task, a))
         self.assertGreater(score({**task, "references": {}}, b), score({**task, "references": {}}, a))

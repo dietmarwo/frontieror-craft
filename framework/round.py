@@ -400,7 +400,7 @@ def case(work, slug, name, seconds, checker, cause="full", *, resources=None, de
                 if runtime:
                     row["runtime"] = runtime
                     if not runtime["safe"] and "error" not in row:
-                        row["error"] = f"{label}: {runtime['reason']}"
+                        row["error"] = f"{label}: {runtime['reason']}{flow.solver_exception(log)}"
         return row
 
 
@@ -575,7 +575,7 @@ def training_request(root, slug, stage, previous=()):
                      "improvement algorithm as improve(instance,start,deadline,publish). " + requests_auto.SEARCH_POLICY,
     }
     if stage != "analyst":
-        contract[stage] += " " + requests_auto.RUNTIME_API + capabilities.POLICY
+        contract[stage] += " " + requests_auto.RUNTIME_API + requests_auto.MODULE_POLICY + capabilities.POLICY
     if task.get("checker_assets") and stage != "analyst":
         contract[stage] += " The published checker relies on assets, so define validate(instance, answer) returning a dict with feasible and computed_objective_value."
     if flow.stage1_floor_only(task) and stage == "floor":
@@ -639,7 +639,7 @@ def check_source(root, slug, path, floor=False):
         for name in names:
             official = task.get("limits", {}).get(name, task["seconds"])
             size = sizes.get(name, 0)
-            for limit in ([flow.floor_seconds(official, size)] if floor else flow.trial_limits(official, size)):
+            for limit in ([flow.floor_trial_seconds(official, size)] if floor else flow.trial_limits(official, size)):
                 try:
                     results.append(case(tmp, slug, name, limit, checker, "floor" if floor else "candidate",
                                         resources=resources, deployed=(root / "automation/deployment.json").is_file()))

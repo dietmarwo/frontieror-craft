@@ -2,7 +2,9 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -76,6 +78,14 @@ class Rules(unittest.TestCase):
             for size in (0, 9_999_999, 12_345_678, 10**9):
                 self.assertGreaterEqual(flow.floor_seconds(limit, size), min(1, .1 * limit))
 
+    def test_floor_trial_seconds(self):
+        for limit, size, expected in ((10, 0, 1), (5, 0, .5), (20, 0, 2), (50, 0, 5), (60, 0, 5), (300, 0, 5),
+                                      (10, 43_000_000, 2.65), (10, 200_000_000, 5), (60, 43_000_000, 5),
+                                      (60, 171_000_000, 9.05), (300, 171_000_000, 9.05)):
+            self.assertAlmostEqual(flow.floor_trial_seconds(limit, size), expected, msg=(limit, size))
+            # The trial never fails a floor that keeps to the time in the request.
+            self.assertGreaterEqual(flow.floor_trial_seconds(limit, size), flow.floor_seconds(limit, size))
+
     def test_trial_limits(self):
         for limit, size, expected in (
                 (60, 0, [10, 60]), (60, 99_999_999, [10, 60]), (60, 100_000_000, [60]),
@@ -94,8 +104,8 @@ class Coverage(Temporary):
 
     def test_choose_expects_coverage_by_size(self):
         sizes = {"a.json": 100_000_000, "b.json": 5}
-        large = self.rows([("a.json", 5.5), ("b.json", 1)], [("a.json", 60), ("b.json", 10), ("b.json", 60)])
-        small = self.rows([("a.json", 1), ("b.json", 1)],
+        large = self.rows([("a.json", 5.5), ("b.json", 5)], [("a.json", 60), ("b.json", 10), ("b.json", 60)])
+        small = self.rows([("a.json", 5), ("b.json", 5)],
                           [(name, limit) for name in ("a.json", "b.json") for limit in (10, 60)])
         winner = lambda rows, **kw: choose.choose(self.TASK, {"floor": rows}, **kw)["winner"]
         self.assertEqual(winner(large, sizes=sizes), "floor")
@@ -106,15 +116,20 @@ class Coverage(Temporary):
     def test_trials_give_the_longer_floor_time_and_drop_the_short_run(self):
         base = make_task(self.root, seconds=20)
         source = self.tmp / "solve.py"
-        # A floor which needs 1.3 s misses the one second rule.
+        # A floor which needs 1.3 s passes the 2 s of a 20 s problem and misses the 1 s of a 10 s problem.
         source.write_text("import time\n" + ALGORITHM.replace(
             '    return {"objective_value"', '    time.sleep(1.3)\n    return {"objective_value"', 1))
         shape = lambda rows: [(r["phase"], r["limit"], "error" in r) for r in rows]
         rows = choose.evaluate(self.root, "toy", source)
-        self.assertEqual(shape(rows), [("floor", 1, True), ("full", 10, False), ("full", 20, False)])
+        self.assertEqual(shape(rows), [("floor", 2, False), ("full", 10, False), ("full", 20, False)], rows)
+        [checked] = workflow.check_source(self.root, "toy", source, floor=True)
+        self.assertEqual((checked["limit"], "error" in checked), (2, False))
+        make_task(self.root, seconds=10)
+        self.assertEqual(shape(choose.evaluate(self.root, "toy", source)), [("floor", 1, True), ("full", 10, False)])
+        make_task(self.root, seconds=20)
         with large_inputs():
             rows = choose.evaluate(self.root, "toy", source)
-            self.assertEqual(shape(rows), [("floor", 1.85, False), ("full", 20, False)], rows)
+            self.assertEqual(shape(rows), [("floor", 2, False), ("full", 20, False)], rows)
             task = flow.read(base / "task.json")
             sizes = flow.input_sizes(base, task)
             self.assertEqual(sizes, {"one.json": (base / "one.json").stat().st_size})
@@ -122,7 +137,7 @@ class Coverage(Temporary):
             # A source which never reaches a trial reports the same cases.
             source.write_text("pass")
             self.assertEqual(shape(choose.evaluate(self.root, "toy", source)),
-                             [("floor", 1.85, True), ("full", 20, True)])
+                             [("floor", 2, True), ("full", 20, True)])
 
     def test_missing_input_stays_a_failed_trial(self):
         base = make_task(self.root)
@@ -130,14 +145,20 @@ class Coverage(Temporary):
         source.write_text(ALGORITHM)
         (base / "one.json").unlink()
         rows = choose.evaluate(self.root, "toy", source)
-        self.assertEqual({(r["phase"], r["limit"]) for r in rows}, {("floor", 1), ("full", 10), ("full", 60)})
+        self.assertEqual({(r["phase"], r["limit"]) for r in rows}, {("floor", 5), ("full", 10), ("full", 60)})
         self.assertTrue(all("error" in r for r in rows))
 
 
 class Requests(Temporary):
     def test_small_inputs_keep_their_messages(self):
-        got = {key: flow.digest(value) for key, value in messages(self.root).items()}
-        self.assertEqual(got, SMALL_INPUT_MESSAGES)
+        # Apart from the module rules of the first rehearsal, which every current solver request carries once.
+        sent = messages(self.root)
+        rules = requests_auto.MODULE_POLICY
+        for key, value in sent.items():
+            self.assertEqual(sum(m["content"].count(rules) for m in value), int(key != "chat analyst"), key)
+        plain = {key: flow.digest([dict(m, content=m["content"].replace(rules, "")) for m in value])
+                 for key, value in sent.items()}
+        self.assertEqual(plain, SMALL_INPUT_MESSAGES)
 
     def test_large_inputs_state_the_floor_time(self):
         with patch.multiple(flow, FLOOR_FREE_BYTES=0, FLOOR_STEP_BYTES=1):
@@ -162,6 +183,124 @@ class Requests(Temporary):
 
     def test_one_limit_with_two_file_sizes_is_a_range(self):
         self.assertIn(": 1 to 9.05 s at the 60 s limit.", flow.floor_notice([[60, 1], [60, 9.05]]))
+
+
+class Failures(Temporary):
+    """A repair request names the kind and the line of an exception, and none of its text."""
+
+    def repair(self, module):
+        make_task(self.root, seconds=10)
+        source = self.tmp / "solve.py"
+        source.write_text(module)
+        rows = choose.evaluate(self.root, "toy", source)
+        return [d["error"] for d in requests_auto._diagnostics(automation.feedback(rows), ["one.json"])]
+
+    def test_exception_in_improve(self):
+        module = ALGORITHM.replace('    prove("The only permitted answer has the input value.")', '    return start.get("secret 4711")')
+        line = module.splitlines().index('    return start.get("secret 4711")') + 1
+        [error] = self.repair(module)
+        self.assertEqual(error, "The solver process ended with an error or needed a second floor run, "
+                                f"solver raised AttributeError at module line {line}")
+
+    def test_exception_in_floor(self):
+        module = 'def floor(instance):\n    raise KeyError("secret 4711")\n\ndef improve(instance, start, deadline, publish):\n    pass\n'
+        errors = self.repair(module)
+        self.assertEqual(set(errors), {"exit code 1, solver raised KeyError at module line 2"})
+
+    def test_only_the_last_exception_of_the_module(self):
+        frame = '  File "<generated solver>", line {}, in floor\n    x\n'
+        head = "Traceback (most recent call last):\n"
+        self.assertEqual(flow.solver_exception(head + frame.format(3) + "ValueError: 1\n\nDuring handling\n\n"
+                                               + head + frame.format(7) + frame.format(9) + "highspy.Error: 4711\n"),
+                         "; solver raised highspy.Error at module line 9")
+        # The type line comes first. A line of the message is never taken for a type.
+        local = head + frame.format(3) + "floor.<locals>.Infeasible: first\nSECRET_NOTE\n"
+        self.assertEqual(flow.solver_exception(local), "")
+        for other in ("", "ValueError: no trace", head + '  File "x.py", line 3, in f\nValueError: outside\n',
+                      head + frame.format(3)):
+            self.assertEqual(flow.solver_exception(other), "")
+
+
+class TryModule(Temporary):
+    def setUp(self):
+        super().setUp()
+        self.input = make_task(self.root, seconds=10) / "one.json"
+
+    def command(self, module, instance=None, *options, expected=0):
+        source = self.tmp / "module.py"
+        source.write_text(module)
+        before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+        done = subprocess.run([sys.executable, "-B", Path(flow.__file__).with_name("try_module.py"), "--root", self.root,
+                               *options, "toy", source, instance or self.input], capture_output=True, text=True,
+                              env={**os.environ, "OPENROUTER_API_KEY": "secret 4711"})
+        self.assertEqual(done.returncode, expected, done.stdout + done.stderr)
+        self.assertEqual({path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}, before)
+        self.assertNotIn("secret 4711", done.stdout + done.stderr)
+        return json.loads(done.stdout) if done.stdout else None, done.stderr
+
+    def errors(self, module, *options):
+        result, _ = self.command(module, None, *options, expected=1)
+        self.assertIs(result["ok"], False)
+        return [(row["trial"], row["error"].partition(": ")[2]) for row in result["trials"] if "error" in row]
+
+    def test_same_trials_as_a_round(self):
+        own = self.tmp / "own.json"
+        own.write_text('{"value": 9}')
+        for path, value in ((None, 7), (own, 9)):
+            result, log = self.command("```python\n" + ALGORITHM + "```\n", path)
+            self.assertIs(result["ok"], True)
+            self.assertEqual([(row["trial"], row["limit_s"], row["objective"]) for row in result["trials"]],
+                             [("floor", 1, value), ("full", 10, value)])
+            self.assertIn('"event": "child_exit"', log)
+            self.assertNotIn('"event": "published"', log)
+        result, _ = self.command(ALGORITHM, None, "--limit", "20")
+        self.assertEqual([row["limit_s"] for row in result["trials"]], [2, 10, 20])
+
+    def test_failures(self):
+        body = '    prove("The only permitted answer has the input value.")'
+        # The wrapper passes a time as start. Expecting an answer there crashes after the floor was published.
+        self.assertEqual(self.errors(ALGORITHM.replace(body, "    start.get(1)")), [
+            ("full", "abnormal worker exit or recovery; solver raised AttributeError at module line 9")])
+        late = ALGORITHM.replace("    return {", "    import time; time.sleep(1.5)\n    return {", 1)
+        self.assertEqual(self.errors(late), [("floor", "timeout after 1 s")])
+        self.assertEqual([trial for trial, _ in self.errors(ALGORITHM.replace('instance["value"]}', 'instance["x"]}', 1))],
+                         ["floor", "full"])
+        self.assertIn("FileNotFoundError", self.command(ALGORITHM, self.tmp / "none.json", expected=2)[1])
+        self.assertIn("positive limit", self.command(ALGORITHM, None, "--limit", "0", expected=2)[1])
+
+    def test_source_rules_of_a_recorded_reply(self):
+        for module, message in ((ALGORITHM.replace("publish):", "publish, extra=None):"), "Expected improve"),
+                                (ALGORITHM + "\ndef floor(instance):\n    pass\n", "Expected one top-level"),
+                                ("publish({})\n", "Expected one top-level"), ("def floor(:\n", "Invalid Python source")):
+            self.assertIn(message, self.command(module, expected=2)[1])
+        unused = ALGORITHM + "\nif not True:\n    import pytest\n"
+        self.command(unused)
+        workflow.save(self.root / "automation/toy/plan.json", {"packages": ["numpy"]})
+        self.assertIn("Undeclared dependency: pytest", self.command(unused, expected=2)[1])
+
+    def test_task_settings_reach_the_trials(self):
+        base = self.input.parent
+        task = flow.read(base / "task.json")
+        (base / "data").mkdir()
+        (base / "data/rule.txt").write_text("one.json")
+        # This checker needs its asset and the public file name.
+        text = CHECKER.replace("def main():\n", "def main():\n    import sys\n    assert Path(sys.argv[sys.argv.index("
+                               "'--instance_path') + 1]).name == Path(__file__).with_name('data').joinpath('rule.txt')"
+                               ".read_text()\n", 1)
+        (base / "checker.py").write_text(text)
+        workflow.save(base / "task.json", {**task, "checker_assets": ["data/rule.txt"], "limits": {"one.json": 20}})
+        result, _ = self.command(ALGORITHM)
+        self.assertEqual([row["limit_s"] for row in result["trials"]], [2, 10, 20])
+        (base / "checker.py").write_text(CHECKER)
+        workflow.save(base / "task.json", {**task, "stage1_floor_only": True})
+        result, _ = self.command(ALGORITHM)
+        self.assertEqual([row["trial"] for row in result["trials"]], ["floor", "full"])
+
+    def test_module_sees_neither_keys_nor_the_original_input(self):
+        module = ALGORITHM.replace("def floor(instance):\n", "def floor(instance):\n"
+            "    import os, sys\n    print(os.environ.get('OPENROUTER_API_KEY'), file=sys.stderr)\n"
+            "    open(sys.argv[sys.argv.index('--instance') + 1], 'a').write(' ')\n", 1)
+        self.assertEqual({error for _, error in self.errors(module)}, {"modified input"})
 
 
 class Fences(unittest.TestCase):

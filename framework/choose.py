@@ -36,7 +36,7 @@ def _cases(task, sizes=None):
         limit = limits.get(name, seconds)
         workflow.require(_number(limit) and limit > 0 and .1 * limit > 0, f"Invalid time limit for {name}")
         size = (sizes or {}).get(name, 0)
-        cases["floor"].append((name, flow.floor_seconds(limit, size)))
+        cases["floor"].append((name, flow.floor_trial_seconds(limit, size)))
         cases["full"].extend((name, full) for full in flow.trial_limits(limit, size))
     return cases
 
@@ -217,6 +217,10 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
     winner = max(ALTERNATIVES, key=scores.__getitem__)
     decision.update(winner=winner, method=method)
     if scores["floor"] == scores["candidate"]:
+        # Small public cases often cannot separate the two. The candidate passed the same trials and
+        # searches longer, so it goes on to the stress audit, which the recommendation gate requires.
+        if method == "floor-ratio" and all(ratio == 1 for ratio in ratios):
+            decision["winner"] = "candidate"
         if method == "reference-ratio":
             official = {name: [r for r in alternatives[name]
                                if (r["phase"], r["instance"], r["limit"]) in full]

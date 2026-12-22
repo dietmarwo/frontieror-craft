@@ -59,6 +59,14 @@ IMPORT_POLICY = (
     " check rejects the module. Run a permitted second backend from a child script in its own"
     " Python process."
 )
+# Mistakes of the first rehearsal round. Current requests of both stages carry them.
+MODULE_POLICY = (
+    " start is a time and never the floor's answer. floor and improve run in one process, so keep that answer"
+    " in a module variable if improve needs it. If floor has found no feasible answer in its time, it must keep"
+    " searching until about 80% of the first remaining_time() is used, because an infeasible answer from floor"
+    " fails the run. Compute objective_value exactly as the checker does, in the same order of summation,"
+    " because any difference costs a second checker run. No exception in improve may end the process."
+)
 SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY + IMPORT_POLICY
 
 SYSTEM = """Write a complete Python 3.12 solver module. Return only raw Python source,
@@ -127,10 +135,16 @@ def _diagnostics(feedback, instances):
             r"invalid objective|modified input|timeout after \d+(?:\.\d+)? s|"
             r"Undeclared dependency|Solver must be standalone|exit code -?\d+|Invalid Python source|invalid syntax|JSONDecodeError|"
             r"SyntaxError|IndentationError|Expected one top-level synchronous (?:floor|improve) function|"
+            r"abnormal worker exit or recovery|"
             r"Expected floor\(instance\)|Expected improve\(instance, start, deadline, publish\)",
             first,
         )
         error = recognized.group() if recognized else "Local validation failed"
+        if error == "abnormal worker exit or recovery":
+            error = "The solver process ended with an error or needed a second floor run"
+        raised = re.search(r"solver raised [A-Za-z_][A-Za-z0-9_.]{0,60} at module line \d+", first)
+        if raised:
+            error += ", " + raised.group()
         if re.search(r"\bchecker: (?:timeout|exit code)", first):
             error = "Independent checker " + error
         item = {"error": error}
@@ -223,6 +237,8 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
             " before returning the floor or publishing any improvement. Use the published checker as independent validation."
             " If an optimizer models a relaxation, use it for a subproblem or proposal and repair the full original witness."
         )
+    if version == guide_policy.CURRENT:
+        context["instruction"] += MODULE_POLICY
     if stage == "candidate":
         if version == guide_policy.CURRENT:
             context["first_submission_checks"] = FIRST_SUBMISSION_CHECKS
@@ -361,6 +377,26 @@ def validate_source(source: str) -> None:
             raise ValueError(f"Expected {name}({', '.join(expected)})")
 
 
+def check_imports(source: str, packages: list[str]) -> None:
+    """Refuse a module that imports a package which the request does not permit."""
+    # This catches ordinary dependency mistakes. Dynamic imports still need
+    # a trial in the declared environment. This is not code isolation.
+    allowed = {name.replace("-", "_") for name in package_declarations(packages)}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                raise ValueError("Solver must be standalone")
+            modules = [node.module]
+        else:
+            continue
+        for module in modules:
+            key = module.split(".")[0]
+            if key not in sys.stdlib_module_names and key not in allowed:
+                raise ValueError(f"Undeclared dependency: {key}")
+
+
 def parse_reply(request: dict, reply: dict) -> tuple[str, str]:
     """Verify the strict reply envelope and return the unchanged source."""
     request_id = request.get("request_id")
@@ -375,20 +411,5 @@ def parse_reply(request: dict, reply: dict) -> tuple[str, str]:
     if not isinstance(model, str) or not model.strip() or not model.isprintable():
         raise ValueError("Reply model must be a nonempty printable label")
     validate_source(source)
-    # This catches ordinary dependency mistakes. Dynamic imports still need
-    # a trial in the declared environment. This is not code isolation.
-    allowed = {name.replace("-", "_") for name in package_declarations(request["packages"])}
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import):
-            modules = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                raise ValueError("Solver must be standalone")
-            modules = [node.module]
-        else:
-            continue
-        for module in modules:
-            key = module.split(".")[0]
-            if key not in sys.stdlib_module_names and key not in allowed:
-                raise ValueError(f"Undeclared dependency: {key}")
+    check_imports(source, request["packages"])
     return model, source

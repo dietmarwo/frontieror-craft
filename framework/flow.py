@@ -112,12 +112,22 @@ SINGLE_TRIAL_BYTES = 100_000_000
 
 
 def floor_seconds(limit, size):
-    """Seconds for the floor trial: 0.05 s more per further MB above 10 MB, at most half the limit."""
+    """Seconds that a request allows for the floor: 0.05 s more per further MB above 10 MB, at most half the limit."""
     base = min(1, .1 * limit)
     steps = max(0, size - FLOOR_FREE_BYTES) // FLOOR_STEP_BYTES
     if not steps:
         return base
     return min(.5 * limit, (base * FLOOR_STEPS_PER_SECOND + steps) / FLOOR_STEPS_PER_SECOND)
+
+
+def floor_trial_seconds(limit, size):
+    """Seconds after which the floor trial fails: a tenth of the limit, at most 5 s, or the requested time if longer.
+
+    Requests ask for floor_seconds. The trial also pays for process starts and up to two runs of the
+    published checker. On a 2.3 MB instance with a slow checker that alone took more than one second,
+    so no floor could pass although the official limit was 60 s. At 10 s both values agree.
+    """
+    return max(floor_seconds(limit, size), min(5, .1 * limit))
 
 
 def trial_limits(limit, size):
@@ -328,12 +338,29 @@ def group_size(pgid):
     return count
 
 
+GENERATED_FRAME = re.compile(r'^  File "<generated solver>", line (\d+), in ', re.M)
+RAISED = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]{0,60})(?::|$)")
+
+
+def solver_exception(log):
+    """Name the last uncaught exception of the generated module and its line, never its text.
+
+    The text can quote instance values, which a repair request must not repeat.
+    """
+    start = log.rfind("Traceback (most recent call last):")
+    trace = log[start:] if start >= 0 else ""
+    frames = GENERATED_FRAME.findall(trace)
+    # The first line without indentation holds the type. Later lines belong to the message.
+    raised = RAISED.match(next((line for line in trace.splitlines()[1:] if line and line[0] != " "), ""))
+    return f"; solver raised {raised.group(1)} at module line {frames[-1]}" if frames and raised else ""
+
+
 class ProcessExit(ValueError):
     """A completed command returned a nonzero exit code within its deadline."""
     def __init__(self, label, code, tail, stray):
         self.code = code
         self.stray = stray
-        super().__init__(f"{label}: exit code {code}" + (f"\n{tail}" if tail else ""))
+        super().__init__(f"{label}: exit code {code}{solver_exception(tail or '')}" + (f"\n{tail}" if tail else ""))
 
 
 def run_limited(args, cwd, seconds, label):

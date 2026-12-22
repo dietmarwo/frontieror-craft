@@ -77,7 +77,12 @@ def ranking():
     floor, candidate = evidence(0, 0, 0, .02), evidence(0, 0, 0)
     candidate[0]["objective"] = 100
     result = choose(TASK, {"candidate": candidate, "floor": floor})
-    assert result["winner"] == "floor" and "tied" in result["reasons"][-1], result
+    # Equal on every case: the candidate goes on, because it searches longer on harder inputs.
+    assert result["winner"] == "candidate" and "tied" in result["reasons"][-1], result
+    # Different ratios with the same mean are no such tie. The floor stays.
+    rows = {"floor": evidence(100, 100, 0), "candidate": evidence(99, 101, 0)}
+    result = choose(TASK, rows)
+    assert result["scores"] == {"floor": 1.0, "candidate": 1.0} and result["winner"] == "floor", result
     for invalid in (
         [], candidate[:-1], candidate + [candidate[0]],
         [{**candidate[0], "independent_checker": False}, *candidate[1:]],

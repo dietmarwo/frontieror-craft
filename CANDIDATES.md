@@ -104,7 +104,7 @@ The command checks the request, dependencies, current task and framework. It pre
 
 The [automatic workflow](AUTOMATION.md) checks both alternatives at the floor, 10-second and official limits. When both pass and the task has incomplete objective references, the selector gives every official-limit instance equal weight. Each candidate score is relative to the checked floor's official-limit objective on that instance. For positive objectives use floor divided by candidate for minimization and candidate divided by floor for maximization. With two negative objectives, invert the corresponding ratio of magnitudes. Equal objectives score 1, including two zeros. Across zero or between opposite signs an improvement scores 2 and a loss scores 0. All scores are capped at 2.
 
-The floor scores 1 on every instance. The candidate must exceed a mean score of 1 and score at least 0.98 on every instance by default. This guard measures the loss in normalized score from 1. For positive minimization, a floor cost of 100 and candidate cost of 102 give a score of 100/102, which clears the guard on that instance. The floor wins ties. The generated-case campaign applies the selection rules below.
+The floor scores 1 on every instance. The candidate must exceed a mean score of 1, or equal the floor on every instance, and score at least 0.98 on every instance by default. This guard measures the loss in normalized score from 1. For positive minimization, a floor cost of 100 and candidate cost of 102 give a score of 100/102, which clears the guard on that instance. In the automatic workflow the candidate also wins when it equals the floor on every instance. The generated-case campaign applies the selection rules below.
 
 ## Try a second scheduling process offline
 
