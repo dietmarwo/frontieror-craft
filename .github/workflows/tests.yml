@@ -30,6 +30,7 @@ jobs:
           python -B tests/test_first_upload.py
           python -B tests/test_recommend.py
           python -B -m unittest discover -s tests -p "test_discovery*.py"
+          python -B tests/test_instance_search.py
           python -B -m unittest discover -s tools/slot_learning
           python -B examples/discovery_demo.py "$(mktemp -d)"
           python -B tests/test_vrpddp_panels.py
@@ -116,6 +117,27 @@ jobs:
         with:
           python-version: '3.12'
       - run: bash tests/craft-wheel-matrix.sh base
+
+  instance-search-qd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Optional optimizer for Gen-D and Gen-F
+        run: python -m pip install --only-binary=:all: fcmaes==2.4.0 numpy==2.5.5 scipy==1.18.1
+      - name: Instance search with every arm
+        env:
+          OMP_NUM_THREADS: '1'
+        run: |
+          python -B tests/test_instance_search.py
+          work=$(mktemp -d)
+          for arm in Gen-A Gen-D Gen-F; do
+            python -B examples/instance_search_demo.py "$work/$arm" --arm "$arm" > /dev/null
+            python -B framework/instance_evidence.py "$work/$arm" examples/instance_search_demo.py > /dev/null
+          done
 
   craft-wheels:
     strategy:
