@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 from test_qualification import auto, flow, populate_qualification, profile, retain_slugs, q
@@ -308,6 +309,19 @@ class PartialRound(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "floors bundle failed verification"):
             recommend.review(self.archive, path)
 
+    def test_floor_gate_needs_the_inputs_of_the_bundle(self):
+        other = self.base / "other"
+        shutil.copytree(self.root / "inputs", other / "inputs")
+        self.addCleanup(shutil.rmtree, other)
+        task = flow.read(other / "inputs/case_01/task.json")
+        flow.save(other / "inputs/case_01/task.json", dict(task, note="edited after the build"))
+        identity = recommend.identities(self.archive, other / "inputs")
+        _, plan = self.plan(name="unused.json")
+        problems = {slug: dict(record, floor=True) for slug, record in identity["problems"].items()}
+        flow.save(self.base / "other.json", dict(plan, inputs_root="other/inputs", problems=problems))
+        with self.assertRaisesRegex(ValueError, "case_01: inputs_root differs"):
+            recommend.review(self.archive, self.base / "other.json")
+
     def test_floor_gate_needs_checked_public_runs(self):
         copy = self.damaged("unchecked")
         preflight = copy / "replay/preflight.json"
@@ -345,6 +359,19 @@ class SmallRounds(unittest.TestCase):
         self.root = self.base / "round"
         populate(self.root)
         retain_slugs(self.root, ["case_00", "case_01"])
+
+    def test_surprise_in_one_task_does_not_stop_the_others(self):
+        def process(root, slug, settings):
+            if slug == "a":
+                raise RecursionError("too deep")
+            return {"status": "selected"}
+
+        with tempfile.TemporaryDirectory() as temp:
+            for slug in ("a", "b"):
+                (Path(temp) / "inputs" / slug).mkdir(parents=True)
+            with mock.patch.object(auto, "process", process):
+                self.assertEqual(auto.batch(Path(temp), {}), {
+                    "a": {"status": "failed", "error": "RecursionError: too deep"}, "b": {"status": "selected"}})
 
     def test_unnamed_and_empty(self):
         for slug in ("case_00", "case_01"):

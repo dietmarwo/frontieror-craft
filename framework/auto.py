@@ -47,6 +47,8 @@ def batch(root, settings, **options):
             report[slug] = process(root, slug, settings, **options)
         except ERRORS as exc:
             report[slug] = {"status": "failed", "error": str(exc)[:800]}
+        except Exception as exc:  # A surprise in one task, such as deep recursion, must not stop the others.
+            report[slug] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"[:800]}
     return report
 
 

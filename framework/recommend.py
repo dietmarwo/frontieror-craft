@@ -144,6 +144,8 @@ def _floor(floors, slug, current):
             f"{slug}: the bundle selected a candidate, supply first-upload evidence or a previous upload")
     require(current["solver_sha256"] == floors["problems"][slug]["algorithm_sha256"],
             f"{slug}: archived solver differs from the floors bundle")
+    require(_input_hash(frozen / "inputs", slug) == current["inputs_sha256"],
+            f"{slug}: inputs_root differs from the inputs which the floors bundle ran on")
     task = flow.read(frozen / "inputs" / slug / "task.json")
     names = task.get("public_instances", task["instances"])
     require(names, f"{slug}: the floors bundle has no public instance to show a checked floor")
