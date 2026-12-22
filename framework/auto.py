@@ -148,8 +148,14 @@ def missing_reason(state, frozen):
 
 def checked_floor(folder):
     """A floor attempt that ran without an error row, so the task can still be packed."""
-    results = [flow.read(path) for path in sorted(folder.glob("floor-*/result.json"))]
-    return any(row["tests"] and all("error" not in case for case in row["tests"]) for row in results)
+    for path in sorted(folder.glob("floor-*/result.json")):
+        try:
+            tests = flow.read(path)["tests"]
+            if tests and all("error" not in case for case in tests):
+                return True
+        except ERRORS:
+            pass  # A damaged record must not stop the other tasks.
+    return False
 
 
 def build(root, output, allow_missing=()):
@@ -176,7 +182,8 @@ def build(root, output, allow_missing=()):
                     f"--allow-missing {slug}: this task has a selection, remove the option to pack it")
             require(not checked_floor(frozen / "automation" / slug),
                     f"--allow-missing {slug}: this task has a checked floor, use run --floor-only to pack it. "
-                    f"To leave it out all the same, first move automation/{slug} out of the workspace")
+                    f"If that fails, move automation/{slug} out of the workspace and run the task again. "
+                    "With that folder moved out, the option also works")
         require(len(allow_missing) < len(decisions), "Nothing to pack, select at least one task first")
         missing = {}
         for slug, state in decisions.items():
@@ -191,9 +198,11 @@ def build(root, output, allow_missing=()):
                     advice = ("Its selection no longer verifies: restore the changed files, or move "
                               f"automation/{slug} out of the workspace and run the task again")
                 elif checked_floor(folder):
-                    advice = "It has a checked floor: use run --floor-only to pack that"
+                    advice = ("It has a checked floor: use run --floor-only to pack that. If that fails, move "
+                              f"automation/{slug} out of the workspace and run the task again")
                 else:
-                    advice = f"To upload without it, add --allow-missing {slug}"
+                    advice = (f"Try run --floor-only first. If its attempts are used up, move automation/{slug} "
+                              f"out of the workspace for new ones. To upload without it, add --allow-missing {slug}")
                 raise ValueError(f"{slug}: missing selection, {state}. {advice}")
             trial = folder / state["selected"]
             result = flow.read(trial / "result.json")

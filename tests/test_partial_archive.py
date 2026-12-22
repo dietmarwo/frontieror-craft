@@ -280,6 +280,7 @@ class PartialRound(unittest.TestCase):
         refused("exactly one", lambda p: p["problems"]["case_01"].pop("floor"))
         refused("No problem uses the floors block", lambda p: use_previous(p, self.packed))
         refused("differ from the floors bundle", lambda p: p.update(image="python-3.12"))
+        refused("differ from the floors bundle", lambda p: p.update(packages=p["packages"][1:]))
         refused("differ from the floors bundle", lambda p: p.update(packages=p["packages"] + ["numpy==2.0.0"]))
         for block in ({"bundle": str(self.bundle)}, {"bundle": str(self.bundle), "reason": " "},
                       {"bundle": str(self.bundle), "reason": 1}, {"reason": REASON}, None,
@@ -413,6 +414,9 @@ class SmallRounds(unittest.TestCase):
         bundle = self.base / "bundle"
         receipt = receipt_of(command("auto.py", "--root", self.root, "build", bundle))
         self.assertEqual(set(receipt), {"status", "problems", "archive_sha256"})
+        self.assertEqual(recommend._floor_bundle({"bundle": str(bundle), "reason": REASON}, self.base,
+                                                 {"image": "python-3.12", "packages": []})["missing"], [])
+        self.assertEqual(recommend._pins(["Lp_Ip.craft==1.0"]), recommend._pins(["lp-ip-craft==1.0"]))
         lock = flow.read(bundle / "frozen/round-lock.json")
         self.assertNotIn("missing", lock)
         with self.assertRaisesRegex(ValueError, "Problem coverage"):
@@ -473,6 +477,38 @@ class SmallRounds(unittest.TestCase):
         cli("record", "case_00", first, self.base / "floor.py", "--model", "synthetic fixture")
         cli("run", "--floor-only")
         self.assertNotIn("missing", receipt_of(cli("build", self.base / "complete")))
+
+    def test_floor_records(self):
+        folder = self.base / "automation"
+        ok, bad = {"phase": "floor"}, {"phase": "full", "error": "late"}
+
+        def checked(*records):
+            shutil.rmtree(folder, ignore_errors=True)
+            for name, content in records:
+                (folder / name).mkdir(parents=True)
+                (folder / name / "result.json").write_text(content if isinstance(content, str) else json.dumps(content))
+            return auto.checked_floor(folder)
+
+        self.assertFalse(checked())
+        self.assertTrue(checked(("floor-1", {"tests": [ok, ok]})))
+        self.assertTrue(checked(("floor-1", {"tests": [bad]}), ("floor-2", {"tests": [ok]})))
+        self.assertFalse(checked(("floor-1", {"tests": [ok, bad]})))
+        self.assertFalse(checked(("floor-1", {"tests": []})))
+        self.assertFalse(checked(("candidate-1", {"tests": [ok]})))
+        for damaged in ("", "{", "{}", "[]", "null", '{"tests": 1}', '{"tests": [1]}'):
+            with self.subTest(damaged=damaged):
+                self.assertFalse(checked(("floor-1", damaged)))
+                self.assertTrue(checked(("floor-1", damaged), ("floor-2", {"tests": [ok]})))
+
+    def test_damaged_floor_record_does_not_stop_the_others(self):
+        use_model(self.root, "case_00")
+        command("auto.py", "--root", self.root, "run", status=2)
+        (self.root / "automation/case_00/floor-1/result.json").write_text("")
+        refused = command("auto.py", "--root", self.root, "build", self.base / "bundle", status=1)
+        self.assertIn("Try run --floor-only first", refused)
+        built = receipt_of(command("auto.py", "--root", self.root, "build", self.base / "bundle",
+                                   "--allow-missing", "case_00"))
+        self.assertEqual(built["missing"], ["case_00"])
 
     def test_stray_input_folder(self):
         command("auto.py", "--root", self.root, "run")
