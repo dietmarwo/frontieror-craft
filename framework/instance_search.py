@@ -157,14 +157,16 @@ def run(cfg, adapter_path, root):
                     case, shape = adapter.generate(row["family"], row["parent"], list(row["theta"]))
                     row["structural"] = vector(shape, cfg["structural_dim"])
                     key = row["input_sha256"] = digest(case)
-                    if key in seen:
-                        row.update(status="duplicate", original=seen[key])
-                        continue
-                    write(folder / "input.json", case)
-                    seen[key] = name
-                    jobs.append(pool.submit(evaluate, adapter, cfg, folder, row, case))
                 except Exception as exc:
                     row.update(status="rejected", reason=str(exc))
+                    continue
+                if key in seen:
+                    row.update(status="duplicate", original=seen[key])
+                    continue
+                # A storage failure is not a generator rejection: let it stop the run.
+                write(folder / "input.json", case)
+                seen[key] = name
+                jobs.append(pool.submit(evaluate, adapter, cfg, folder, row, case))
             for job in jobs:
                 job.result()
             search.commit(rows)
