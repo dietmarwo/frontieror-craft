@@ -120,7 +120,12 @@ def _previous(record, slug, known_archives, base, binding):
             "solver_unchanged": solvers[slug] == binding["solver_sha256"]}
 
 
-def _floor_bundle(block, base):
+def _pins(packages):
+    return {(re.sub(r"[-_.]+", "-", name.lower()), version)
+            for name, _, version in (pin.partition("==") for pin in packages)}
+
+
+def _floor_bundle(block, base, environment):
     """Verify the build that produced the floors named in a plan."""
     import auto  # Only this route needs the build chain. auto must never import this module.
 
@@ -132,8 +137,16 @@ def _floor_bundle(block, base):
         archive_hash = auto.verify(bundle)["archive_sha256"]
     except auto.ERRORS as exc:
         raise ValueError(f"floors bundle failed verification, build it again with this checkout: {exc}") from exc
+    deployment = bundle / "frozen/automation/deployment.json"
+    if deployment.is_file():
+        config = flow.read(deployment)["config"]
+        require(environment["image"] == config["image"]
+                and _pins(environment["packages"]) == _pins(config["packages"]),
+                f"Plan image or packages differ from the floors bundle, which was prepared for {config['image']} "
+                f"with {', '.join(config['packages'])}")
+    lock = flow.read(bundle / "frozen/round-lock.json")
     return {"path": bundle, "reason": block["reason"], "archive_sha256": archive_hash,
-            "problems": flow.read(bundle / "frozen/round-lock.json")["problems"],
+            "problems": lock["problems"], "missing": sorted(lock.get("missing", {})),
             "preflight": flow.read(bundle / "replay/preflight.json")["problems"]}
 
 
@@ -207,7 +220,7 @@ def review(archive, plan, *, now=None, new_receipt=False):
             require(record["floor"] is True and "floors" in selected,
                     f'{slug}: a floor needs "floor": true here and a floors block in the plan')
             if floors is None:
-                floors = _floor_bundle(selected["floors"], base)
+                floors = _floor_bundle(selected["floors"], base, environment)
                 require(floors["archive_sha256"] == archive_hash,
                         "The floors bundle built a different archive, review its replay/candidate.zip")
             evidence[slug] = {"floor": _floor(floors, slug, current)}
@@ -222,6 +235,7 @@ def review(archive, plan, *, now=None, new_receipt=False):
         **binding, "plan_sha256": digest(data),
         **environment, "evidence": evidence,
         "artifacts": {name: flow.sha(_path(base, path)) for name, path in artifacts.items()},
+        **({"missing": floors["missing"]} if floors and floors["missing"] else {}),
     }
 
 

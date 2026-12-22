@@ -152,6 +152,14 @@ class Requests(Temporary):
             self.assertNotIn("ten percent", text, key)
             self.assertNotIn("10 percent", text, key)
 
+    def test_one_large_file_among_small_ones_is_stated(self):
+        base = make_task(self.root)
+        workflow.save(base / "two.json", {"value": 7, "padding": " " * 40})
+        task = dict(flow.read(base / "task.json"), instances=["one.json", "two.json"])
+        small, large = ((base / name).stat().st_size for name in task["instances"])
+        with patch.multiple(flow, FLOOR_FREE_BYTES=small, FLOOR_STEP_BYTES=1):
+            self.assertEqual(flow.floor_budgets(base, task), [[60, 1], [60, flow.floor_seconds(60, large)]])
+
     def test_one_limit_with_two_file_sizes_is_a_range(self):
         self.assertIn(": 1 to 9.05 s at the 60 s limit.", flow.floor_notice([[60, 1], [60, 9.05]]))
 
@@ -162,6 +170,8 @@ class Fences(unittest.TestCase):
                 ("```python\nx = 1\n```", "x = 1"),
                 ("```PY\nx = 1\n```\n", "x = 1"),
                 ("```\nx = 1\n```", "x = 1"),
+                ("```python3\nx = 1\n```", "x = 1"),
+                ("``` python\nx = 1\n```", "x = 1"),
                 ("\ufeff\r\n```Python\r\nx = 1\r\ny = 2\r\n```\r\n", "x = 1\r\ny = 2"),
                 ("  \n\ufeff```python \n  \nx = 1\n```  \n\n", "x = 1"),
                 ('```python\nx = """\n```\ncode\n```\n"""\n```', 'x = """\n```\ncode\n```\n"""')):
@@ -174,7 +184,7 @@ class Fences(unittest.TestCase):
                 "```python\nx = 1\n```\nThat is all.",
                 "```python\nx = 1\n```\n\n```python\ny = 2\n```",
                 "```\nx = 1\n```\nor\n```\ny = 2\n```",
-                "```json\n{}\n```", "```python3\nx = 1\n```", "````python\nx = 1\n````",
+                "```json\n{}\n```", "```python2\nx = 1\n```", "````python\nx = 1\n````",
                 "```python\nx = 1", 'x = """\n```\n"""\n'):
             self.assertEqual(flow.unfence(reply), reply, repr(reply))
 
@@ -224,6 +234,14 @@ class Recording(Temporary):
             kept.write_bytes(raw + b" ")
             with self.assertRaisesRegex(ValueError, "changed"):
                 auto.verify(output)
+
+    def test_copy_of_an_interrupted_recording_is_dropped(self):
+        make_task(self.root)
+        state = self.command("run", expected=2)["toy"]
+        left = (self.root / state["request"]).with_name("reply.raw")
+        left.write_bytes(b"left over")
+        self.record(ALGORITHM.encode())
+        self.assertFalse(left.exists())
 
     def test_chat_record_and_hosted_call(self):
         make_task(self.root, seconds=10)

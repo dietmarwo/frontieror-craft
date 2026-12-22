@@ -12,6 +12,7 @@ import zipfile
 
 from test_qualification import auto, flow, populate_qualification, profile, retain_slugs, q
 from auto_batch import populate
+import emit
 import recommend
 import round as workflow
 
@@ -95,7 +96,7 @@ class PartialRound(unittest.TestCase):
         identity = recommend.identities(archive or self.archive, self.root / "inputs")
         for record in identity["problems"].values():
             record["floor"] = True
-        plan = {**identity, "version": 1, "image": "python-3.14", "packages": ["highspy==1.15.1"],
+        plan = {**identity, "version": 1, "image": self.config["image"], "packages": self.config["packages"],
                 "inputs_root": "round/inputs", "floors": {"bundle": str(bundle), "reason": REASON}}
         flow.save(self.base / name, plan)
         return self.base / name, plan
@@ -166,8 +167,9 @@ class PartialRound(unittest.TestCase):
         for name, given in (("nine", rows), ("ten", [skipped, *rows])):
             flow.save(self.base / f"{name}.json", {**entry, "problems": given})
             target = self.base / f"receipt-{name}.json"
-            command("qualification.py", "receipt", self.bundle, self.base / f"{name}.json",
-                    self.base / "installed.txt", target)
+            printed = json.loads(command("qualification.py", "receipt", self.bundle, self.base / f"{name}.json",
+                                         self.base / "installed.txt", target))
+            self.assertEqual(printed["missing"], [SKIPPED])
             record = flow.read(target)
             self.assertEqual(record["missing"], self.lock["missing"])
             self.assertEqual(record["problems"], given)
@@ -241,6 +243,7 @@ class PartialRound(unittest.TestCase):
         self.assertEqual(result["evidence"], {slug: {"floor": {
             "reason": REASON, "bundle_archive_sha256": self.built["archive_sha256"], "public_cases": 2,
         }} for slug in self.packed})
+        self.assertEqual(result["missing"], [SKIPPED])
         plan["floors"]["reason"] = "another reason"
         flow.save(path, plan)
         self.assertIn("stale or modified", command("recommend.py", self.archive, path, "--verify",
@@ -276,6 +279,8 @@ class PartialRound(unittest.TestCase):
         refused("exactly one", lambda p: p["problems"]["case_01"].update(previous_upload=previous))
         refused("exactly one", lambda p: p["problems"]["case_01"].pop("floor"))
         refused("No problem uses the floors block", lambda p: use_previous(p, self.packed))
+        refused("differ from the floors bundle", lambda p: p.update(image="python-3.12"))
+        refused("differ from the floors bundle", lambda p: p.update(packages=p["packages"] + ["numpy==2.0.0"]))
         for block in ({"bundle": str(self.bundle)}, {"bundle": str(self.bundle), "reason": " "},
                       {"bundle": str(self.bundle), "reason": 1}, {"reason": REASON}, None,
                       {"bundle": str(self.bundle), "reason": REASON, "force": True}):
@@ -351,6 +356,25 @@ class PartialRound(unittest.TestCase):
         self.assertEqual(review(kept)["status"], "recommended-floors")
 
 
+class PublicInstances(unittest.TestCase):
+    def test_only_public_instances_count_as_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            frozen = Path(temp) / "frozen"
+            task = {"instances": ["real.json", "made.json"], "public_instances": ["real.json"], "seconds": 60}
+            for path, value in (("inputs/toy/task.json", task), ("inputs/toy/real.json", {}),
+                                ("automation/toy/selected.json", {"winner": "floor"})):
+                workflow.save(frozen / path, value)
+            current = {"solver_sha256": "a", "inputs_sha256": recommend._input_hash(frozen / "inputs", "toy")}
+            row = {"instance": "real.json", "limit": 60, "independent_checker": True}
+            floors = {"path": Path(temp), "reason": REASON, "archive_sha256": "b",
+                      "problems": {"toy": {"algorithm_sha256": "a"}}, "preflight": {"toy": [row]}}
+            self.assertEqual(recommend._floor(floors, "toy", current)["public_cases"], 1)
+            workflow.save(frozen / "inputs/toy/task.json", dict(task, public_instances=[]))
+            current["inputs_sha256"] = recommend._input_hash(frozen / "inputs", "toy")
+            with self.assertRaisesRegex(ValueError, "no public instance"):
+                recommend._floor(floors, "toy", current)
+
+
 class SmallRounds(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -407,13 +431,55 @@ class SmallRounds(unittest.TestCase):
         sample = self.root / "inputs/case_01/sample-5.json"
         sample.write_text(sample.read_text() + "\n")
         refused = command("auto.py", "--root", self.root, "build", self.base / "stale", status=1)
-        self.assertIn("move automation/case_01/selected.json aside", refused)
+        self.assertIn("move automation/case_01 out of the workspace and run", refused)
         self.assertIn("has a selection", command("auto.py", "--root", self.root, "build", self.base / "stale",
                                                  "--allow-missing", "case_01", status=1))
-        (self.root / "automation/case_01/selected.json").rename(self.base / "aside.json")
+        (self.root / "automation/case_01").rename(self.base / "aside")
         built = receipt_of(command("auto.py", "--root", self.root, "build", self.base / "stale",
                                    "--allow-missing", "case_01"))
         self.assertEqual(built["missing"], ["case_01"])
+
+        # The advice works: the task starts again on the changed input.
+        command("auto.py", "--root", self.root, "run")
+        built = receipt_of(command("auto.py", "--root", self.root, "build", self.base / "again"))
+        self.assertEqual(built["problems"], len(lock["problems"]))
+
+    def test_checked_floor_is_not_dropped(self):
+        path = self.root / "inputs/case_00/task.json"
+        task = flow.read(path)
+        source = emit.generate(task, [flow.read(path.parent / name) for name in task["instances"]])["floor"]
+        use_model(self.root, "case_00")
+        (self.base / "floor.py").write_text(source)
+
+        def cli(*args, status=0):
+            return command("auto.py", "--root", self.root, *args, status=status)
+
+        report = json.loads(cli("run", status=2))
+        cli("record", "case_00", report["case_00"]["request_id"], self.base / "floor.py", "--model", "synthetic fixture")
+        report = json.loads(cli("run", status=2))
+        self.assertIn("candidate-1", report["case_00"]["request"])
+        bundle = self.base / "bundle"
+        refused = cli("build", bundle, status=1)
+        self.assertIn("run --floor-only", refused)
+        self.assertNotIn("--allow-missing", refused)
+        self.assertIn("has a checked floor", cli("build", bundle, "--allow-missing", "case_00", status=1))
+
+        # Starting again gives the same first request, so the recorded reply can be used again.
+        first = flow.read(self.root / "automation/case_00/floor-1/request.json")["request_id"]
+        (self.root / "automation/case_00").rename(self.base / "aside")
+        built = receipt_of(cli("build", bundle, "--allow-missing", "case_00"))
+        self.assertEqual(built["missing"], ["case_00"])
+        self.assertEqual(json.loads(cli("run", status=2))["case_00"]["request_id"], first)
+        cli("record", "case_00", first, self.base / "floor.py", "--model", "synthetic fixture")
+        cli("run", "--floor-only")
+        self.assertNotIn("missing", receipt_of(cli("build", self.base / "complete")))
+
+    def test_stray_input_folder(self):
+        command("auto.py", "--root", self.root, "run")
+        (self.root / "inputs/stray").mkdir()
+        refused = command("auto.py", "--root", self.root, "build", self.base / "bundle", status=1)
+        self.assertIn("inputs/stray has no task.json", refused)
+        self.assertNotIn("--allow-missing", refused)
 
     def test_reason_is_short_and_free_of_the_build_path(self):
         frozen = self.base / "stage/frozen"

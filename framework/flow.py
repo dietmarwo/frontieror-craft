@@ -158,7 +158,7 @@ def floor_notice(budgets):
 
 
 # One Markdown fence around the whole reply, as chat interfaces often add.
-FENCED_REPLY = re.compile(r"\s*(?:\ufeff\s*)?```(?i:python|py)?\s*\n(.*?)\r?\n```\s*", re.S)
+FENCED_REPLY = re.compile(r"\s*(?:\ufeff\s*)?```[ \t]*(?i:python3?|py)?\s*\n(.*?)\r?\n```\s*", re.S)
 
 
 def unfence(text):

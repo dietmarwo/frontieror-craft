@@ -168,7 +168,8 @@ def after(bundle, result, installed, destination):
     payload = json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + "\n"
     with os.fdopen(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
         handle.write(payload)
-    return {"record_sha256": flow.sha(destination), "package_comparison": packages}
+    return {"record_sha256": flow.sha(destination), "package_comparison": packages,
+            **({"missing": sorted(info["missing"])} if "missing" in info else {})}
 
 
 def main():

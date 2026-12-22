@@ -146,6 +146,12 @@ def missing_reason(state, frozen):
     return (state["status"] + (": " + line if line else ""))[:200]
 
 
+def checked_floor(folder):
+    """A floor attempt that ran without an error row, so the task can still be packed."""
+    results = [flow.read(path) for path in sorted(folder.glob("floor-*/result.json"))]
+    return any(row["tests"] and all("error" not in case for case in row["tests"]) for row in results)
+
+
 def build(root, output, allow_missing=()):
     """Stage beside the destination. Publish only a complete independent replay.
 
@@ -165,9 +171,12 @@ def build(root, output, allow_missing=()):
         require(len(set(allow_missing)) == len(allow_missing), "Name each --allow-missing slug only once")
         for slug in allow_missing:
             require(slug in decisions and (frozen / "inputs" / slug / "task.json").is_file(),
-                    f"--allow-missing {slug}: no such input task, check the spelling under inputs/")
+                    f"--allow-missing {slug}: no such input task, check the spelling and the folders under inputs/")
             require(not (frozen / "automation" / slug / "selected.json").exists(),
                     f"--allow-missing {slug}: this task has a selection, remove the option to pack it")
+            require(not checked_floor(frozen / "automation" / slug),
+                    f"--allow-missing {slug}: this task has a checked floor, use run --floor-only to pack it. "
+                    f"To leave it out all the same, first move automation/{slug} out of the workspace")
         require(len(allow_missing) < len(decisions), "Nothing to pack, select at least one task first")
         missing = {}
         for slug, state in decisions.items():
@@ -175,10 +184,17 @@ def build(root, output, allow_missing=()):
             if slug in allow_missing:
                 missing[slug] = missing_reason(state, frozen)
                 continue
-            advice = (f"Its selection no longer verifies: restore the records, or move automation/{slug}/selected.json "
-                      "aside and add" if (folder / "selected.json").exists() else "To upload without it, add")
-            require(state["status"] == "selected",
-                    f"{slug}: missing selection, {state}. {advice} --allow-missing {slug}")
+            if state["status"] != "selected":
+                if not (frozen / "inputs" / slug / "task.json").is_file():
+                    advice = f"inputs/{slug} has no task.json, move it out of inputs/ if it is no problem"
+                elif (folder / "selected.json").exists():
+                    advice = ("Its selection no longer verifies: restore the changed files, or move "
+                              f"automation/{slug} out of the workspace and run the task again")
+                elif checked_floor(folder):
+                    advice = "It has a checked floor: use run --floor-only to pack that"
+                else:
+                    advice = f"To upload without it, add --allow-missing {slug}"
+                raise ValueError(f"{slug}: missing selection, {state}. {advice}")
             trial = folder / state["selected"]
             result = flow.read(trial / "result.json")
             source = frozen / "generation" / (slug + ".py")

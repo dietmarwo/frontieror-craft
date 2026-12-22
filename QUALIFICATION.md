@@ -24,15 +24,15 @@ For each affected file measure 20 cold trials on two CPUs with competing load. R
 
 ## When a problem is not ready
 
-A problem which is missing from the archive scores zero, so a checked floor is always the better choice. Work in this order.
+A problem which is missing from the archive scores zero, so a checked floor is always the better choice. Work in this order. Set `work` to the prepared workspace and `bundle` to a new directory outside its `inputs` and `automation` folders.
 
-Stop improving and keep what passes. `--floor-only` selects the passing floor of every task which has no selection yet. Existing selections stay.
+Stop improving and keep what passes. `--floor-only` selects the passing floor of every task which has no selection yet. Existing selections stay. A selection is final in its workspace, so prepare a second workspace from the same inputs and configuration for further improvement. Its first requests have the same IDs, and the recorded floor replies can be used again.
 
 ```sh
 python -B framework/auto.py --root "$work" run --floor-only
 ```
 
-If a task still has no checked floor, build without it. Repeat the option per task. Without it, `build` refuses and names the task.
+If a task still has no checked floor, build without it. Repeat the option per task. Without it, `build` refuses and names the task. A task with a checked floor cannot be left out this way.
 
 ```sh
 python -B framework/auto.py --root "$work" build "$bundle" --allow-missing SLUG
@@ -53,7 +53,7 @@ An archive with left-out tasks goes through the portal dashboard, which asks to 
 python -B framework/qualification.py receipt "$bundle" entry.json installed.txt receipt.json
 ```
 
-A later upload can add the task: once it has a selection, build a fresh bundle without the option.
+A later upload can add the task: once it has a selection, build a fresh bundle without the option. If its attempts are used up, move `automation/SLUG` out of the workspace and run again. The task then starts from its first request.
 
 ## Optional shorter ten-second limits
 
