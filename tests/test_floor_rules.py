@@ -268,6 +268,34 @@ class TryModule(Temporary):
         self.assertIn("FileNotFoundError", self.command(ALGORITHM, self.tmp / "none.json", expected=2)[1])
         self.assertIn("positive limit", self.command(ALGORITHM, None, "--limit", "0", expected=2)[1])
 
+    def test_source_rules_of_a_recorded_reply(self):
+        for module, message in ((ALGORITHM.replace("publish):", "publish, extra=None):"), "Expected improve"),
+                                (ALGORITHM + "\ndef floor(instance):\n    pass\n", "Expected one top-level"),
+                                ("publish({})\n", "Expected one top-level"), ("def floor(:\n", "Invalid Python source")):
+            self.assertIn(message, self.command(module, expected=2)[1])
+        unused = ALGORITHM + "\nif not True:\n    import pytest\n"
+        self.command(unused)
+        workflow.save(self.root / "automation/toy/plan.json", {"packages": ["numpy"]})
+        self.assertIn("Undeclared dependency: pytest", self.command(unused, expected=2)[1])
+
+    def test_task_settings_reach_the_trials(self):
+        base = self.input.parent
+        task = flow.read(base / "task.json")
+        (base / "data").mkdir()
+        (base / "data/rule.txt").write_text("one.json")
+        # This checker needs its asset and the public file name.
+        text = CHECKER.replace("def main():\n", "def main():\n    import sys\n    assert Path(sys.argv[sys.argv.index("
+                               "'--instance_path') + 1]).name == Path(__file__).with_name('data').joinpath('rule.txt')"
+                               ".read_text()\n", 1)
+        (base / "checker.py").write_text(text)
+        workflow.save(base / "task.json", {**task, "checker_assets": ["data/rule.txt"], "limits": {"one.json": 20}})
+        result, _ = self.command(ALGORITHM)
+        self.assertEqual([row["limit_s"] for row in result["trials"]], [2, 10, 20])
+        (base / "checker.py").write_text(CHECKER)
+        workflow.save(base / "task.json", {**task, "stage1_floor_only": True})
+        result, _ = self.command(ALGORITHM)
+        self.assertEqual([row["trial"] for row in result["trials"]], ["floor", "full"])
+
     def test_module_sees_neither_keys_nor_the_original_input(self):
         module = ALGORITHM.replace("def floor(instance):\n", "def floor(instance):\n"
             "    import os, sys\n    print(os.environ.get('OPENROUTER_API_KEY'), file=sys.stderr)\n"

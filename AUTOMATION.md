@@ -37,7 +37,7 @@ python -B framework/auto.py --root "$work" record roster REQUEST_ID /path/to/rep
 python -B framework/auto.py --root "$work" run
 ```
 
-   A model that can run code should test its module before the reply is recorded. This command runs the real floor and full trials on one instance, in a temporary copy. It uses no attempt and leaves no record. The instance can be a public case or generated input. `--limit` replaces the limit of the task.
+   A model that can run code should test its module before the reply is recorded. This command runs the real floor and full trials on one instance, in a temporary copy. It uses no attempt and leaves no record. The instance can be a public case or generated input. Your own input runs at the general limit of the task. Use `--limit` to replace it, for example with the shortest limit when instances have different ones.
 
 ```sh
 python -B framework/try_module.py --root "$work" roster /path/to/reply.py /path/to/instance.json

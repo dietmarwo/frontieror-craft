@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 import flow
+import requests_auto
 from round import assemble_task, case, require, task_paths
 
 ERRORS = (ValueError, OSError, KeyError, TypeError, SyntaxError, OverflowError)
@@ -29,27 +30,34 @@ def run(root, slug, module, instance, limit=None):
         limit = task.get("limits", {}).get(instance.name, task["seconds"])
     require(limit > 0, "Use a positive limit")
     size = instance.stat().st_size
-    trials = [("floor", flow.floor_trial_seconds(limit, size))]
-    if not flow.stage1_floor_only(task):
-        trials += [("candidate", seconds) for seconds in flow.trial_limits(limit, size)]
+    trials = [("floor", flow.floor_trial_seconds(limit, size)),
+              *(("candidate", seconds) for seconds in flow.trial_limits(limit, size))]
+    module_text = flow.unfence(module.read_bytes().decode("utf8"))
+    requests_auto.validate_source(module_text)
+    plan = root / "automation" / slug / "plan.json"
+    if plan.is_file():
+        requests_auto.check_imports(module_text, flow.read(plan)["packages"])
+    # A checker may read the file name. Only a clash with the task's own files needs another one.
+    files = {"task.json", checker, *task.get("checker_assets", [])}
+    name = f"tried-{instance.name}" if instance.name in files else instance.name
     rows = []
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
         copy = work / "inputs" / slug
         copy.mkdir(parents=True)
-        for name in ("task.json", checker, *task.get("checker_assets", [])):
-            (copy / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(base / name, copy / name)
-        shutil.copyfile(instance, copy / "tried-instance.json")
+        for needed in sorted(files):
+            (copy / needed).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(base / needed, copy / needed)
+        shutil.copyfile(instance, copy / name)
         source = work / "module.py"
-        source.write_bytes(flow.unfence(module.read_bytes().decode("utf8")).encode())
+        source.write_bytes(module_text.encode())
         target = work / "algorithms" / slug / "solve.py"
         target.parent.mkdir(parents=True)
         assemble_task(source, task, copy, target)
         for cause, seconds in trials:
             row = {"trial": "floor" if cause == "floor" else "full", "limit_s": seconds}
             try:
-                done = case(work, slug, "tried-instance.json", seconds, checker, cause,
+                done = case(work, slug, name, seconds, checker, cause,
                             deployed=(root / "automation/deployment.json").is_file())
                 row.update({key: done[key] for key in ("elapsed_s", "objective", "error") if key in done})
                 row["log"] = done["log"]

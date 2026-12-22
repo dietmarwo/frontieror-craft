@@ -377,6 +377,26 @@ def validate_source(source: str) -> None:
             raise ValueError(f"Expected {name}({', '.join(expected)})")
 
 
+def check_imports(source: str, packages: list[str]) -> None:
+    """Refuse a module that imports a package which the request does not permit."""
+    # This catches ordinary dependency mistakes. Dynamic imports still need
+    # a trial in the declared environment. This is not code isolation.
+    allowed = {name.replace("-", "_") for name in package_declarations(packages)}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                raise ValueError("Solver must be standalone")
+            modules = [node.module]
+        else:
+            continue
+        for module in modules:
+            key = module.split(".")[0]
+            if key not in sys.stdlib_module_names and key not in allowed:
+                raise ValueError(f"Undeclared dependency: {key}")
+
+
 def parse_reply(request: dict, reply: dict) -> tuple[str, str]:
     """Verify the strict reply envelope and return the unchanged source."""
     request_id = request.get("request_id")
@@ -391,20 +411,5 @@ def parse_reply(request: dict, reply: dict) -> tuple[str, str]:
     if not isinstance(model, str) or not model.strip() or not model.isprintable():
         raise ValueError("Reply model must be a nonempty printable label")
     validate_source(source)
-    # This catches ordinary dependency mistakes. Dynamic imports still need
-    # a trial in the declared environment. This is not code isolation.
-    allowed = {name.replace("-", "_") for name in package_declarations(request["packages"])}
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import):
-            modules = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                raise ValueError("Solver must be standalone")
-            modules = [node.module]
-        else:
-            continue
-        for module in modules:
-            key = module.split(".")[0]
-            if key not in sys.stdlib_module_names and key not in allowed:
-                raise ValueError(f"Undeclared dependency: {key}")
+    check_imports(source, request["packages"])
     return model, source
