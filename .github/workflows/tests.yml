@@ -127,7 +127,8 @@ jobs:
         with:
           python-version: '3.12'
       - name: Optional optimizer for Gen-D and Gen-F
-        run: python -m pip install --only-binary=:all: fcmaes==2.4.0 numpy==2.5.5 scipy==1.18.1
+        run: |
+          python -m pip install --only-binary=:all: fcmaes==2.4.0 numpy==2.5.5 scipy==1.18.1
       - name: Instance search with every arm
         env:
           OMP_NUM_THREADS: '1'
