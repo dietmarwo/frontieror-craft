@@ -382,6 +382,29 @@ class Hardening(Base):
         with self.assertRaisesRegex(ValueError, "overlaps"):
             freeze(self.archive, path, self.root / "no", path, [31001], 60)
 
+    def test_no_family_may_confirm_on_any_search_parent(self):
+        path = self.toy("parents.py", TOY.replace('{"family": family,', '{"parent": parent, "family": family,'))
+        self.cfg.update(families=["a", "b"] * 4, parents={"a": 1, "b": 2})
+        self.launch(path)
+        # The other family's draw gives an input absent from the history: only the parent check stops it.
+        for parent in (1, 2):
+            with self.subTest(parent=parent), self.assertRaisesRegex(ValueError, "parent already used"):
+                freeze(self.archive, path, self.root / "no", path, [parent], 60)
+
+    def test_storage_failure_stops_the_run(self):
+        from unittest.mock import patch
+
+        real = search.write
+
+        def full(path, value):
+            if path.name == "input.json":
+                raise OSError("no space left")
+            real(path, value)
+
+        with patch.object(search, "write", full), self.assertRaisesRegex(OSError, "no space"):
+            self.launch()
+        self.assertFalse((self.archive / "archive.json").exists())
+
     def test_cli_errors_without_traceback(self):
         import subprocess
 
