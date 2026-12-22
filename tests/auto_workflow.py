@@ -142,7 +142,7 @@ candidate = "mock-candidate"
         adapter = providers.hosted(self.root, config, fake)
         for _ in range(2):
             report = auto.batch(self.root, settings, provider=adapter)
-            self.assertEqual(report["open"]["winner"], "floor")
+            self.assertEqual(report["open"]["winner"], "candidate")
         self.assertEqual(calls, ["mock-floor", "mock-candidate"])
         self.assertEqual(providers.spending(self.root / "automation/open", False), 0.2)
         self.model_task("extra")
