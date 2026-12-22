@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -212,37 +213,66 @@ class Failures(Temporary):
         self.assertEqual(flow.solver_exception(head + frame.format(3) + "ValueError: 1\n\nDuring handling\n\n"
                                                + head + frame.format(7) + frame.format(9) + "highspy.Error: 4711\n"),
                          "; solver raised highspy.Error at module line 9")
+        # The type line comes first. A line of the message is never taken for a type.
+        local = head + frame.format(3) + "floor.<locals>.Infeasible: first\nSECRET_NOTE\n"
+        self.assertEqual(flow.solver_exception(local), "")
         for other in ("", "ValueError: no trace", head + '  File "x.py", line 3, in f\nValueError: outside\n',
                       head + frame.format(3)):
             self.assertEqual(flow.solver_exception(other), "")
 
 
 class TryModule(Temporary):
-    def command(self, module, instance, *options, expected=0):
+    def setUp(self):
+        super().setUp()
+        self.input = make_task(self.root, seconds=10) / "one.json"
+
+    def command(self, module, instance=None, *options, expected=0):
         source = self.tmp / "module.py"
         source.write_text(module)
-        before = sorted(self.root.rglob("*"))
+        before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
         done = subprocess.run([sys.executable, "-B", Path(flow.__file__).with_name("try_module.py"), "--root", self.root,
-                               "--limit", "10", *options, "toy", source, instance], capture_output=True, text=True)
+                               *options, "toy", source, instance or self.input], capture_output=True, text=True,
+                              env={**os.environ, "OPENROUTER_API_KEY": "secret 4711"})
         self.assertEqual(done.returncode, expected, done.stdout + done.stderr)
-        self.assertEqual(sorted(self.root.rglob("*")), before)
+        self.assertEqual({path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}, before)
+        self.assertNotIn("secret 4711", done.stdout + done.stderr)
         return json.loads(done.stdout) if done.stdout else None, done.stderr
 
-    def test_production_run_without_a_record(self):
-        base = make_task(self.root, seconds=10)
+    def errors(self, module, *options):
+        result, _ = self.command(module, None, *options, expected=1)
+        self.assertIs(result["ok"], False)
+        return [(row["trial"], row["error"].partition(": ")[2]) for row in result["trials"] if "error" in row]
+
+    def test_same_trials_as_a_round(self):
         own = self.tmp / "own.json"
         own.write_text('{"value": 9}')
-        for path, value in ((base / "one.json", 7), (own, 9)):
-            result, log = self.command(ALGORITHM, path)
-            self.assertEqual((result["ok"], result["feasible"], result["objective"]), (True, True, value))
+        for path, value in ((None, 7), (own, 9)):
+            result, log = self.command("```python\n" + ALGORITHM + "```\n", path)
+            self.assertIs(result["ok"], True)
+            self.assertEqual([(row["trial"], row["limit_s"], row["objective"]) for row in result["trials"]],
+                             [("floor", 1, value), ("full", 10, value)])
             self.assertIn('"event": "child_exit"', log)
-        # The wrapper passes a time as start. A module which expects an answer fails here, as on the portal.
-        wrong = ALGORITHM.replace('    prove("The only permitted answer has the input value.")', "    start.get(1)")
-        result, log = self.command(wrong, own)
-        self.assertIn("AttributeError", log)
-        result, _ = self.command(ALGORITHM.replace('instance["value"]}', 'instance["other"]}', 1), own, expected=1)
-        self.assertEqual((result["ok"], result["feasible"]), (False, None))
+            self.assertNotIn('"event": "published"', log)
+        result, _ = self.command(ALGORITHM, None, "--limit", "20")
+        self.assertEqual([row["limit_s"] for row in result["trials"]], [2, 10, 20])
+
+    def test_failures(self):
+        body = '    prove("The only permitted answer has the input value.")'
+        # The wrapper passes a time as start. Expecting an answer there crashes after the floor was published.
+        self.assertEqual(self.errors(ALGORITHM.replace(body, "    start.get(1)")), [
+            ("full", "abnormal worker exit or recovery; solver raised AttributeError at module line 9")])
+        late = ALGORITHM.replace("    return {", "    import time; time.sleep(1.5)\n    return {", 1)
+        self.assertEqual(self.errors(late), [("floor", "timeout after 1 s")])
+        self.assertEqual([trial for trial, _ in self.errors(ALGORITHM.replace('instance["value"]}', 'instance["x"]}', 1))],
+                         ["floor", "full"])
         self.assertIn("FileNotFoundError", self.command(ALGORITHM, self.tmp / "none.json", expected=2)[1])
+        self.assertIn("positive limit", self.command(ALGORITHM, None, "--limit", "0", expected=2)[1])
+
+    def test_module_sees_neither_keys_nor_the_original_input(self):
+        module = ALGORITHM.replace("def floor(instance):\n", "def floor(instance):\n"
+            "    import os, sys\n    print(os.environ.get('OPENROUTER_API_KEY'), file=sys.stderr)\n"
+            "    open(sys.argv[sys.argv.index('--instance') + 1], 'a').write(' ')\n", 1)
+        self.assertEqual({error for _, error in self.errors(module)}, {"modified input"})
 
 
 class Fences(unittest.TestCase):

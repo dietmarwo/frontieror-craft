@@ -37,10 +37,10 @@ python -B framework/auto.py --root "$work" record roster REQUEST_ID /path/to/rep
 python -B framework/auto.py --root "$work" run
 ```
 
-   A model that can run code should test its module in the real wrapper before the reply is recorded. This uses no attempt and leaves no record. The instance can be a public case or generated input.
+   A model that can run code should test its module before the reply is recorded. This command runs the real floor and full trials on one instance, in a temporary copy. It uses no attempt and leaves no record. The instance can be a public case or generated input. `--limit` replaces the limit of the task.
 
 ```sh
-python -B framework/try_module.py --root "$work" roster /path/to/reply.py /path/to/instance.json --limit 60
+python -B framework/try_module.py --root "$work" roster /path/to/reply.py /path/to/instance.json
 ```
 
 3. Repeat for the candidate or a repair. Independent tasks can be answered in any order. A candidate request includes the passing floor. Diagnostics contain a bounded summary of the latest failure. For an uncaught exception they name its type and the line in the module, never its text. The default allows two attempts per stage, with a configurable range of one to five. The first passing candidate ends the improvement stage. A failed candidate cannot displace a verified floor. To finalize remaining tasks using only their passing floor, use `run --floor-only`. Existing selections stay fixed. A failed floor blocks its task.

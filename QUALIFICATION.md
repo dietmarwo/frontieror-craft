@@ -26,7 +26,7 @@ For each affected file measure 20 cold trials on two CPUs with competing load. R
 
 A problem which is missing from the archive scores zero, so a checked floor is always the better choice. Work in this order. Set `work` to the prepared workspace and `bundle` to a new directory outside its `inputs` and `automation` folders.
 
-Stop improving and keep what passes. `--floor-only` selects the passing floor of every task which has no selection yet. Existing selections stay. `run` never replaces a selection, so prepare a second workspace from the same inputs, configuration and round number for further improvement. Its first requests have the same IDs, and the recorded floor replies can be used again.
+Stop improving and keep what passes. `--floor-only` selects the passing floor of every task which has no selection yet. Existing selections stay. If a candidate is selected and its stress audit is not ready, move `automation/SLUG/selected.json` out of the workspace first: the same command then selects the floor. `run` never replaces a selection, so prepare a second workspace from the same inputs, configuration and round number for further improvement. Its first requests have the same IDs, and the recorded floor replies can be used again.
 
 ```sh
 python -B framework/auto.py --root "$work" run --floor-only

@@ -63,8 +63,8 @@ IMPORT_POLICY = (
 MODULE_POLICY = (
     " start is a time and never the floor's answer. floor and improve run in one process, so keep that answer"
     " in a module variable if improve needs it. If floor has found no feasible answer in its time, it must keep"
-    " searching until remaining_time() is nearly used, because an infeasible answer from floor ends the run"
-    " without a result. Compute objective_value exactly as the checker does, in the same order of summation,"
+    " searching until about 80% of the first remaining_time() is used, because an infeasible answer from floor"
+    " fails the run. Compute objective_value exactly as the checker does, in the same order of summation,"
     " because any difference costs a second checker run. No exception in improve may end the process."
 )
 SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY + IMPORT_POLICY

@@ -350,8 +350,9 @@ def solver_exception(log):
     start = log.rfind("Traceback (most recent call last):")
     trace = log[start:] if start >= 0 else ""
     frames = GENERATED_FRAME.findall(trace)
-    raised = next((m.group(1) for m in map(RAISED.match, trace.splitlines()[1:]) if m), None)
-    return f"; solver raised {raised} at module line {frames[-1]}" if frames and raised else ""
+    # The first line without indentation holds the type. Later lines belong to the message.
+    raised = RAISED.match(next((line for line in trace.splitlines()[1:] if line and line[0] != " "), ""))
+    return f"; solver raised {raised.group(1)} at module line {frames[-1]}" if frames and raised else ""
 
 
 class ProcessExit(ValueError):
