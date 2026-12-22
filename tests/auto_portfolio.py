@@ -540,6 +540,13 @@ class PortfolioTests(unittest.TestCase):
         for skipped in ('0.40.0', '0.42.1', '0.43.0'):
             self.assertEqual(candidate_guides(plan, ['lp-ip-craft==' + skipped]), [])
 
+    def test_lp_ip_strategies_only_at_listed_pins(self):
+        clique = {**profile('graph', 'clique'), 'objective': 'maximize'}
+        for pin in ('0.37.0', '0.38.0', '0.39.0', '0.41.0', '0.42.0', '0.44.0'):
+            self.assertEqual(select(clique, ['lp-ip-craft==' + pin], 60)['primary']['id'], 'binary-clique', pin)
+        for pin in ('0.36.0', '0.39.1', '0.40.0', '0.43.0', '0.44.1'):
+            self.assertEqual(backends(select(clique, ['lp-ip-craft==' + pin], 60)), ['python'], pin)
+
     def test_specialized_eligibility_requires_the_model_and_objective(self):
         packages = ['vrp-craft==0.4.0', 'scheduling-craft==0.1.0a4', 'lp-ip-craft==0.37.0', 'highspy']
         near_misses = (

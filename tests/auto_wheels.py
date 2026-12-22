@@ -24,6 +24,9 @@ def box(objective, upper, *, sense="minimize"):
                     upper=upper, kinds=["continuous"] * len(objective),
                     row_lower=[], row_upper=[], indptr=[0], indices=[], values=[])
 
+# Releases with the colouring and sparse clique modes.
+COLOURING = version("lp-ip-craft") in ("0.39.0", "0.41.0", "0.42.0", "0.44.0")
+
 
 class WheelSmoke(unittest.TestCase):
     @unittest.skipUnless(version("vrp-craft") in ("0.6.0", "0.6.1", "0.6.2", "0.7.0"),
@@ -188,7 +191,7 @@ class WheelSmoke(unittest.TestCase):
                          [4, 4])
         self.assertEqual(result.objective, 2)
 
-    @unittest.skipUnless(version("lp-ip-craft") in ("0.39.0", "0.41.0", "0.42.0", "0.44.0"),
+    @unittest.skipUnless(COLOURING,
                          "colouring and sparse cliques start at 0.39.0")
     def test_colouring_and_sparse_clique(self):
         # The calls that the 0.39.0 binary-assignment and binary-clique guides describe.
@@ -213,7 +216,7 @@ class WheelSmoke(unittest.TestCase):
         self.assertNotEqual(heuristic.stop_reason, "proved")
         self.assertEqual(weighted.check(heuristic.selected_ids), heuristic.objective)
 
-    @unittest.skipUnless(version("lp-ip-craft") in ("0.39.0", "0.41.0", "0.42.0", "0.44.0"), "colouring starts at 0.39.0")
+    @unittest.skipUnless(COLOURING, "colouring starts at 0.39.0")
     def test_graph_colouring_guide_steps(self):
         # The steps of the graph-colouring guide on string vertex IDs with duplicate edges.
         import random
@@ -748,6 +751,16 @@ WEAK_TRIPS = [{"vehicle": 0, "departure": 0, "route": 1, "board": [1, 0]},
 INSTALLED = (version("lp-ip-craft"), version("scheduling-craft"), version("vrp-craft"))
 STARTS = INSTALLED in (("0.42.0", "0.5.0", "0.7.0"), ("0.44.0", "0.5.0", "0.7.0"))
 HELPERS = STARTS or INSTALLED == ("0.41.0", "0.4.0", "0.7.0")
+CURRENT = dict(line.split("==") for line in
+               (Path(__file__).parent / "requirements-craft-current.txt").read_text().split())
+
+
+class CurrentPins(unittest.TestCase):
+    @unittest.skipUnless(INSTALLED == tuple(CURRENT[name] for name in ("lp-ip-craft", "scheduling-craft", "vrp-craft")),
+                         "another row of the matrix")
+    def test_current_pins_skip_nothing(self):
+        # A new pin that is missing in one of these gates would skip its tests silently.
+        self.assertTrue(STARTS and HELPERS and COLOURING)
 
 
 def perishable_check(instance, answer):

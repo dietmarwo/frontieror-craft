@@ -25,7 +25,7 @@ case "${1:-}" in
   # P41 and H41: the pins that were current from 19 to 20 December, which remain the fallback.
   P41) pins=requirements-craft-h41.txt; highs=1.15.1 ;;
   H41) pins=requirements-craft-h41.txt; highs=1.16.1 ;;
-  # C15 and C16: the current pins, the set installed on the competition portal on 22 December.
+  # C15 and C16: the current pins, installed on the competition portal on 22 December with HiGHS 1.15.1.
   C15) pins=requirements-craft-current.txt; highs=1.15.1 ;;
   C16) pins=requirements-craft-current.txt; highs=1.16.1 ;;
   *) echo "Usage: $0 {base|P37|P38|P39|P39B|P41|H37|H38|H39|H39B|H41|C15|C16}" >&2; exit 2 ;;
