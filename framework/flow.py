@@ -338,12 +338,28 @@ def group_size(pgid):
     return count
 
 
+GENERATED_FRAME = re.compile(r'^  File "<generated solver>", line (\d+), in ', re.M)
+RAISED = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]{0,60})(?::|$)")
+
+
+def solver_exception(log):
+    """Name the last uncaught exception of the generated module and its line, never its text.
+
+    The text can quote instance values, which a repair request must not repeat.
+    """
+    start = log.rfind("Traceback (most recent call last):")
+    trace = log[start:] if start >= 0 else ""
+    frames = GENERATED_FRAME.findall(trace)
+    raised = next((m.group(1) for m in map(RAISED.match, trace.splitlines()[1:]) if m), None)
+    return f"; solver raised {raised} at module line {frames[-1]}" if frames and raised else ""
+
+
 class ProcessExit(ValueError):
     """A completed command returned a nonzero exit code within its deadline."""
     def __init__(self, label, code, tail, stray):
         self.code = code
         self.stray = stray
-        super().__init__(f"{label}: exit code {code}" + (f"\n{tail}" if tail else ""))
+        super().__init__(f"{label}: exit code {code}{solver_exception(tail or '')}" + (f"\n{tail}" if tail else ""))
 
 
 def run_limited(args, cwd, seconds, label):

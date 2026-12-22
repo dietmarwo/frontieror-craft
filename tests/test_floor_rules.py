@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -149,8 +150,14 @@ class Coverage(Temporary):
 
 class Requests(Temporary):
     def test_small_inputs_keep_their_messages(self):
-        got = {key: flow.digest(value) for key, value in messages(self.root).items()}
-        self.assertEqual(got, SMALL_INPUT_MESSAGES)
+        # Apart from the module rules of the first rehearsal, which every current solver request carries once.
+        sent = messages(self.root)
+        rules = requests_auto.MODULE_POLICY
+        for key, value in sent.items():
+            self.assertEqual(sum(m["content"].count(rules) for m in value), int(key != "chat analyst"), key)
+        plain = {key: flow.digest([dict(m, content=m["content"].replace(rules, "")) for m in value])
+                 for key, value in sent.items()}
+        self.assertEqual(plain, SMALL_INPUT_MESSAGES)
 
     def test_large_inputs_state_the_floor_time(self):
         with patch.multiple(flow, FLOOR_FREE_BYTES=0, FLOOR_STEP_BYTES=1):
@@ -175,6 +182,67 @@ class Requests(Temporary):
 
     def test_one_limit_with_two_file_sizes_is_a_range(self):
         self.assertIn(": 1 to 9.05 s at the 60 s limit.", flow.floor_notice([[60, 1], [60, 9.05]]))
+
+
+class Failures(Temporary):
+    """A repair request names the kind and the line of an exception, and none of its text."""
+
+    def repair(self, module):
+        make_task(self.root, seconds=10)
+        source = self.tmp / "solve.py"
+        source.write_text(module)
+        rows = choose.evaluate(self.root, "toy", source)
+        return [d["error"] for d in requests_auto._diagnostics(automation.feedback(rows), ["one.json"])]
+
+    def test_exception_in_improve(self):
+        module = ALGORITHM.replace('    prove("The only permitted answer has the input value.")', '    return start.get("secret 4711")')
+        line = module.splitlines().index('    return start.get("secret 4711")') + 1
+        [error] = self.repair(module)
+        self.assertEqual(error, "The solver process ended with an error or needed a second floor run, "
+                                f"solver raised AttributeError at module line {line}")
+
+    def test_exception_in_floor(self):
+        module = 'def floor(instance):\n    raise KeyError("secret 4711")\n\ndef improve(instance, start, deadline, publish):\n    pass\n'
+        errors = self.repair(module)
+        self.assertEqual(set(errors), {"exit code 1, solver raised KeyError at module line 2"})
+
+    def test_only_the_last_exception_of_the_module(self):
+        frame = '  File "<generated solver>", line {}, in floor\n    x\n'
+        head = "Traceback (most recent call last):\n"
+        self.assertEqual(flow.solver_exception(head + frame.format(3) + "ValueError: 1\n\nDuring handling\n\n"
+                                               + head + frame.format(7) + frame.format(9) + "highspy.Error: 4711\n"),
+                         "; solver raised highspy.Error at module line 9")
+        for other in ("", "ValueError: no trace", head + '  File "x.py", line 3, in f\nValueError: outside\n',
+                      head + frame.format(3)):
+            self.assertEqual(flow.solver_exception(other), "")
+
+
+class TryModule(Temporary):
+    def command(self, module, instance, *options, expected=0):
+        source = self.tmp / "module.py"
+        source.write_text(module)
+        before = sorted(self.root.rglob("*"))
+        done = subprocess.run([sys.executable, "-B", Path(flow.__file__).with_name("try_module.py"), "--root", self.root,
+                               "--limit", "10", *options, "toy", source, instance], capture_output=True, text=True)
+        self.assertEqual(done.returncode, expected, done.stdout + done.stderr)
+        self.assertEqual(sorted(self.root.rglob("*")), before)
+        return json.loads(done.stdout) if done.stdout else None, done.stderr
+
+    def test_production_run_without_a_record(self):
+        base = make_task(self.root, seconds=10)
+        own = self.tmp / "own.json"
+        own.write_text('{"value": 9}')
+        for path, value in ((base / "one.json", 7), (own, 9)):
+            result, log = self.command(ALGORITHM, path)
+            self.assertEqual((result["ok"], result["feasible"], result["objective"]), (True, True, value))
+            self.assertIn('"event": "child_exit"', log)
+        # The wrapper passes a time as start. A module which expects an answer fails here, as on the portal.
+        wrong = ALGORITHM.replace('    prove("The only permitted answer has the input value.")', "    start.get(1)")
+        result, log = self.command(wrong, own)
+        self.assertIn("AttributeError", log)
+        result, _ = self.command(ALGORITHM.replace('instance["value"]}', 'instance["other"]}', 1), own, expected=1)
+        self.assertEqual((result["ok"], result["feasible"]), (False, None))
+        self.assertIn("FileNotFoundError", self.command(ALGORITHM, self.tmp / "none.json", expected=2)[1])
 
 
 class Fences(unittest.TestCase):
