@@ -1,0 +1,244 @@
+"""Floor time and trial limits for large inputs, and replies wrapped in a Markdown fence."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
+import auto
+import automation
+import choose
+import flow
+import requests_auto
+import round as workflow
+from round_replay import ALGORITHM, CHECKER
+
+
+def make_task(root, seconds=60, slug="toy"):
+    base = root / "inputs" / slug
+    workflow.save(base / "task.json", dict(slug=slug, statement="Copy the supplied value.",
+                  objective="maximize", checker="checker.py", instances=["one.json"], seconds=seconds))
+    workflow.save(base / "one.json", {"value": 7})
+    (base / "checker.py").write_text(CHECKER)
+    return base
+
+
+def messages(root):
+    """Every request text of both request paths for one fixed task."""
+    base = make_task(root)
+    decision, task, checker, instances, _ = automation.describe(root, "toy", [])
+    result = {}
+    for stage in ("floor", "candidate"):
+        built = requests_auto.build(task, checker, instances, decision["profile"], decision["portfolio"],
+                                    [], decision["files"], decision["framework"], stage, 1, "pass")
+        result["auto " + stage] = built["messages"]
+    for stage in ("analyst", "floor", "candidate"):
+        result["chat " + stage] = workflow.training_request(root, base.name, stage)["messages"]
+    return result
+
+
+def large_inputs():
+    """Every byte of an input counts as a further step, so tiny files act like very large ones."""
+    return patch.multiple(flow, FLOOR_FREE_BYTES=0, FLOOR_STEP_BYTES=1, SINGLE_TRIAL_BYTES=1)
+
+
+# Digests of messages(root) as the framework produced them before the floor time could depend on size.
+SMALL_INPUT_MESSAGES = {
+    "auto floor": "e2e985d2a11a3c1f705f910f08bf10fb72f2f292b1ee2a55fd83e3ef3a6b9573",
+    "auto candidate": "a72f3f00d8eec52e5de0d7b5df97870eae19497736dbf75f711acf23f71b1317",
+    "chat analyst": "26902c0e74487abdced650cc68ce3269ab4079b772889d7042d82e32ee0a90e0",
+    "chat floor": "dc3b2871772712b7616f8080ffc1c460c1f3af7909098f789b5347520e5f0a72",
+    "chat candidate": "e56e755191f1925c6f7997d97401fb94742568e8f90315f03df2ff3f1ed5a7b7",
+}
+
+
+class Temporary(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name)
+        self.root = self.tmp / "round"
+
+
+class Rules(unittest.TestCase):
+    def test_floor_seconds(self):
+        for limit, size, expected in (
+                (10, 0, 1), (10, 10_000_000, 1), (10, 10_999_999, 1), (10, 11_000_000, 1.05),
+                (10, 43_000_000, 2.65), (10, 90_000_000, 5), (10, 400_000_000, 5),
+                (60, 10_000_000, 1), (60, 171_000_000, 9.05), (60, 10**10, 30),
+                (300, 26_000_000, 1.8), (5, 10_000_000, .5), (5, 30_000_000, 1.5), (2, 10**9, 1.0)):
+            self.assertEqual(flow.floor_seconds(limit, size), expected, (limit, size))
+        for limit in (.5, 2, 10, 60, 300):
+            for size in (0, 9_999_999, 12_345_678, 10**9):
+                self.assertGreaterEqual(flow.floor_seconds(limit, size), min(1, .1 * limit))
+
+    def test_trial_limits(self):
+        for limit, size, expected in (
+                (60, 0, [10, 60]), (60, 99_999_999, [10, 60]), (60, 100_000_000, [60]),
+                (10, 5, [10]), (300, 400_000_000, [300]), (2, 0, [2, 10]), (2, 100_000_000, [2])):
+            self.assertEqual(flow.trial_limits(limit, size), expected, (limit, size))
+
+
+class Coverage(Temporary):
+    TASK = dict(slug="toy", instances=["a.json", "b.json"], seconds=60, objective="maximize",
+                checker="checker.py")
+
+    def rows(self, floors, full):
+        cases = [("floor", name, limit) for name, limit in floors] + [("full", *case) for case in full]
+        return [dict(phase=phase, instance=name, limit=limit, objective=1, independent_checker=True)
+                for phase, name, limit in cases]
+
+    def test_choose_expects_coverage_by_size(self):
+        sizes = {"a.json": 100_000_000, "b.json": 5}
+        large = self.rows([("a.json", 5.5), ("b.json", 1)], [("a.json", 60), ("b.json", 10), ("b.json", 60)])
+        small = self.rows([("a.json", 1), ("b.json", 1)],
+                          [(name, limit) for name in ("a.json", "b.json") for limit in (10, 60)])
+        winner = lambda rows, **kw: choose.choose(self.TASK, {"floor": rows}, **kw)["winner"]
+        self.assertEqual(winner(large, sizes=sizes), "floor")
+        self.assertEqual(winner(small), "floor")
+        self.assertIsNone(winner(large))
+        self.assertIsNone(winner(small, sizes=sizes))
+
+    def test_trials_give_the_longer_floor_time_and_drop_the_short_run(self):
+        base = make_task(self.root, seconds=20)
+        source = self.tmp / "solve.py"
+        # A floor which needs 1.3 s misses the one second rule.
+        source.write_text("import time\n" + ALGORITHM.replace(
+            '    return {"objective_value"', '    time.sleep(1.3)\n    return {"objective_value"', 1))
+        shape = lambda rows: [(r["phase"], r["limit"], "error" in r) for r in rows]
+        rows = choose.evaluate(self.root, "toy", source)
+        self.assertEqual(shape(rows), [("floor", 1, True), ("full", 10, False), ("full", 20, False)])
+        with large_inputs():
+            rows = choose.evaluate(self.root, "toy", source)
+            self.assertEqual(shape(rows), [("floor", 1.85, False), ("full", 20, False)], rows)
+            task = flow.read(base / "task.json")
+            sizes = flow.input_sizes(base, task)
+            self.assertEqual(sizes, {"one.json": (base / "one.json").stat().st_size})
+            self.assertEqual(choose.choose(task, {"floor": rows}, sizes=sizes)["winner"], "floor")
+            # A source which never reaches a trial reports the same cases.
+            source.write_text("pass")
+            self.assertEqual(shape(choose.evaluate(self.root, "toy", source)),
+                             [("floor", 1.85, True), ("full", 20, True)])
+
+    def test_missing_input_stays_a_failed_trial(self):
+        base = make_task(self.root)
+        source = self.tmp / "solve.py"
+        source.write_text(ALGORITHM)
+        (base / "one.json").unlink()
+        rows = choose.evaluate(self.root, "toy", source)
+        self.assertEqual({(r["phase"], r["limit"]) for r in rows}, {("floor", 1), ("full", 10), ("full", 60)})
+        self.assertTrue(all("error" in r for r in rows))
+
+
+class Requests(Temporary):
+    def test_small_inputs_keep_their_messages(self):
+        got = {key: flow.digest(value) for key, value in messages(self.root).items()}
+        self.assertEqual(got, SMALL_INPUT_MESSAGES)
+
+    def test_large_inputs_state_the_floor_time(self):
+        with patch.multiple(flow, FLOOR_FREE_BYTES=0, FLOOR_STEP_BYTES=1):
+            sent = messages(self.root)
+            decision = automation.describe(self.root, "toy", [])[0]
+        self.assertEqual(decision["profile"]["floor_seconds"], [[60, 1.85]])
+        self.assertEqual(flow.digest(sent.pop("chat analyst")), SMALL_INPUT_MESSAGES["chat analyst"])
+        for key, value in sent.items():
+            text = " ".join(m["content"] for m in value).replace("\\n", " ").replace("\n", " ")
+            self.assertIn("1.85 s at the 60 s limit", text, key)
+            self.assertIn("reading and decoding the input file", text, key)
+            self.assertNotIn("ten percent", text, key)
+            self.assertNotIn("10 percent", text, key)
+
+    def test_one_limit_with_two_file_sizes_is_a_range(self):
+        self.assertIn(": 1 to 9.05 s at the 60 s limit.", flow.floor_notice([[60, 1], [60, 9.05]]))
+
+
+class Fences(unittest.TestCase):
+    def test_one_surrounding_fence_is_removed(self):
+        for reply, module in (
+                ("```python\nx = 1\n```", "x = 1"),
+                ("```PY\nx = 1\n```\n", "x = 1"),
+                ("```\nx = 1\n```", "x = 1"),
+                ("\ufeff\r\n```Python\r\nx = 1\r\ny = 2\r\n```\r\n", "x = 1\r\ny = 2"),
+                ("  \n\ufeff```python \n  \nx = 1\n```  \n\n", "x = 1"),
+                ('```python\nx = """\n```\ncode\n```\n"""\n```', 'x = """\n```\ncode\n```\n"""')):
+            self.assertEqual(flow.unfence(reply), module, repr(reply))
+
+    def test_everything_else_is_left_alone(self):
+        for reply in (
+                "x = 1\r\n", "\ufeffx = 1\n",
+                "Here it is:\n```python\nx = 1\n```",
+                "```python\nx = 1\n```\nThat is all.",
+                "```python\nx = 1\n```\n\n```python\ny = 2\n```",
+                "```\nx = 1\n```\nor\n```\ny = 2\n```",
+                "```json\n{}\n```", "```python3\nx = 1\n```", "````python\nx = 1\n````",
+                "```python\nx = 1", 'x = """\n```\n"""\n'):
+            self.assertEqual(flow.unfence(reply), reply, repr(reply))
+
+
+class Recording(Temporary):
+    def command(self, *args, expected=0):
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            status = auto.main(["--root", str(self.root), *map(str, args)])
+        self.assertEqual(status, expected, stream.getvalue())
+        text = stream.getvalue()
+        # A build prints preflight lines ahead of its receipt.
+        return json.loads(text[max(0, text.find("\n{\n")):])
+
+    def record(self, data):
+        state = self.command("run", expected=2)["toy"]
+        reply = self.tmp / "reply.txt"
+        reply.write_bytes(data)
+        result = self.command("record", "toy", state["request_id"], reply, "--model", "test")
+        return result, (self.root / state["request"]).parent
+
+    def test_fenced_reply_and_large_input_build_and_verify(self):
+        make_task(self.root)
+        raw = ("\ufeff```python\r\n" + ALGORITHM.replace("\n", "\r\n") + "```\r\n").encode()
+        with large_inputs():
+            result, folder = self.record(raw)
+            self.assertIs(result["fence_removed"], True)
+            self.assertEqual((folder / "reply.raw").read_bytes(), raw)
+            stored = flow.read(folder / "reply.json")
+            self.assertEqual(sorted(stored), ["model", "request_id", "source"])
+            self.assertEqual(stored["source"], ALGORITHM.rstrip("\n").replace("\n", "\r\n"))
+            plain = ALGORITHM.replace("\n", "\r\n").encode()
+            result, second = self.record(plain)
+            self.assertNotIn("fence_removed", result)
+            self.assertFalse((second / "reply.raw").exists())
+            self.assertEqual(flow.read(second / "reply.json")["source"].encode(), plain)
+            self.assertIn("s at the 60 s limit", flow.read(second / "request.json")["messages"][1]["content"])
+            self.assertEqual(self.command("run")["toy"]["status"], "selected")
+            output = self.tmp / "bundle"
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.command("build", output)
+            self.assertEqual(auto.verify(output)["status"], "verified")
+            checks = flow.read(output / "replay/preflight.json")["problems"]["toy"]
+            self.assertEqual([row["limit"] for row in checks], [60])
+            kept = output / "frozen" / folder.relative_to(self.root) / "reply.raw"
+            self.assertEqual(kept.read_bytes(), raw)
+            kept.write_bytes(raw + b" ")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                auto.verify(output)
+
+    def test_chat_record_and_hosted_call(self):
+        make_task(self.root, seconds=10)
+        request = self.tmp / "request.json"
+        workflow.save(request, workflow.training_request(self.root, "toy", "floor"))
+        reply = self.tmp / "reply.py"
+        reply.write_bytes(("\ufeff```PY\r\n" + ALGORITHM.replace("\n", "\r\n") + "```").encode())
+        output = workflow.record_chat(self.root, request, reply, "test")
+        self.assertEqual((output / "solve.py").read_text(), ALGORITHM.rstrip("\n"))
+        sender = lambda payload: {"choices": [{"message": {"content": "```Python\n" + ALGORITHM + "```"}}],
+                                  "usage": {"cost": .01}}
+        target = self.tmp / "call/solve.py"
+        workflow.model_call(request, target, "test", .1, .05, sender)
+        self.assertEqual(target.read_text(), ALGORITHM.rstrip("\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

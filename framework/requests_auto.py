@@ -80,6 +80,9 @@ explicitly permitted third-party packages. Keep imports and module setup cheap.
 Use no network, extra files, embedded answers or checker calls. The supervisor
 handles I/O and the published checker independently verifies the result."""
 
+# The floor time in SYSTEM, replaced for large inputs.
+SYSTEM_FLOOR_TIME = "smaller of one second or ten percent of each official limit"
+
 STAGES = {
     "floor": ("Implement a fast feasible constructor using only the standard library for every valid input. "
               "Prioritize robust feasibility within the floor budget. improve may return immediately."),
@@ -289,6 +292,9 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         if "worker_policy" in context and seconds == 10:
             context["worker_policy"]["latest_search_cutoff_from_start_s"] = 5.6
     system = SYSTEM
+    if profile.get("floor_seconds"):
+        system = system.replace(SYSTEM_FLOOR_TIME, "floor time which the user message states for its official limit")
+        context["instruction"] += flow.floor_notice(profile["floor_seconds"])
     if local_checker:
         system = system.replace("the published checker", "a separate local checker")
         context["instruction"] = context["instruction"].replace(

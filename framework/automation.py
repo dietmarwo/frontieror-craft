@@ -87,6 +87,9 @@ def describe(root, slug, packages):
     large = flow.large_short_input(root / "inputs" / slug, task)
     if large:
         profile["large_short_input_bytes"] = large
+    budgets = flow.floor_budgets(root / "inputs" / slug, task)
+    if budgets:
+        profile["floor_seconds"] = budgets
     strategies = portfolio.select(profile, packages, seconds) if seconds is not None else None
     if strategies is not None:
         guide_policy.resolve(strategies)
@@ -188,6 +191,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
     alternatives = {}
     resources = local_checker.configured_resources(root) if local_checker.enabled(task) else None
     passed = {}
+    sizes = flow.input_sizes(root / "inputs" / slug, task)
     floor = None
     observations = []
     for stage in ("floor", "candidate"):
@@ -235,7 +239,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                 summary["checker_runtime"] = checker_intake.assessment(
                     observations, deployment["stage"], floor_only=stage1_floor)
             alternatives[stage] = rows
-            if choose.choose(task, {stage: rows}, resources=resources)["winner"] == stage:
+            if choose.choose(task, {stage: rows}, resources=resources, sizes=sizes)["winner"] == stage:
                 passed[stage] = here.name
                 if stage == "floor":
                     floor = (here / "source.py").read_bytes().decode("utf8")
@@ -244,7 +248,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
         if stage == "floor" and not passed:
             return dict(summary, status="failed", errors=failures)
     require(workflow.input_files(root, slug) == decision["files"], "Inputs changed during evaluation")
-    choice = choose.choose(task, alternatives, resources=resources)
+    choice = choose.choose(task, alternatives, resources=resources, sizes=sizes)
     winner = choice["winner"]
     require(winner in passed, "No complete checked alternative")
     selected = passed[winner]

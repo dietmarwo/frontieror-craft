@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -100,6 +101,79 @@ def large_short_input(base, task):
              if task.get("limits", {}).get(name, task["seconds"]) == 10 and plain_name(name))
     largest = max(sizes, default=0)
     return largest if largest >= LARGE_SHORT_BYTES else None
+
+
+# Floor trial and full trial rules. Reading a large file takes time that no solver can save,
+# so the floor time grows with the bytes on disk and very large inputs skip the extra 10 s trial.
+FLOOR_FREE_BYTES = 10_000_000
+FLOOR_STEP_BYTES = 1_000_000
+FLOOR_STEPS_PER_SECOND = 20
+SINGLE_TRIAL_BYTES = 100_000_000
+
+
+def floor_seconds(limit, size):
+    """Seconds for the floor trial: 0.05 s more per further MB above 10 MB, at most half the limit."""
+    base = min(1, .1 * limit)
+    steps = max(0, size - FLOOR_FREE_BYTES) // FLOOR_STEP_BYTES
+    if not steps:
+        return base
+    return min(.5 * limit, (base * FLOOR_STEPS_PER_SECOND + steps) / FLOOR_STEPS_PER_SECOND)
+
+
+def trial_limits(limit, size):
+    """Limits of the full trials: the official one and, below 100 MB, also 10 s."""
+    return [limit] if size >= SINGLE_TRIAL_BYTES else sorted({10, limit})
+
+
+def input_sizes(base, task):
+    """Bytes on disk per instance. A missing file keeps the small-input rules and fails its own trial."""
+    names = task.get("instances")
+    return {name: (base / name).stat().st_size for name in (names if isinstance(names, list) else ())
+            if plain_name(name) and (base / name).is_file()}
+
+
+def floor_budgets(base, task):
+    """Sorted [official limit, floor seconds] pairs, or None while every instance keeps the small-input rule."""
+    sizes = input_sizes(base, task)
+    pairs, changed = set(), False
+    for name in task["instances"]:
+        limit = task.get("limits", {}).get(name, task["seconds"])
+        seconds = floor_seconds(limit, sizes.get(name, 0))
+        changed = changed or seconds != floor_seconds(limit, 0)
+        pairs.add((limit, seconds))
+    return [list(pair) for pair in sorted(pairs)] if changed else None
+
+
+def floor_notice(budgets):
+    """Tell the model the floor time which the trial enforces, in place of the small-input rule."""
+    times = {}
+    for limit, seconds in budgets:
+        times.setdefault(limit, []).append(seconds)
+    listed = "; ".join(
+        f"{' to '.join(f'{s:g}' for s in sorted({min(v), max(v)}))} s at the {limit:g} s limit"
+        for limit, v in times.items())
+    return (" Large inputs change the floor time. floor must publish a feasible answer within these seconds,"
+            f" where a range means more time for a larger file: {listed}. They include process startup,"
+            " reading and decoding the input file and validating the answer.")
+
+
+# One Markdown fence around the whole reply, as chat interfaces often add.
+FENCED_REPLY = re.compile(r"\s*(?:\ufeff\s*)?```(?i:python|py)?\s*\n(.*?)\r?\n```\s*", re.S)
+
+
+def unfence(text):
+    """Return the module inside a single surrounding fence, else the text unchanged. No guessing."""
+    fenced = FENCED_REPLY.fullmatch(text)
+    if not fenced:
+        return text
+    module = fenced.group(1)
+    # A further fence line means several blocks, unless it sits inside a string of one valid module.
+    if re.search(r"^[ \t]*```", module, re.M):
+        try:
+            ast.parse(module)
+        except (SyntaxError, ValueError):
+            return text
+    return module
 
 
 def stage1_floor_only(task):
