@@ -76,6 +76,14 @@ class Rules(unittest.TestCase):
             for size in (0, 9_999_999, 12_345_678, 10**9):
                 self.assertGreaterEqual(flow.floor_seconds(limit, size), min(1, .1 * limit))
 
+    def test_floor_trial_seconds(self):
+        for limit, size, expected in ((10, 0, 1), (5, 0, .5), (20, 0, 2), (50, 0, 5), (60, 0, 5), (300, 0, 5),
+                                      (10, 43_000_000, 2.65), (10, 200_000_000, 5), (60, 43_000_000, 5),
+                                      (60, 171_000_000, 9.05), (300, 171_000_000, 9.05)):
+            self.assertAlmostEqual(flow.floor_trial_seconds(limit, size), expected, msg=(limit, size))
+            # The trial never fails a floor that keeps to the time in the request.
+            self.assertGreaterEqual(flow.floor_trial_seconds(limit, size), flow.floor_seconds(limit, size))
+
     def test_trial_limits(self):
         for limit, size, expected in (
                 (60, 0, [10, 60]), (60, 99_999_999, [10, 60]), (60, 100_000_000, [60]),
@@ -94,8 +102,8 @@ class Coverage(Temporary):
 
     def test_choose_expects_coverage_by_size(self):
         sizes = {"a.json": 100_000_000, "b.json": 5}
-        large = self.rows([("a.json", 5.5), ("b.json", 1)], [("a.json", 60), ("b.json", 10), ("b.json", 60)])
-        small = self.rows([("a.json", 1), ("b.json", 1)],
+        large = self.rows([("a.json", 5.5), ("b.json", 5)], [("a.json", 60), ("b.json", 10), ("b.json", 60)])
+        small = self.rows([("a.json", 5), ("b.json", 5)],
                           [(name, limit) for name in ("a.json", "b.json") for limit in (10, 60)])
         winner = lambda rows, **kw: choose.choose(self.TASK, {"floor": rows}, **kw)["winner"]
         self.assertEqual(winner(large, sizes=sizes), "floor")
@@ -106,15 +114,20 @@ class Coverage(Temporary):
     def test_trials_give_the_longer_floor_time_and_drop_the_short_run(self):
         base = make_task(self.root, seconds=20)
         source = self.tmp / "solve.py"
-        # A floor which needs 1.3 s misses the one second rule.
+        # A floor which needs 1.3 s passes the 2 s of a 20 s problem and misses the 1 s of a 10 s problem.
         source.write_text("import time\n" + ALGORITHM.replace(
             '    return {"objective_value"', '    time.sleep(1.3)\n    return {"objective_value"', 1))
         shape = lambda rows: [(r["phase"], r["limit"], "error" in r) for r in rows]
         rows = choose.evaluate(self.root, "toy", source)
-        self.assertEqual(shape(rows), [("floor", 1, True), ("full", 10, False), ("full", 20, False)])
+        self.assertEqual(shape(rows), [("floor", 2, False), ("full", 10, False), ("full", 20, False)], rows)
+        [checked] = workflow.check_source(self.root, "toy", source, floor=True)
+        self.assertEqual((checked["limit"], "error" in checked), (2, False))
+        make_task(self.root, seconds=10)
+        self.assertEqual(shape(choose.evaluate(self.root, "toy", source)), [("floor", 1, True), ("full", 10, False)])
+        make_task(self.root, seconds=20)
         with large_inputs():
             rows = choose.evaluate(self.root, "toy", source)
-            self.assertEqual(shape(rows), [("floor", 1.85, False), ("full", 20, False)], rows)
+            self.assertEqual(shape(rows), [("floor", 2, False), ("full", 20, False)], rows)
             task = flow.read(base / "task.json")
             sizes = flow.input_sizes(base, task)
             self.assertEqual(sizes, {"one.json": (base / "one.json").stat().st_size})
@@ -122,7 +135,7 @@ class Coverage(Temporary):
             # A source which never reaches a trial reports the same cases.
             source.write_text("pass")
             self.assertEqual(shape(choose.evaluate(self.root, "toy", source)),
-                             [("floor", 1.85, True), ("full", 20, True)])
+                             [("floor", 2, True), ("full", 20, True)])
 
     def test_missing_input_stays_a_failed_trial(self):
         base = make_task(self.root)
@@ -130,7 +143,7 @@ class Coverage(Temporary):
         source.write_text(ALGORITHM)
         (base / "one.json").unlink()
         rows = choose.evaluate(self.root, "toy", source)
-        self.assertEqual({(r["phase"], r["limit"]) for r in rows}, {("floor", 1), ("full", 10), ("full", 60)})
+        self.assertEqual({(r["phase"], r["limit"]) for r in rows}, {("floor", 5), ("full", 10), ("full", 60)})
         self.assertTrue(all("error" in r for r in rows))
 
 

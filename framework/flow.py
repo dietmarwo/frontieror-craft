@@ -112,12 +112,22 @@ SINGLE_TRIAL_BYTES = 100_000_000
 
 
 def floor_seconds(limit, size):
-    """Seconds for the floor trial: 0.05 s more per further MB above 10 MB, at most half the limit."""
+    """Seconds that a request allows for the floor: 0.05 s more per further MB above 10 MB, at most half the limit."""
     base = min(1, .1 * limit)
     steps = max(0, size - FLOOR_FREE_BYTES) // FLOOR_STEP_BYTES
     if not steps:
         return base
     return min(.5 * limit, (base * FLOOR_STEPS_PER_SECOND + steps) / FLOOR_STEPS_PER_SECOND)
+
+
+def floor_trial_seconds(limit, size):
+    """Seconds after which the floor trial fails: a tenth of the limit, at most 5 s, or the requested time if longer.
+
+    Requests ask for floor_seconds. The trial also pays for process starts and up to two runs of the
+    published checker. On a 2.3 MB instance with a slow checker that alone took more than one second,
+    so no floor could pass although the official limit was 60 s. At 10 s both values agree.
+    """
+    return max(floor_seconds(limit, size), min(5, .1 * limit))
 
 
 def trial_limits(limit, size):

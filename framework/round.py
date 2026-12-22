@@ -639,7 +639,7 @@ def check_source(root, slug, path, floor=False):
         for name in names:
             official = task.get("limits", {}).get(name, task["seconds"])
             size = sizes.get(name, 0)
-            for limit in ([flow.floor_seconds(official, size)] if floor else flow.trial_limits(official, size)):
+            for limit in ([flow.floor_trial_seconds(official, size)] if floor else flow.trial_limits(official, size)):
                 try:
                     results.append(case(tmp, slug, name, limit, checker, "floor" if floor else "candidate",
                                         resources=resources, deployed=(root / "automation/deployment.json").is_file()))

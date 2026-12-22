@@ -36,7 +36,7 @@ def _cases(task, sizes=None):
         limit = limits.get(name, seconds)
         workflow.require(_number(limit) and limit > 0 and .1 * limit > 0, f"Invalid time limit for {name}")
         size = (sizes or {}).get(name, 0)
-        cases["floor"].append((name, flow.floor_seconds(limit, size)))
+        cases["floor"].append((name, flow.floor_trial_seconds(limit, size)))
         cases["full"].extend((name, full) for full in flow.trial_limits(limit, size))
     return cases
 
