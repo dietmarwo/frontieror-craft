@@ -14,6 +14,8 @@ Check the per-task `checker_intake` results at preparation and `checker_runtime`
 
 ## First checked result
 
+The floor trial of a large input gets more time, and an input of 100,000,000 bytes or more skips the extra 10-second trial. [The automatic workflow](AUTOMATION.md) gives the rule. The full trial at the official limit remains the gate for time.
+
 For a ten-second input at or above 380,000,000 on-disk bytes, both request paths ask for a separately qualified streaming or sample-based floor. The automatic planner exposes the largest qualifying byte count in `large_short_input_bytes` and defers local emitters for these tasks. The threshold flags a risk. Smaller inputs can still time out, and larger hidden cases may exist.
 
 The normal function interface loads the whole JSON before calling the constructor. Processing a bounded sample of a decoded object cannot recover time already spent reading and decoding it. When that cost exhausts the initial budget, keep the normal path ineligible for promotion and measure a dedicated streaming implementation. Check every original constraint and the full original objective, including unsampled decisions. Check witness size before attempting large allocations. The local solution cap is 16,000,000 bytes. Keep the original checker and its assets.

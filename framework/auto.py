@@ -61,9 +61,17 @@ def record(root, settings, slug, request_id, path, model):
     require(not (folder / "hosted").exists(), "Review the existing hosted call first")
     target = folder / "reply.json"
     require(not target.exists(), "An answer is already recorded")
-    save(target, {"request_id": request_id, "model": model, "source": path.read_bytes().decode("utf8")})
+    raw = path.read_bytes()
+    text = raw.decode("utf8")
+    source = flow.unfence(text)
+    removed = {"fence_removed": True} if source != text else {}
+    # Keep what the model sent. Drop a copy left by an interrupted earlier call.
+    (folder / "reply.raw").unlink(missing_ok=True)
+    if removed:
+        (folder / "reply.raw").write_bytes(raw)
+    save(target, {"request_id": request_id, "model": model, "source": source})
     fixed(folder / "received.json", {"reply_sha256": flow.sha(target)})
-    return {"status": "recorded", "request_id": request_id, "model": model}
+    return {"status": "recorded", "request_id": request_id, "model": model, **removed}
 
 
 def checker_record(root, slug, request_id=None, source=None, author=None):
