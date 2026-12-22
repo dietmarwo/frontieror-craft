@@ -245,13 +245,18 @@ def test_api_guides():
     assert [(guide["id"], guide["version"]) for guide in lp_latest] == [("quadratic-selection", "0.41.0")]
     assert lp_latest[0]["guidance"] == lp_new[0]["guidance"]
     assert "native_mip_probe" in context(packages=["lp-ip-craft==0.41.0"])
-    for skipped in ("0.40.0", "0.41.1", "0.42.1"):
+    for skipped in ("0.40.0", "0.41.1", "0.42.1", "0.43.0", "0.44.1"):
         assert "api_guides" not in context(packages=["lp-ip-craft==" + skipped])
     # LP-IP-craft 0.42.0 changes only the opt-in perishable modules, so its guide reads as with 0.41.0.
     lp_042 = context(packages=["lp-ip-craft==0.42.0"])
     assert [(guide["id"], guide["version"]) for guide in lp_042["api_guides"]] == [("quadratic-selection", "0.42.0")]
     assert lp_042["api_guides"][0]["guidance"] == lp_latest[0]["guidance"]
     assert "native_mip_probe" in lp_042
+    # LP-IP-craft 0.44.0 adds opt-in inventory functions only, so its guide reads as with 0.42.0.
+    lp_044 = context(packages=["lp-ip-craft==0.44.0"])
+    assert [(guide["id"], guide["version"]) for guide in lp_044["api_guides"]] == [("quadratic-selection", "0.44.0")]
+    assert lp_044["api_guides"][0]["guidance"] == lp_042["api_guides"][0]["guidance"]
+    assert "native_mip_probe" in lp_044
     time_only = context(packages=["scheduling-craft==0.1.1"])["api_guides"][0]
     assert "max_moves=None" in time_only["guidance"] and "max_moves=work" not in time_only["guidance"]
     assert "max_moves=None" not in current[1]["guidance"]
@@ -327,6 +332,9 @@ def test_structured_helpers():
         (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.5.0"], "fixed_route_shuttle",
          ["scheduling_craft.shuttle.solve"]),
     )
+    # lp-ip-craft 0.44.0 is described as 0.42.0.
+    newer += tuple((statement, [pin.replace("==0.42.0", "==0.44.0") for pin in packages], feature, helpers)
+                   for statement, packages, feature, helpers in newer if statement is inventory)
     source = inspect.getsource(structured_candidate)
     for statement, packages, feature, helpers in advertised + newer:
         declared = portfolio.package_declarations(packages)
@@ -393,6 +401,15 @@ def test_structured_helpers():
         assert portfolio.helper_advice([solve], declared) == HELPER_ADVICE + " " + portfolio.INVENTORY_START_USAGE
     assert portfolio.helper_advice([solve], {"lp-ip-craft": "0.42.0", "highspy": None}) == (
         HELPER_ADVICE + " " + portfolio.INVENTORY_START_USAGE + portfolio.INVENTORY_LP_USAGE)
+    # The 0.44.0 notes differ only in the version, and name none of its opt-in additions.
+    for others in ({}, {"highspy": "1.15.1"}, {"highspy": None, "ortools": "9.15.6755"}):
+        text = note(solve, {"lp-ip-craft": "v0.44.0", **others})
+        older = note(solve, {"lp-ip-craft": "0.42.0", **others})
+        assert text.count("0.44.0") == 1 and "0.42.0" not in text
+        assert text.replace("0.44.0", "0.42.0") == older
+        assert not any(name in text for name in ("evaluate_batch", "perishable_quantity", "perishable_dp"))
+        assert portfolio.helper_advice([solve], {"lp-ip-craft": "0.44.0", **others}) == portfolio.helper_advice(
+            [solve], {"lp-ip-craft": "0.42.0", **others})
     for declared in ({"lp-ip-craft": "0.41.0"}, {"lp-ip-craft": "0.41.0", "highspy": "1.15.1"}):
         assert note(solve, declared) == HELPER_NOTES[solve]
         assert portfolio.helper_advice([solve], declared) == HELPER_ADVICE
@@ -422,6 +439,7 @@ def test_structured_helpers():
         (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.3.0", "vrp-craft==0.6.2"]),
         (shuttle, ["ortools==9.15.6755", "scheduling-craft==0.5.1", "vrp-craft==0.6.2"]),
         (inventory, ["highspy==1.15.1", "lp-ip-craft==0.42.1"]),
+        (inventory, ["highspy==1.15.1", "lp-ip-craft==0.43.0"]),
         (shuttle, ["ortools==9.15.6755", "scheduling-craft", "vrp-craft"]),
         (shuttle, ["scheduling-craft==0.4.0"]),
         (shuttle, ["ortools==9.15.6755"]),

@@ -187,12 +187,12 @@ class Integration(unittest.TestCase):
         [guide] = data["api_guides"]
         self.assertEqual((guide["id"], guide["version"]), ("graph-colouring", "0.39.0"))
         self.assertIn("mode='colouring'", guide["guidance"])
-        for release in ("0.41.0", "0.42.0"):
+        for release in ("0.41.0", "0.42.0", "0.44.0"):
             newest = context(statement, schema=schema, packages=["lp-ip-craft==" + release])["api_guides"]
             self.assertEqual([(g["id"], g["version"], g["guidance"]) for g in newest],
                              [("graph-colouring", release, guide["guidance"])])
         for packages in (["lp-ip-craft==0.38.0"], ["lp-ip-craft==0.37.0"], ["lp-ip-craft==0.40.0"],
-                         ["lp-ip-craft==0.42.1"], []):
+                         ["lp-ip-craft==0.42.1"], ["lp-ip-craft==0.43.0"], []):
             self.assertNotIn("api_guides", context(statement, schema=schema, packages=packages))
         selective = context("Selective graph coloring: choose one vertex from each cluster and color the chosen "
                             "vertices. Minimize the number of colors.", schema=schema, packages=["lp-ip-craft==0.39.0"])

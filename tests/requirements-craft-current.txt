@@ -1,3 +1,3 @@
-lp-ip-craft==0.42.0
+lp-ip-craft==0.44.0
 vrp-craft==0.7.0
 scheduling-craft==0.5.0

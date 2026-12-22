@@ -14,12 +14,13 @@ ROUTING = ("vrp-craft", ("0.7.0", "0.6.2", "0.6.1", "0.6.0", "0.5.0", "0.4.0"))
 SCHEDULING = ("scheduling-craft", ("0.5.0", "0.4.0", "0.2.0", "0.1.1", "0.1.0", "0.1.0a4"))
 # Releases whose search runs on the time limit alone, with max_moves=None.
 TIME_ONLY = ("0.5.0", "0.4.0", "0.2.0", "0.1.1")
-LINEAR = ("lp-ip-craft", ("0.42.0", "0.41.0", "0.39.0", "0.38.0", "0.37.0"))
+LINEAR = ("lp-ip-craft", ("0.44.0", "0.42.0", "0.41.0", "0.39.0", "0.38.0", "0.37.0"))
 BINARY_SELECTION_HIGHS_PINS = {
     "0.38.0": ("1.15.1",),
     "0.39.0": ("1.15.1", "1.16.1"),
     "0.41.0": ("1.15.1", "1.16.1"),
     "0.42.0": ("1.15.1", "1.16.1"),
+    "0.44.0": ("1.15.1", "1.16.1"),
 }
 
 COMMON = (
@@ -123,6 +124,10 @@ KERNEL_NOTES.update({(identifier, "0.41.0"): note for (identifier, version), not
 # perishable_lp. Its native solver equals that of 0.41.0, so its guides read as with 0.41.0.
 KERNEL_NOTES.update({(identifier, "0.42.0"): note for (identifier, version), note in list(KERNEL_NOTES.items())
                      if version == "0.41.0"})
+# LP-IP-craft 0.44.0 adds only opt-in inventory functions: perishable.evaluate_batch,
+# perishable_quantity and perishable_dp. Every earlier call answers as in 0.42.0. 0.43.0 was not published.
+KERNEL_NOTES.update({(identifier, "0.44.0"): note for (identifier, version), note in list(KERNEL_NOTES.items())
+                     if version == "0.42.0"})
 SELECTION = (
     " Use lp_ip_craft.solve_selection with SelectionLimits(time_limit_seconds=remaining, "
     "max_work=work) and start as selected IDs. Decode result.selected_ids and check through "
@@ -241,7 +246,7 @@ GUIDES = {
         "vertex weights and no extra rows or quadratic terms. Edges are compatible pairs. "
         "For an independent set, supply the complement graph if its construction fits the "
         "budget, or use conflicts in ordinary selection."),
-    "graph-colouring": (("lp-ip-craft", ("0.42.0", "0.41.0", "0.39.0")),
+    "graph-colouring": (("lp-ip-craft", ("0.44.0", "0.42.0", "0.41.0", "0.39.0")),
         "Use this only when every vertex takes one colour, every colour is allowed for every vertex, "
         "adjacent vertices must differ and the objective is the number of colours used. Map vertex IDs to "
         "0..n-1, drop duplicate edges and stop on a self-loop, which admits no colouring. The model takes "

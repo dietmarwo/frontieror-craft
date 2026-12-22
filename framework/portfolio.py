@@ -178,7 +178,7 @@ ROUTING_UNCERTAINTY = ('robust', 'robust_capacity', 'budgeted_uncertainty', 'dem
 ROUTING_CONTRADICTIONS = (('fixed_fleet', 'unlimited_fleet'), ('homogeneous_fleet', 'heterogeneous_fleet'),
                           ('single_depot', 'multiple_depots'), ('symmetric_costs', 'asymmetric_costs'))
 SCHEDULING_PINS = ('0.1.0', '0.1.1', '0.2.0', '0.4.0', '0.5.0', '0.1.0a4', '0.1.0-alpha.4')
-LP_PINS = ('0.37.0', '0.38.0', '0.39.0', '0.41.0', '0.42.0')
+LP_PINS = ('0.37.0', '0.38.0', '0.39.0', '0.41.0', '0.42.0', '0.44.0')
 SELECTION_FAMILIES = ('knapsack', 'integer', 'graph', 'packing', 'assignment')
 SELECTION = ('integer', 'binary', 'binary_selection', 'conflicts', 'independent_set', 'set_packing',
              'multidimensional')
@@ -293,7 +293,7 @@ CAPABILITIES = (
     Capability('graph-colouring', 'lp-ip-craft', ('graph', 'integer', 'assignment'), 'Minimum graph colouring',
                'Give every vertex every colour with unit opening costs and the edges as conflicts. '
                'Recount colours and recheck every edge after decoding.',
-               requires=('graph_coloring',), supports=COLOURING, pins=('0.42.0', '0.41.0', '0.39.0')),
+               requires=('graph_coloring',), supports=COLOURING, pins=('0.44.0', '0.42.0', '0.41.0', '0.39.0')),
     Capability('binary-clique', 'lp-ip-craft', ('graph', 'integer'), 'Maximum weighted clique',
                'Supply allowed clique edges and nonnegative vertex weights for a maximization objective.',
                requires=('clique',), supports=('clique', 'integer', 'binary', 'binary_selection', 'graph_coloring'),
@@ -375,10 +375,10 @@ DISPATCH_CP_SAT = frozenset(option.id for option in CAPABILITIES if DISPATCH_FEA
 
 
 # Exact releases that ship the optional structured-model entry points, each checked
-# against its wheel: lp_ip_craft.perishable (0.41.0, 0.42.0), scheduling_craft.shuttle
-# (0.4.0, 0.5.0) and vrp_craft.fixed_route (0.7.0). A package name or any other pin never
-# advertises them.
-STRUCTURED_HELPER_PINS = {'lp-ip-craft': ('0.41.0', '0.42.0'), 'scheduling-craft': ('0.4.0', '0.5.0'),
+# against its wheel: lp_ip_craft.perishable (0.41.0, 0.42.0, 0.44.0),
+# scheduling_craft.shuttle (0.4.0, 0.5.0) and vrp_craft.fixed_route (0.7.0). A package name
+# or any other pin never advertises them.
+STRUCTURED_HELPER_PINS = {'lp-ip-craft': ('0.41.0', '0.42.0', '0.44.0'), 'scheduling-craft': ('0.4.0', '0.5.0'),
                           'vrp-craft': ('0.7.0',)}
 HELPER_PACKAGES = {
     'lp_ip_craft.perishable.solve': 'lp-ip-craft',
@@ -453,6 +453,9 @@ PERISHABLE_START_NOTE = (
     'lp_ip_craft.perishable.evaluate(instance, plan) returns the cost or raises ValueError. The limit is '
     'cooperative; input preparation and policy checks are not interrupted, so keep an outer deadline. On large '
     'generated cases solve without a start was 1.5% worse than a good custom solver.')
+# lp-ip-craft 0.44.0 keeps these calls. Its additions (evaluate_batch, perishable_quantity and
+# perishable_dp) are not advertised, so its notes differ from those of 0.42.0 only in the version.
+PERISHABLE_START_PINS = ('0.42.0', '0.44.0')
 PERISHABLE_LP_START = (
     ' LP-guided start, needs highspy and NumPy: lp_ip_craft.perishable.lp_start(instance, time_limit=budget, '
     'model=lp_ip_craft.perishable_lp.build_stages(instance), starting_plan=plan).plan is a checked integral plan '
@@ -507,11 +510,11 @@ def lp_start_advertised(declared):
 def helper_note(name, declared):
     """Return the request note on an advertised helper for the declared pins."""
     pin = helper_pin(declared, HELPER_PACKAGES[name])
-    if name == 'lp_ip_craft.perishable.solve' and pin == '0.42.0':
+    if name == 'lp_ip_craft.perishable.solve' and pin in PERISHABLE_START_PINS:
+        note = PERISHABLE_START_NOTE.replace('lp-ip-craft 0.42.0', f'lp-ip-craft {pin}')
         if lp_start_advertised(declared):
-            return PERISHABLE_START_NOTE + PERISHABLE_LP_START
-        return PERISHABLE_START_NOTE + (PERISHABLE_HIGHS_CONFLICT if 'highspy' in declared
-                                        else PERISHABLE_NO_HIGHS)
+            return note + PERISHABLE_LP_START
+        return note + (PERISHABLE_HIGHS_CONFLICT if 'highspy' in declared else PERISHABLE_NO_HIGHS)
     if name == 'scheduling_craft.shuttle.solve' and pin == '0.5.0':
         return SHUTTLE_START_NOTE
     return HELPER_NOTES[name]
@@ -520,7 +523,7 @@ def helper_note(name, declared):
 def helper_advice(names, declared):
     """Return the advice of a request that advertises these helpers."""
     if 'lp_ip_craft.perishable.solve' in names:
-        if helper_pin(declared, 'lp-ip-craft') != '0.42.0':
+        if helper_pin(declared, 'lp-ip-craft') not in PERISHABLE_START_PINS:
             return HELPER_ADVICE
         return (HELPER_ADVICE + ' ' + INVENTORY_START_USAGE
                 + (INVENTORY_LP_USAGE if lp_start_advertised(declared) else ''))

@@ -24,6 +24,9 @@ def box(objective, upper, *, sense="minimize"):
                     upper=upper, kinds=["continuous"] * len(objective),
                     row_lower=[], row_upper=[], indptr=[0], indices=[], values=[])
 
+# Releases with the colouring and sparse clique modes.
+COLOURING = version("lp-ip-craft") in ("0.39.0", "0.41.0", "0.42.0", "0.44.0")
+
 
 class WheelSmoke(unittest.TestCase):
     @unittest.skipUnless(version("vrp-craft") in ("0.6.0", "0.6.1", "0.6.2", "0.7.0"),
@@ -188,7 +191,7 @@ class WheelSmoke(unittest.TestCase):
                          [4, 4])
         self.assertEqual(result.objective, 2)
 
-    @unittest.skipUnless(version("lp-ip-craft") in ("0.39.0", "0.41.0", "0.42.0"),
+    @unittest.skipUnless(COLOURING,
                          "colouring and sparse cliques start at 0.39.0")
     def test_colouring_and_sparse_clique(self):
         # The calls that the 0.39.0 binary-assignment and binary-clique guides describe.
@@ -213,7 +216,7 @@ class WheelSmoke(unittest.TestCase):
         self.assertNotEqual(heuristic.stop_reason, "proved")
         self.assertEqual(weighted.check(heuristic.selected_ids), heuristic.objective)
 
-    @unittest.skipUnless(version("lp-ip-craft") in ("0.39.0", "0.41.0", "0.42.0"), "colouring starts at 0.39.0")
+    @unittest.skipUnless(COLOURING, "colouring starts at 0.39.0")
     def test_graph_colouring_guide_steps(self):
         # The steps of the graph-colouring guide on string vertex IDs with duplicate edges.
         import random
@@ -746,8 +749,18 @@ WEAK_TRIPS = [{"vehicle": 0, "departure": 0, "route": 1, "board": [1, 0]},
               {"vehicle": 1, "departure": 2, "route": 1, "board": [1, 3]},
               {"vehicle": 0, "departure": 6, "route": 0, "board": [3]}]
 INSTALLED = (version("lp-ip-craft"), version("scheduling-craft"), version("vrp-craft"))
-HELPERS = INSTALLED in (("0.41.0", "0.4.0", "0.7.0"), ("0.42.0", "0.5.0", "0.7.0"))
-STARTS = INSTALLED == ("0.42.0", "0.5.0", "0.7.0")
+STARTS = INSTALLED in (("0.42.0", "0.5.0", "0.7.0"), ("0.44.0", "0.5.0", "0.7.0"))
+HELPERS = STARTS or INSTALLED == ("0.41.0", "0.4.0", "0.7.0")
+CURRENT = dict(line.split("==") for line in
+               (Path(__file__).parent / "requirements-craft-current.txt").read_text().split())
+
+
+class CurrentPins(unittest.TestCase):
+    @unittest.skipUnless(INSTALLED == tuple(CURRENT[name] for name in ("lp-ip-craft", "scheduling-craft", "vrp-craft")),
+                         "another row of the matrix")
+    def test_current_pins_skip_nothing(self):
+        # A new pin that is missing in one of these gates would skip its tests silently.
+        self.assertTrue(STARTS and HELPERS and COLOURING)
 
 
 def perishable_check(instance, answer):
@@ -802,7 +815,8 @@ def checked_answer(check, instance, answer):
 
 
 @unittest.skipUnless(HELPERS, "the structured helpers ship with lp-ip-craft 0.41.0, scheduling-craft 0.4.0 "
-                              "and vrp-craft 0.7.0, and with lp-ip-craft 0.42.0 and scheduling-craft 0.5.0")
+                              "and vrp-craft 0.7.0, and with lp-ip-craft 0.42.0 or 0.44.0 and "
+                              "scheduling-craft 0.5.0")
 class StructuredHelpers(unittest.TestCase):
     """The helper calls that a request describes, directly and through structured_candidate."""
 
@@ -931,7 +945,7 @@ print(json.dumps(dict(
 """
 
 
-@unittest.skipUnless(STARTS, "starting_plan, lp_start and initial ship with lp-ip-craft 0.42.0 and "
+@unittest.skipUnless(STARTS, "starting_plan, lp_start and initial ship with lp-ip-craft 0.42.0 or 0.44.0 and "
                              "scheduling-craft 0.5.0")
 class StartedHelpers(unittest.TestCase):
     """The start arguments and the LP-guided start that the 0.42.0 and 0.5.0 notes describe."""
@@ -943,7 +957,7 @@ class StartedHelpers(unittest.TestCase):
 
     def test_described_fields(self):
         from portfolio import helper_note
-        declared = {"lp-ip-craft": "0.42.0", "scheduling-craft": "0.5.0", "highspy": "1.15.1", "ortools": None}
+        declared = {"lp-ip-craft": INSTALLED[0], "scheduling-craft": "0.5.0", "highspy": "1.15.1", "ortools": None}
         for name, instance in (("lp_ip_craft.perishable.solve", PERISHABLE),
                                ("scheduling_craft.shuttle.solve", SHUTTLE)):
             for field in [*instance, *instance[next(k for k in ("items", "routes") if k in instance)][0]]:
@@ -977,7 +991,7 @@ class StartedHelpers(unittest.TestCase):
         events = []
         with mock.patch.object(perishable, "solve", spy):
             best = structured_candidate("perishable_scenario_tree", PERISHABLE, self.weak, perishable_check,
-                                        ["lp-ip-craft==0.42.0"], monotonic() + 1.0, events=events)
+                                        ["lp-ip-craft==" + INSTALLED[0]], monotonic() + 1.0, events=events)
         self.assertEqual(calls, [start])
         self.assertLessEqual(best["objective_value"], self.weak["objective_value"])
         self.assertEqual(perishable_check(PERISHABLE, best)["computed_objective_value"], best["objective_value"])
