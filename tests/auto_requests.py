@@ -7,6 +7,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 
 import flow
+import guide_policy
 from requests_auto import build, parse_reply
 from craft_guides import COMPLETED_STOP
 
@@ -44,6 +45,8 @@ PROFILE = {"family": "packing", "features": ["integer"], "confidence": "medium",
 PORTFOLIO = {"primary": {"id": "construct", "backend": "python", "reason": "Capacity",
                         "method": "Greedy constructor"}, "floor": "Pick cheap jobs",
              "alternatives": [], "risks": ["schema review"]}
+CURRENT_PORTFOLIO = PORTFOLIO | {guide_policy.FIELD: guide_policy.CURRENT, "budget": "", "packages": {},
+                                 "fallback_reason": "", "match_audit": []}
 
 
 def request(**changes):
@@ -112,6 +115,15 @@ def run():
     assert "immediately before expensive setup and every solver call" in candidate_context["instruction"]
     assert "warm start, changed neighborhood, restart" in candidate_context["instruction"]
     assert "Never idle to fill the budget" in candidate_context["instruction"]
+    # The note on HiGHS concerns improvement requests which may use it, directly or through SciPy.
+    for packages, stage, expected in ((["numpy"], "candidate", 0), (["highspy==1.15.1"], "candidate", 1),
+                                      (["numpy", "scipy"], "candidate", 1), (["highspy==1.15.1"], "floor", 0)):
+        text = request(stage=stage, packages=packages, portfolio=CURRENT_PORTFOLIO,
+                       **({"floor": FLOOR} if stage == "candidate" else {}))["messages"][1]["content"]
+        for part in ("time limit does not bound presolve", "with presolve switched off, or in a child started with subprocess"):
+            assert text.count(part) == expected, (packages, stage)
+    historical = request(stage="candidate", floor=FLOOR, packages=["highspy==1.15.1"])
+    assert "does not bound presolve" not in historical["messages"][1]["content"]
     assert candidate["request_id"] != request(stage="candidate", floor=FLOOR + "\n")["request_id"]
     assert request(packages=["numpy", "scipy"]) == request(packages=["scipy", "numpy"])
     for change in (

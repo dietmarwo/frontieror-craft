@@ -43,7 +43,7 @@ python -B framework/auto.py --root "$work" run
 python -B framework/try_module.py --root "$work" roster /path/to/reply.py /path/to/instance.json
 ```
 
-3. Repeat for the candidate or a repair. Independent tasks can be answered in any order. A candidate request includes the passing floor. Diagnostics contain a bounded summary of the latest failure. For an uncaught exception they name its type and the line in the module, never its text. The default allows two attempts per stage, with a configurable range of one to five. The first passing candidate ends the improvement stage. A failed candidate cannot displace a verified floor. To finalize remaining tasks using only their passing floor, use `run --floor-only`. Existing selections stay fixed. A failed floor blocks its task.
+3. Repeat for the candidate or a repair. Independent tasks can be answered in any order. A candidate request includes the passing floor. Diagnostics contain a bounded summary of the latest failure. For an uncaught exception they name its type and the line in the module, never its text. A syntax error is reported the same way. If `floor` has published and the supervisor then stops the process at the final deadline or at the memory limit, if a child process is left running, or if the solver returns too late, the request says so and names the limit of the run. The default allows two attempts per stage, with a configurable range of one to five. The first passing candidate ends the improvement stage. A failed candidate cannot displace a verified floor. To finalize remaining tasks using only their passing floor, use `run --floor-only`. Existing selections stay fixed. A failed floor blocks its task.
 4. Build to a **new** path after all tasks are selected, or name each unready task as [described below](#leave-out-an-unready-task).
 
 ```sh
@@ -174,7 +174,7 @@ improvement can leave a checked floor in place.
 
 ### Family and backend
 
-Rules look for related terms in statements, schemas, instance keys and checker identifiers. Multiple terms in one rule must co-occur in an evidence source. The result includes alternative scores and confidence. Specialized domain evidence takes precedence over generic integer and linear terminology. An explicit site-selection output can outweigh background traffic-flow vocabulary. Scores are rule weights, not probabilities. A novel task may receive `unknown` or low confidence. Mixed tasks need review even when confidence is high.
+Rules look for related terms in statements, schemas, instance keys and checker identifiers. Multiple terms in one rule must co-occur in an evidence source. The result includes alternative scores and confidence. Specialized domain evidence takes precedence over generic integer and linear terminology. An explicit site-selection output can outweigh background traffic-flow vocabulary. Scores are rule weights, not probabilities. A novel task may receive `unknown` or low confidence. Mixed tasks need review even when confidence is high. Weights, values and a capacity also occur in many scheduling and flow tasks, which are then labelled knapsack. The label stays, because genuine knapsack tasks use the same words, but the risks in the plan and in every request then say what it rests on.
 
 Read `confidence_explanation` for the score, runner-up, supporting sources
 and unmet conditions. A typed relationship such as start time and machine ID

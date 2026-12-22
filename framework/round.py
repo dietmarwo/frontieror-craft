@@ -247,6 +247,13 @@ def runtime_report(log, limit, elapsed, *, legacy=False, floor_only=False, timin
         issue = "wrong or absent conservative timing profile"
     elif child.get("code") != 0 or child.get("floor_only") is not floor_only or child.get("remaining_pids"):
         issue = "abnormal worker exit or recovery"
+        # Only the supervisor's own stop event lists the remaining processes. A published answer means that floor passed.
+        for name, ending in (("deadline", "stopped at the deadline"), ("memory", "stopped at the memory limit"),
+                             ("orphan", "child process left running")):
+            stop = events.get(name, {})
+            if ("remaining_pids" in stop and stop.get("published") and not stop.get("floor_only")
+                    and (name != "orphan" or stop.get("code") == 0)):
+                issue += f", {ending}"
     elif legacy:
         # Prior supervisors lack ordered milestones. Still enforce a clean exit.
         # Their worker logs "deadline" when it returns at its own soft deadline,
