@@ -42,12 +42,14 @@ def prepare(root, config, stage, number, slugs, attempts=2):
     return {"deployment_sha256": flow.digest(record), "tasks": len(slugs), "checker_intake": intake}
 
 
-def progress(root):
+def progress(root, skip=()):
     """Summarize existing records without triggering generation or selection."""
     settings = auto.settings_for(root, readonly=True)
     record = flow.read(root / "automation/deployment.json")
     states = {}
     for slug in record["tasks"]:
+        if slug in skip:
+            continue
         folder = root / "automation" / slug
         state = {"floor": False, "pending": [], "errors": []}
         observations = []
@@ -86,7 +88,9 @@ def handoff(bundle):
     config = record["config"]
     lock = flow.read(frozen / "round-lock.json")
     checks = flow.read(bundle / "replay/preflight.json")["problems"]
-    require(set(checks) == set(record["tasks"]) == set(lock["problems"]), "Incomplete handoff")
+    missing = lock.get("missing", {})
+    require(set(checks) == set(lock["problems"]) and set(record["tasks"]) == set(checks) | set(missing),
+            "Incomplete handoff")
     tasks = {}
     for slug, item in lock["problems"].items():
         require(checks[slug] and all(row.get("independent_checker") and "error" not in row
@@ -96,7 +100,7 @@ def handoff(bundle):
         require(request["deployment_sha256"] == flow.digest(record), f"{slug}: unbound request")
         tasks[slug] = {"model": item["model"], "algorithm_sha256": item["algorithm_sha256"],
                        "request_id": request["request_id"], "limits": record["tasks"][slug]["limits"]}
-    status = progress(frozen)["tasks"]
+    status = progress(frozen, skip=missing)["tasks"]  # A broken left-out task must not block the rest.
     risks = {slug: {"retained_floor": row["selected"].startswith("floor-"),
                     "errors": row["errors"],
                     "local_checker": flow.read(frozen / "inputs" / slug / "task.json").get("checker_mode")}
@@ -108,6 +112,8 @@ def handoff(bundle):
         if flow.stage1_floor_only(flow.read(frozen / "inputs" / slug / "task.json")):
             risk["stage1_floor_only"] = True
             risk["objective_evidence"] = sorted({row["objective_evidence"] for row in checks[slug]})
+    if missing:
+        receipt["missing"] = missing  # slug -> reason, in place of the sorted list
     return {**receipt, "risks": risks, "stage": record["stage"], "round": record["round"],
             "deployment_sha256": flow.digest(record), guide_policy.FIELD: config[guide_policy.FIELD],
             "image": config["image"],
@@ -151,7 +157,9 @@ def after(bundle, result, installed, destination):
     require(datetime.fromisoformat(result["at"]).utcoffset() == timedelta(0), "Supply submission time in UTC")
     require(result["archive_sha256"] == info["archive_sha256"], "Result belongs to a different archive")
     rows = result.get("result", result)["problems"]
-    require(sorted(p["slug"] for p in rows) == sorted(info["tasks"]),
+    slugs = [p["slug"] for p in rows]
+    require(len(slugs) == len(set(slugs))
+            and set(info["tasks"]) <= set(slugs) <= set(info["tasks"]) | set(info.get("missing", {})),
             "Record all problem rows exactly once")
     packages = compare_packages(info["expected_packages"], installed)
     record = {**info, "submission_id": result["id"], "captured_utc": workflow.timestamp(),
@@ -160,7 +168,8 @@ def after(bundle, result, installed, destination):
     payload = json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + "\n"
     with os.fdopen(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
         handle.write(payload)
-    return {"record_sha256": flow.sha(destination), "package_comparison": packages}
+    return {"record_sha256": flow.sha(destination), "package_comparison": packages,
+            **({"missing": sorted(info["missing"])} if "missing" in info else {})}
 
 
 def main():

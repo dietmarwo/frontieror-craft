@@ -120,6 +120,57 @@ def _previous(record, slug, known_archives, base, binding):
             "solver_unchanged": solvers[slug] == binding["solver_sha256"]}
 
 
+def _pins(packages):
+    return {(re.sub(r"[-_.]+", "-", name.lower()), version)
+            for name, _, version in (pin.partition("==") for pin in packages)}
+
+
+def _floor_bundle(block, base, environment):
+    """Verify the build that produced the floors named in a plan."""
+    import auto  # Only this route needs the build chain. auto must never import this module.
+
+    require(isinstance(block, dict) and set(block) == {"bundle", "reason"}
+            and isinstance(block["reason"], str) and block["reason"].strip(),
+            "Expected floors with a bundle path and a nonempty reason")
+    bundle = _path(base, block["bundle"])
+    try:
+        archive_hash = auto.verify(bundle)["archive_sha256"]
+    except auto.ERRORS as exc:
+        raise ValueError(f"floors bundle failed verification, build it again with this checkout: {exc}") from exc
+    deployment = bundle / "frozen/automation/deployment.json"
+    if deployment.is_file():
+        config = flow.read(deployment)["config"]
+        require(environment["image"] == config["image"]
+                and _pins(environment["packages"]) == _pins(config["packages"]),
+                f"Plan image or packages differ from the floors bundle, which was prepared for {config['image']} "
+                f"with {', '.join(config['packages'])}")
+    lock = flow.read(bundle / "frozen/round-lock.json")
+    return {"path": bundle, "reason": block["reason"], "archive_sha256": archive_hash,
+            "problems": lock["problems"], "missing": sorted(lock.get("missing", {})),
+            "preflight": flow.read(bundle / "replay/preflight.json")["problems"]}
+
+
+def _floor(floors, slug, current):
+    """Accept a checked floor which the bundle selected and replayed on every public instance."""
+    frozen = floors["path"] / "frozen"
+    require(flow.read(frozen / "automation" / slug / "selected.json")["winner"] == "floor",
+            f"{slug}: the bundle selected a candidate, supply first-upload evidence or a previous upload")
+    require(current["solver_sha256"] == floors["problems"][slug]["algorithm_sha256"],
+            f"{slug}: archived solver differs from the floors bundle")
+    require(_input_hash(frozen / "inputs", slug) == current["inputs_sha256"],
+            f"{slug}: inputs_root differs from the inputs which the floors bundle ran on")
+    task = flow.read(frozen / "inputs" / slug / "task.json")
+    names = task.get("public_instances", task["instances"])
+    require(names, f"{slug}: the floors bundle has no public instance to show a checked floor")
+    for name in names:
+        limit = task.get("limits", {}).get(name, task["seconds"])
+        rows = [row for row in floors["preflight"][slug] if row["instance"] == name and row["limit"] == limit]
+        require(rows and all("error" not in row and row.get("independent_checker") is True for row in rows),
+                f"{slug}/{name}: the floors bundle lacks a passing independently checked run at {limit} s")
+    return {"reason": floors["reason"], "bundle_archive_sha256": floors["archive_sha256"],
+            "public_cases": len(names)}
+
+
 def review(archive, plan, *, now=None, new_receipt=False):
     """Run the gate and return evidence bound to the exact reviewed artifacts."""
     data = plan.read_bytes()
@@ -154,7 +205,7 @@ def review(archive, plan, *, now=None, new_receipt=False):
     problems = selected.get("problems")
     require(isinstance(problems, dict) and set(problems) == set(binding["problems"]),
             "Recommendation plan must cover every archived problem exactly")
-    evidence = {}
+    evidence, floors = {}, None
     for slug, current in binding["problems"].items():
         record = problems[slug]
         require(isinstance(record, dict) and all(record.get(k) == v for k, v in current.items()),
@@ -165,14 +216,26 @@ def review(archive, plan, *, now=None, new_receipt=False):
         elif set(record) == set(current) | {"previous_upload"}:
             evidence[slug] = {"previous_upload": _previous(record["previous_upload"], slug, known_archives,
                                                             base, current)}
+        elif set(record) == set(current) | {"floor"}:
+            require(record["floor"] is True and "floors" in selected,
+                    f'{slug}: a floor needs "floor": true here and a floors block in the plan')
+            if floors is None:
+                floors = _floor_bundle(selected["floors"], base, environment)
+                require(floors["archive_sha256"] == archive_hash,
+                        "The floors bundle built a different archive, review its replay/candidate.zip")
+            evidence[slug] = {"floor": _floor(floors, slug, current)}
         else:
-            raise ValueError(f"{slug}: supply first-upload evidence or a verified previous upload")
+            raise ValueError(f"{slug}: supply first-upload evidence or a verified previous upload, "
+                             "or mark a checked floor; exactly one of them")
+    require("floors" not in selected or floors is not None, "No problem uses the floors block, remove it")
     artifacts = selected.get("artifacts", {})
     require(isinstance(artifacts, dict), "Expected a map of supporting artifact names to files")
     return {
-        "version": 1, "status": "recommended", **binding, "plan_sha256": digest(data),
+        "version": 1, "status": "recommended" if floors is None else "recommended-floors",
+        **binding, "plan_sha256": digest(data),
         **environment, "evidence": evidence,
         "artifacts": {name: flow.sha(_path(base, path)) for name, path in artifacts.items()},
+        **({"missing": floors["missing"]} if floors and floors["missing"] else {}),
     }
 
 

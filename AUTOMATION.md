@@ -30,7 +30,7 @@ The planner writes `automation/SLUG/plan.json`. Inspect the supported features, 
 ### Chat sessions and offline replay
 
 1. Give the model only the indicated `chat.json` for each pending task. It contains a request ID and the model messages. Review the file before sharing. The local `request.json` contains additional information, including the full original task and hashes. Keep it local.
-2. Save the raw module exactly as returned. Markdown fences are rejected. Run the following with the task's actual ID and model label.
+2. Save the reply as returned. One Markdown fence around the whole reply, with no tag or `python`, `python3` or `py`, is removed: the JSON output then says `"fence_removed": true` and the unchanged file is kept as `reply.raw` next to `reply.json`. Text outside the fence or several blocks are not repaired, and such a reply fails as invalid Python. Run the following with the task's actual ID and model label.
 
 ```sh
 python -B framework/auto.py --root "$work" record roster REQUEST_ID /path/to/reply.py --model MODEL_ID
@@ -38,7 +38,7 @@ python -B framework/auto.py --root "$work" run
 ```
 
 3. Repeat for the candidate or a repair. Independent tasks can be answered in any order. A candidate request includes the passing floor. Diagnostics contain a bounded summary of the latest failure. The default allows two attempts per stage, with a configurable range of one to five. The first passing candidate ends the improvement stage. A failed candidate cannot displace a verified floor. To finalize remaining tasks using only their passing floor, use `run --floor-only`. Existing selections stay fixed. A failed floor blocks its task.
-4. Build to a **new** path after all tasks are selected.
+4. Build to a **new** path after all tasks are selected, or name each unready task as [described below](#leave-out-an-unready-task).
 
 ```sh
 python -B framework/auto.py --root "$work" build "$work/bundle"
@@ -48,6 +48,16 @@ cmp "$work/bundle/replay/candidate.zip" "$work/second-replay/candidate.zip"
 ```
 
 Build copies the inputs and trial records, rechecks selections and freezes exact source using the existing round workflow. It independently reassembles the supervised programs and runs preflight. Only a passing replay publishes the destination. The resulting ZIP contains only `SLUG/solve.py` members. No automatic command submits or installs anything. Byte comparisons assume a matching compression runtime.
+
+#### Leave out an unready task
+
+A problem which is missing from the upload scores zero, so first try to give it a checked floor. If one task still has no selection, the others can be packed without it.
+
+```sh
+python -B framework/auto.py --root "$work" build "$work/bundle" --allow-missing SLUG
+```
+
+Repeat the option for each task to leave out. A task with a selection, an unknown slug and a repeated slug are refused, as is any unselected task which is not named. A task with a checked floor is refused too: `run --floor-only` packs it. At least one task must be selected. The bundle keeps the inputs and records of the left-out tasks. Its round lock and `handoff` map each one to a short reason, `verify` lists their slugs, and the ZIP, replay and preflight cover the other tasks only. `round.py submit` refuses such an archive. The owner uploads `candidate.zip` in the portal dashboard, which asks to confirm the missing folders.
 
 The bundle includes an automation lock over the frozen and replay trees. Keep this evidence unchanged and use a separate replay for further tests. Hashes detect drift relative to the trusted records. They do not authenticate a model label or defend against someone rewriting both files and hashes.
 
@@ -107,7 +117,7 @@ python -B framework/qualification.py handoff "$bundle" > handoff.json
 
 Use a fresh bundle directory. Keep its lock, frozen inputs and responses, decision records and replay together with the operator environment, methodology notes and source. The build produces `replay/candidate.zip` for evaluation. Before recommending it for upload, complete the [recommendation gate](#recommend-an-archive). The handoff includes the recommendation receipt, archive digest, package lines, per-task source identities and risks. Review the real round, counter and remaining time before any separately authorized submission. Keep authorization, credentials and private inputs outside public artifacts.
 
-After a submission, use an existing ledger entry with a full `id`, UTC `at`, `archive_sha256` and all rows under `result.problems`. The installed package file lists the complete environment, image packages included, with one resolved name==version per line, for example from `python -m pip list --format=freeze`. The receipt compares every declared pin by normalized name and exact version. It is always written; a missing, duplicate or different pin returns exit status 1, so a corrected retry needs a new destination. Write a new private receipt outside the bundle. A bundle built with an older framework needs that framework's checkout.
+After a submission, use an existing ledger entry with a full `id`, UTC `at`, `archive_sha256` and all rows under `result.problems`. For a bundle with left-out tasks, supply one row per packed task. Rows for the left-out tasks may be present or absent, and the receipt keeps the `missing` map. The installed package file lists the complete environment, image packages included, with one resolved name==version per line, for example from `python -m pip list --format=freeze`. The receipt compares every declared pin by normalized name and exact version. It is always written; a missing, duplicate or different pin returns exit status 1, so a corrected retry needs a new destination. Write a new private receipt outside the bundle. A bundle built with an older framework needs that framework's checkout.
 
 ```sh
 python -B framework/qualification.py receipt "$bundle" entry.json installed.txt receipt.json
@@ -274,7 +284,7 @@ The first maximizes value. The other two minimize cost and makespan respectively
 
 For other schemas, the model writes `floor(instance)` returning a complete solution and `improve(instance, start, deadline, publish)`. Times are absolute monotonic timestamps. Call `publish(answer)` on improvements, and use `prove(reason)` only with a valid global proof. The supervisor cannot independently verify the proof itself. For an asset-dependent checker, also supply `validate(instance, answer)` returning `feasible` and `computed_objective_value`. The full published checker still runs independently in the trials.
 
-Each alternative faces the same floor-only tests at the smaller of one second and 10 percent of the official limit, then full runs at 10 seconds and the official limit. Identical limits are deduplicated. Any missing or failed row disqualifies the alternative. Rank quality using only the official-limit run for each instance. With complete references, compare the mean unrounded oriented ratio, capped at two. Only an exact tie uses lower mean elapsed time as a fraction of each limit. With partial or absent references, use the passing floor as the reference on every official case. Keep it if the candidate ties or loses on the mean, or if any candidate ratio falls below 0.98. The threshold is a normalized score of 0.98 on the worst case. For a positive cost that is about 2.04 percent more cost than the floor. The guard is strict on purpose: a candidate that is much better on most cases and 3 percent worse on one is rejected. The reference path uses the same overflow-safe ratio.
+Each alternative faces the same floor-only tests, then full runs at 10 seconds and the official limit. Identical limits are deduplicated. For an input file of up to 10,000,000 bytes the floor time is the smaller of one second and 10 percent of the official limit. Each further 1,000,000 bytes on disk adds 0.05 seconds, up to half of the limit, because this time includes reading and decoding the file. Requests for such tasks state the floor times. From 100,000,000 bytes the only full run is at the official limit. Any missing or failed row disqualifies the alternative. Rank quality using only the official-limit run for each instance. With complete references, compare the mean unrounded oriented ratio, capped at two. Only an exact tie uses lower mean elapsed time as a fraction of each limit. With partial or absent references, use the passing floor as the reference on every official case. Keep it if the candidate ties or loses on the mean, or if any candidate ratio falls below 0.98. The threshold is a normalized score of 0.98 on the worst case. For a positive cost that is about 2.04 percent more cost than the floor. The guard is strict on purpose: a candidate that is much better on most cases and 3 percent worse on one is rejected. The reference path uses the same overflow-safe ratio.
 
 ### Using the time budget
 
@@ -526,7 +536,7 @@ The function tries `scheduling_craft.shuttle.solve` only when `scheduling-craft`
 
 Current candidate requests include a scale check, an independent comparator, a progress check and a domain-informed search start. Floor requests are unchanged. The four sentences describe properties of the returned module. The comparison runs themselves happen outside it. Keep generated stress cases, their seeds, checker reports and raw supervisor logs in the private replay directory. Exercise the largest realistic solver branch, including a tight resource. Keep any planted answers away from the solver.
 
-The recommendation gate runs this audit for every problem without a previous upload. During development, run `python -B framework/first_upload.py private/stress.json` per problem for diagnostics. Exit 0 means the review fields are complete and the supplied runs passed operational checks. Exit 1 lists missing or failing evidence under `issues`. Exit 2 reports a malformed manifest. The standalone command accepts `--max-loss` for diagnostic comparisons. Recommendations require the default 0.02 tolerance. Use the ordinary independent checker and public preflight separately. The review trusts the supplied checker flags and descriptions. It cannot authenticate them or determine which solver branch ran. Keep the raw evidence.
+The recommendation gate runs this audit for every problem without a previous upload or a checked floor. During development, run `python -B framework/first_upload.py private/stress.json` per problem for diagnostics. Exit 0 means the review fields are complete and the supplied runs passed operational checks. Exit 1 lists missing or failing evidence under `issues`. Exit 2 reports a malformed manifest. The standalone command accepts `--max-loss` for diagnostic comparisons. Recommendations require the default 0.02 tolerance. Use the ordinary independent checker and public preflight separately. The review trusts the supplied checker flags and descriptions. It cannot authenticate them or determine which solver branch ran. Keep the raw evidence.
 
 ```json
 {
@@ -565,7 +575,10 @@ Copy `archive_sha256` and the complete `problems` map from the first command int
 
 - `first_upload` names a stress manifest for the exact packaged solver. Record the same `solver_sha256`, `inputs_sha256`, `image` and `packages` as the plan. Add `input` and `input_sha256` to every case to identify the generated instance the two methods ran on. Keep each input and log below the manifest directory. For a normalized `task.json`, the stress objective direction and run limits must match the task.
 - `previous_upload` contains `archive`, `archive_sha256` and `submission_id`. Use this only when the operator confirms that the previous archive was uploaded and checked for this same problem. The gate verifies the prior archive hash and slug and reports whether the current solver bytes differ. Keep public replay and the testing plan for any changed solver or wrapper.
+- `floor` set to `true` is for a checked floor that has neither, and needs no stress manifest. Add `"floors": {"bundle": "PATH", "reason": "TEXT"}` to the plan itself, naming the [build](#run-a-round) which produced the archive and why floors are uploaded. The gate runs `auto.py verify` on the bundle, so it needs the checkout which built it. The bundle's archive must be the reviewed one, the task must have selected its floor, and preflight must hold a passing, independently checked run of every public instance at its official limit. The plan must state the `image` and, as `packages`, the `expected_packages` which `qualification.py handoff` prints for a bound bundle, and its inputs must be the same files. A selected candidate cannot use this field. The receipt status is then `recommended-floors`, and the receipt lists left-out tasks under `missing`. It shows that the floors work, and says nothing about their score.
 
-An optional `artifacts` object maps names to private files, such as the public replay or testing plan, to include those files in receipt verification. The receipt binds the archive, current input inventory, plan and audit evidence. Any missing or failed audit blocks its creation. Verification reruns the checks and detects changes to those files. Archive creation and recommendation remain offline, and the operator still authorizes any portal submission separately.
+A `floor` field without the `floors` block is refused, and so is a `floors` block which no problem uses.
+
+An optional `artifacts` object maps names to private files, such as the public replay or testing plan, to include those files in receipt verification. The receipt binds the archive, current input inventory, plan and audit evidence. Any missing or failed evidence blocks its creation. Verification reruns the checks and detects changes to those files. Archive creation and recommendation remain offline, and the operator still authorizes any portal submission separately.
 
 See [qualification operation](QUALIFICATION.md) for the December Testing roster, input-size warning, optional timing profile, checker exception and January portal checks.

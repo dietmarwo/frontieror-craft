@@ -96,12 +96,22 @@ def assemble_task(source, task, base, target):
              stage1_floor_only=flow.stage1_floor_only(task))
 
 
-def freeze(root, model):
-    """Bind authentic, locally recorded responses to the exact source and assembled product."""
+def freeze(root, model, missing=None):
+    """Bind authentic, locally recorded responses to the exact source and assembled product.
+
+    missing maps each input task left out of the archive to a short reason.
+    """
+    missing = missing or {}
+    names = slugs(root)
+    require(set(missing) < set(names), "Leave out input tasks only, and keep at least one")
     manifest = {"version": FORMAT, "framework": framework_hashes(), "problems": {}}
+    if missing:  # A complete lock keeps its bytes.
+        manifest["missing"] = dict(missing)
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / "solve.py"
-        for slug in slugs(root):
+        for slug in names:
+            if slug in missing:
+                continue
             base = Path("inputs") / slug
             request_path = Path("exchange") / slug / "request.json"
             response_path = request_path.with_name("response.json")
@@ -156,7 +166,11 @@ def framework_hashes():
 
 def verify_record(root, manifest):
     require(manifest["version"] == FORMAT and manifest["framework"] == framework_hashes(), "Framework hash changed")
-    require(list(manifest["problems"]) == slugs(root), "Problem coverage changed")
+    names, missing = slugs(root), manifest.get("missing", {})
+    require("missing" not in manifest or (isinstance(missing, dict) and missing and set(missing) <= set(names)
+            and all(isinstance(reason, str) for reason in missing.values())), "Problem coverage changed")
+    packed = [slug for slug in names if slug not in missing]
+    require(packed and list(manifest["problems"]) == packed, "Problem coverage changed")
     for slug, record in manifest["problems"].items():
         stored = {k: v for k, v in record["files"].items() if k.startswith(f"inputs/{slug}/")}
         task = flow.read(root / "inputs" / slug / "task.json")
@@ -398,9 +412,10 @@ def preflight(work):
         task = flow.read(work / "inputs" / slug / "task.json")
         names, checker = task_paths(task)
         values = []
+        sizes = flow.input_sizes(work / "inputs" / slug, task)
         for name in names:
             official = task.get("limits", {}).get(name, task["seconds"])
-            for limit in sorted({10, official}):
+            for limit in flow.trial_limits(official, sizes.get(name, 0)):
                 try:
                     values.append(case(work, slug, name, limit, checker, resources=lock.get(local_checker.RESOURCE_FIELD)))
                 except (ValueError, OSError, KeyError, SyntaxError) as error:
@@ -525,9 +540,7 @@ def model_call(request_path, output, model, cap, estimate, sender=openrouter, co
         require(isinstance(spend, (int, float)) and not isinstance(spend, bool) and 0 <= spend <= estimate,
                 "Model cost missing or above reserved estimate")
         if code:
-            fenced = re.fullmatch(r"\s*```(?:python)?\s*\n(.*?)\n```\s*", text, re.S)
-            if fenced:
-                text = fenced.group(1)
+            text = flow.unfence(text)
             compile(text, str(output), "exec")
             capabilities.check_solver(ast.parse(text, filename=str(output)))
         output.write_text(text, encoding="utf-8")
@@ -541,6 +554,11 @@ def model_call(request_path, output, model, cap, estimate, sender=openrouter, co
     return record
 
 
+# Replaced by flow.floor_notice for large inputs.
+FLOOR_RULE = ("The floor must produce a feasible solution in one second or ten percent of the solver limit, "
+              "whichever is smaller. ")
+
+
 def training_request(root, slug, stage, previous=()):
     base = root / "inputs" / slug
     task = flow.read(base / "task.json")
@@ -551,7 +569,7 @@ def training_request(root, slug, stage, previous=()):
         "analyst": "Explain the problem, all hard constraints, exact objective, and two candidate approaches.",
         "floor": "Write a complete Python module defining floor(instance), improve(instance,start,deadline,publish), "
                  "and validate(instance,answer) when the checker is absent or needs sidecars. "
-                 "The floor must produce a feasible solution in one second or ten percent of the solver limit, whichever is smaller. "
+                 + FLOOR_RULE +
                  "The improve function may be empty at this stage.",
         "candidate": "Return a complete Python module preserving the feasible floor and validator. Implement a different "
                      "improvement algorithm as improve(instance,start,deadline,publish). " + requests_auto.SEARCH_POLICY,
@@ -563,6 +581,9 @@ def training_request(root, slug, stage, previous=()):
     if flow.stage1_floor_only(task) and stage == "floor":
         contract[stage] += (" Only floor will run. Return a finite numeric objective_value computed from"
                             " the instance and your returned decisions, in the task's original units.")
+    budgets = None if stage == "analyst" else flow.floor_budgets(base, task)
+    if budgets:
+        contract[stage] = contract[stage].replace(FLOOR_RULE, "") + flow.floor_notice(budgets)
     if flow.large_short_input(base, task):
         contract[stage] += flow.LARGE_SHORT_NOTICE
     if task.get("timing_profile"):
@@ -614,9 +635,11 @@ def check_source(root, slug, path, floor=False):
         base = root / "inputs" / slug
         assemble_task(path, task, base, target)
         results = []
+        sizes = flow.input_sizes(base, task)
         for name in names:
             official = task.get("limits", {}).get(name, task["seconds"])
-            for limit in ([min(1, .1 * official)] if floor else sorted({official, 10})):
+            size = sizes.get(name, 0)
+            for limit in ([flow.floor_seconds(official, size)] if floor else flow.trial_limits(official, size)):
                 try:
                     results.append(case(tmp, slug, name, limit, checker, "floor" if floor else "candidate",
                                         resources=resources, deployed=(root / "automation/deployment.json").is_file()))
@@ -714,9 +737,7 @@ def record_chat(root, request_path, reply, model, select=False):
     raw = reply.read_text()
     text = raw
     if stage != "analyst":
-        match = re.fullmatch(r"\s*```(?:python)?\s*\n(.*?)\n```\s*", text, re.S)
-        if match:
-            text = match.group(1)
+        text = flow.unfence(text)
         compile(text, str(reply), "exec")
         capabilities.check_solver(ast.parse(text, filename=str(reply)))
     source = output / ("analysis.txt" if stage == "analyst" else "solve.py")
@@ -844,6 +865,9 @@ def submit(work, image, requirements, api, confirm=input, now=None, wait=time.sl
     require(slot is not None, "Outside submission window")
     confirmed_round = confirmed_portal_round(portal_schema, slot[0]) if portal_schema is not None else ()
     lock, archive = package(work)
+    # The API path would have to acknowledge missing folders. That stays a decision in the dashboard.
+    require(not lock.get("missing"), f"This archive leaves out {', '.join(sorted(lock.get('missing', {})))}. "
+            "The owner must upload candidate.zip in the portal dashboard, which asks to confirm missing folders.")
     report = preflight(work)
     require(report["passed"] and report["lock_sha256"] == flow.sha(work / "round-lock.json"), "Preflight unavailable or stale")
     portal_round = check_submission_portal(api, lock["problems"], confirmed_round)

@@ -14,11 +14,46 @@ Check the per-task `checker_intake` results at preparation and `checker_runtime`
 
 ## First checked result
 
+The floor trial of a large input gets more time, and an input of 100,000,000 bytes or more skips the extra 10-second trial. [The automatic workflow](AUTOMATION.md) gives the rule. The full trial at the official limit remains the gate for time.
+
 For a ten-second input at or above 380,000,000 on-disk bytes, both request paths ask for a separately qualified streaming or sample-based floor. The automatic planner exposes the largest qualifying byte count in `large_short_input_bytes` and defers local emitters for these tasks. The threshold flags a risk. Smaller inputs can still time out, and larger hidden cases may exist.
 
 The normal function interface loads the whole JSON before calling the constructor. Processing a bounded sample of a decoded object cannot recover time already spent reading and decoding it. When that cost exhausts the initial budget, keep the normal path ineligible for promotion and measure a dedicated streaming implementation. Check every original constraint and the full original objective, including unsampled decisions. Check witness size before attempting large allocations. The local solution cap is 16,000,000 bytes. Keep the original checker and its assets.
 
 For each affected file measure 20 cold trials on two CPUs with competing load. Require every checked publication by 5 seconds, exit by 8.25 seconds and peak memory below 3.4 GB. Log actual startup, read, decode, construction, validation, publication, child exit and group peak. An offline validation of repeated identical output does not establish inline checker latency.
+
+## When a problem is not ready
+
+A problem which is missing from the archive scores zero, so a checked floor is always the better choice. Work in this order. Set `work` to the prepared workspace and `bundle` to a new directory outside its `inputs` and `automation` folders.
+
+Stop improving and keep what passes. `--floor-only` selects the passing floor of every task which has no selection yet. Existing selections stay. `run` never replaces a selection, so prepare a second workspace from the same inputs, configuration and round number for further improvement. Its first requests have the same IDs, and the recorded floor replies can be used again.
+
+```sh
+python -B framework/auto.py --root "$work" run --floor-only
+```
+
+If a task still has no checked floor, build without it. Repeat the option per task. Without it, `build` refuses and names the task. A task with a checked floor cannot be left out this way.
+
+```sh
+python -B framework/auto.py --root "$work" build "$bundle" --allow-missing SLUG
+python -B framework/qualification.py handoff "$bundle" > handoff.json
+```
+
+Recommend the archive. For floors without stress evidence, first print the identities, then write `plan.json` with `"floor": true` for those problems and a `floors` block naming this bundle, as described under [Recommend an archive](AUTOMATION.md#recommend-an-archive).
+
+```sh
+python -B framework/recommend.py "$bundle/replay/candidate.zip" --inputs-root "$work/inputs"
+python -B framework/recommend.py "$bundle/replay/candidate.zip" plan.json --output recommendation.json
+python -B framework/recommend.py "$bundle/replay/candidate.zip" plan.json --verify recommendation.json
+```
+
+An archive with left-out tasks goes through the portal dashboard, which asks to confirm the missing folders. `round.py submit` refuses it. After the upload, record the portal rows.
+
+```sh
+python -B framework/qualification.py receipt "$bundle" entry.json installed.txt receipt.json
+```
+
+A later upload can add the task: once it has a selection, build a fresh bundle without the option. If its attempts are used up, move `automation/SLUG` out of the workspace and run again. The task then starts from its first request.
 
 ## Optional shorter ten-second limits
 

@@ -25,7 +25,7 @@ def _number(value):
         return False
 
 
-def _cases(task):
+def _cases(task, sizes=None):
     workflow.require(isinstance(task.get("instances"), list), "Invalid task instance inventory")
     names, _ = workflow.task_paths(task)
     workflow.require(task.get("objective") in ("minimize", "maximize"), "Invalid objective sense")
@@ -35,8 +35,9 @@ def _cases(task):
     for name in names:
         limit = limits.get(name, seconds)
         workflow.require(_number(limit) and limit > 0 and .1 * limit > 0, f"Invalid time limit for {name}")
-        cases["floor"].append((name, min(1, .1 * limit)))
-        cases["full"].extend((name, full) for full in sorted({10, limit}))
+        size = (sizes or {}).get(name, 0)
+        cases["floor"].append((name, flow.floor_seconds(limit, size)))
+        cases["full"].extend((name, full) for full in flow.trial_limits(limit, size))
     return cases
 
 
@@ -52,7 +53,7 @@ def evaluate(root: Path, slug: str, source: Path) -> list[dict]:
         base = root / "inputs" / slug
         task = flow.read(base / "task.json")
         workflow.require(isinstance(task, dict), "Invalid task object")
-        cases = _cases(task)
+        cases = _cases(task, flow.input_sizes(base, task))
     except TRIAL_ERRORS as error:
         return [{"phase": phase, "error": str(error)} for phase in PHASES]
 
@@ -150,8 +151,11 @@ def oriented_ratio(value, floor, sense):
 
 
 def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
-           max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS) -> dict:
-    """Choose by full-run quality after every floor and full case passes."""
+           max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS, sizes=None) -> dict:
+    """Choose by full-run quality after every floor and full case passes.
+
+    sizes maps instance names to bytes on disk and sets the expected coverage of large inputs.
+    """
     if not _number(max_normalized_loss) or not 0 <= max_normalized_loss <= 1:
         raise ValueError("Maximum normalized loss must be a finite number between 0 and 1")
     reasons, scores = [], {}
@@ -159,7 +163,7 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
     try:
         workflow.require(task.get("checker") or local_checker.enabled(task), "An independent checker is required")
         stage1_floor = flow.stage1_floor_only(task)
-        cases = _cases(task)
+        cases = _cases(task, sizes)
         if local_checker.enabled(task):
             resources = local_checker.resource_policy(local_checker.DEFAULT_RESOURCES if resources is None else resources)
     except TRIAL_ERRORS as error:

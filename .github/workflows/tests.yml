@@ -62,10 +62,12 @@ jobs:
           python -B tests/auto_workflow.py
           python -B tests/auto_batch.py
           python -B tests/test_qualification.py
+          python -B tests/test_partial_archive.py
           python -B tests/test_conservative.py
           python -B tests/test_checker_intake.py
           python -B tests/test_checker_diagnostics.py
           python -B tests/test_stage1_checker.py
+          python -B tests/test_floor_rules.py
           python -B tests/test_e4_upload_guards.py
           python -B tests/test_continuation.py
           python -B tests/test_testing_probe.py
