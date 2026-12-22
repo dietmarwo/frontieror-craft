@@ -46,8 +46,8 @@ class SelectionRules(unittest.TestCase):
         pins[1] = "highspy==1.16.1"
         upgraded = candidate_guides(select(p, pins, 60), pins, legacy=True)[0]["guidance"]
         self.assertEqual(upgraded, newer)
-        # 0.41.0 and 0.42.0 have the solver of 0.39.0 and read the same with both HiGHS versions.
-        for release in ("0.41.0", "0.42.0"):
+        # 0.41.0, 0.42.0 and 0.44.0 have the solver of 0.39.0 and read the same with both HiGHS versions.
+        for release in ("0.41.0", "0.42.0", "0.44.0"):
             for highs in ("highspy==1.15.1", "highspy==1.16.1"):
                 same = ["lp-ip-craft==" + release, highs]
                 self.assertEqual(candidate_guides(select(p, same, 60), same, legacy=True)[0]["guidance"], newer)
