@@ -96,12 +96,22 @@ def assemble_task(source, task, base, target):
              stage1_floor_only=flow.stage1_floor_only(task))
 
 
-def freeze(root, model):
-    """Bind authentic, locally recorded responses to the exact source and assembled product."""
+def freeze(root, model, missing=None):
+    """Bind authentic, locally recorded responses to the exact source and assembled product.
+
+    missing maps each input task left out of the archive to a short reason.
+    """
+    missing = missing or {}
+    names = slugs(root)
+    require(set(missing) < set(names), "Leave out input tasks only, and keep at least one")
     manifest = {"version": FORMAT, "framework": framework_hashes(), "problems": {}}
+    if missing:  # A complete lock keeps its bytes.
+        manifest["missing"] = dict(missing)
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / "solve.py"
-        for slug in slugs(root):
+        for slug in names:
+            if slug in missing:
+                continue
             base = Path("inputs") / slug
             request_path = Path("exchange") / slug / "request.json"
             response_path = request_path.with_name("response.json")
@@ -156,7 +166,11 @@ def framework_hashes():
 
 def verify_record(root, manifest):
     require(manifest["version"] == FORMAT and manifest["framework"] == framework_hashes(), "Framework hash changed")
-    require(list(manifest["problems"]) == slugs(root), "Problem coverage changed")
+    names, missing = slugs(root), manifest.get("missing", {})
+    require("missing" not in manifest or (isinstance(missing, dict) and missing and set(missing) <= set(names)
+            and all(isinstance(reason, str) for reason in missing.values())), "Problem coverage changed")
+    packed = [slug for slug in names if slug not in missing]
+    require(packed and list(manifest["problems"]) == packed, "Problem coverage changed")
     for slug, record in manifest["problems"].items():
         stored = {k: v for k, v in record["files"].items() if k.startswith(f"inputs/{slug}/")}
         task = flow.read(root / "inputs" / slug / "task.json")
@@ -844,6 +858,9 @@ def submit(work, image, requirements, api, confirm=input, now=None, wait=time.sl
     require(slot is not None, "Outside submission window")
     confirmed_round = confirmed_portal_round(portal_schema, slot[0]) if portal_schema is not None else ()
     lock, archive = package(work)
+    # The API path would have to acknowledge missing folders. That stays a decision in the dashboard.
+    require(not lock.get("missing"), f"This archive leaves out {', '.join(sorted(lock.get('missing', {})))}. "
+            "The owner must upload candidate.zip in the portal dashboard, which asks to confirm missing folders.")
     report = preflight(work)
     require(report["passed"] and report["lock_sha256"] == flow.sha(work / "round-lock.json"), "Preflight unavailable or stale")
     portal_round = check_submission_portal(api, lock["problems"], confirmed_round)
