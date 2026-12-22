@@ -110,17 +110,37 @@ def verify(output):
     expected = flow.read(output / "automation-lock.json")
     require(archive_record(output) == expected, "Build evidence or archive changed")
     frozen = output / "frozen"
+    missing = flow.read(frozen / "round-lock.json").get("missing", {})
     decisions = batch(frozen, settings_for(frozen, readonly=True), readonly=True)
     for slug, record in decisions.items():
+        if slug in missing:
+            require(not (frozen / "automation" / slug / "selected.json").exists(),
+                    f"{slug}: listed as missing but has a selection, build a fresh bundle that packs it")
+            continue
         require(record["status"] == "selected", f"{slug}: invalid selection: {record.get('error', record['status'])}")
         require(flow.sha(frozen / "generation" / (slug + ".py")) == record["source_sha256"],
                 f"{slug}: generation differs from the selected answer")
-    return {"status": "verified", "problems": len(decisions),
-            "archive_sha256": expected["replay"]["candidate.zip"]}
+    receipt = {"status": "verified", "problems": len(decisions) - len(missing),
+               "archive_sha256": expected["replay"]["candidate.zip"]}
+    if missing:
+        receipt["missing"] = sorted(missing)
+    return receipt
 
 
-def build(root, output):
-    """Stage beside the destination. Publish only a complete independent replay."""
+def missing_reason(state, frozen):
+    """Last status and first error line, without the temporary build path."""
+    error = state.get("error") or next((row["error"] for row in state.get("errors", [])), "")
+    for prefix in (frozen.resolve(), frozen):
+        error = error.replace(str(prefix) + os.sep, "")
+    line = error.split("\n", 1)[0]
+    return (state["status"] + (": " + line if line else ""))[:200]
+
+
+def build(root, output, allow_missing=()):
+    """Stage beside the destination. Publish only a complete independent replay.
+
+    allow_missing names unselected tasks to leave out of the archive.
+    """
     require(not output.exists() and not output.is_symlink(), "Use a fresh output path")
     for name in ("inputs", "automation"):
         require(not output.resolve().is_relative_to(root / name), "Build outside input and trial trees")
@@ -132,9 +152,23 @@ def build(root, output):
             plain_tree(root / name)
             shutil.copytree(root / name, frozen / name)
         decisions = batch(frozen, settings_for(frozen, readonly=True), readonly=True)
+        require(len(set(allow_missing)) == len(allow_missing), "Name each --allow-missing slug only once")
+        for slug in allow_missing:
+            require(slug in decisions and (frozen / "inputs" / slug / "task.json").is_file(),
+                    f"--allow-missing {slug}: no such input task, check the spelling under inputs/")
+            require(not (frozen / "automation" / slug / "selected.json").exists(),
+                    f"--allow-missing {slug}: this task has a selection, remove the option to pack it")
+        require(len(allow_missing) < len(decisions), "Nothing to pack, select at least one task first")
+        missing = {}
         for slug, state in decisions.items():
-            require(state["status"] == "selected", f"{slug}: missing selection, {state}")
             folder = frozen / "automation" / slug
+            if slug in allow_missing:
+                missing[slug] = missing_reason(state, frozen)
+                continue
+            advice = (f"Its selection no longer verifies: restore the records, or move automation/{slug}/selected.json "
+                      "aside and add" if (folder / "selected.json").exists() else "To upload without it, add")
+            require(state["status"] == "selected",
+                    f"{slug}: missing selection, {state}. {advice} --allow-missing {slug}")
             trial = folder / state["selected"]
             result = flow.read(trial / "result.json")
             source = frozen / "generation" / (slug + ".py")
@@ -150,7 +184,7 @@ def build(root, output):
                 "selected_source": (trial / "source.py").relative_to(frozen).as_posix(),
                 "algorithm_sha256": flow.sha(source),
             })
-        workflow.freeze(frozen, "unspecified")
+        workflow.freeze(frozen, "unspecified", missing)
         report = workflow.replay(frozen, tmp / "replay")
         require(report["passed"], "Replay failed preflight, no archive published")
         save(tmp / "automation-lock.json", archive_record(tmp))
@@ -183,7 +217,10 @@ def main(argv=None):
     cmd.add_argument("request_id")
     cmd.add_argument("source", type=Path)
     cmd.add_argument("--author", required=True)
-    modes.add_parser("build").add_argument("output", type=Path)
+    cmd = modes.add_parser("build")
+    cmd.add_argument("output", type=Path)
+    cmd.add_argument("--allow-missing", action="append", default=[], metavar="SLUG",
+                     help="leave this unselected task out of the archive; repeat for each one")
     modes.add_parser("verify")
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -198,7 +235,7 @@ def main(argv=None):
         if folder.exists() or folder.is_symlink():
             plain_tree(folder)
         if args.action == "build":
-            print(json.dumps(build(root, args.output.absolute()), indent=2))
+            print(json.dumps(build(root, args.output.absolute(), args.allow_missing), indent=2))
             return 0
         if args.action in ("checker-request", "checker-record"):
             print(json.dumps(checker_record(root, args.slug, getattr(args, "request_id", None),
