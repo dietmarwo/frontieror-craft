@@ -98,6 +98,21 @@ LOST_RULES = {
                       " some runs, for example an unchecked answer or a phase near the deadline, and return a"
                       " complete module that passes every time.",
 }
+# Sent once when a passing candidate ends its search on the largest public input with most of the time unused.
+EARLY_STOP_POLICY = (
+    " previous_candidate holds your complete module of an earlier attempt. It passed every required trial and stays"
+    " selected unless your new module is better. largest_input shows how its improve ended there: without a proof and"
+    " with unused_percent of the search time left. Hidden inputs can be larger and harder. Keep what works and use the"
+    " remaining time: when a phase ends, go on from the best answer with restarts, larger neighborhoods or an exact"
+    " model of a part, and recompute remaining_time() before each step. Never idle. If the search is truly complete,"
+    " call prove only with a valid certificate. Return a stronger complete module."
+)
+# Sent while the only valid floor misses the early trials.
+SLOW_FLOOR_POLICY = (
+    " previous_floor_source gives valid answers at the official limits, but its first answer comes too late for the"
+    " early trials. Publish a first checked answer much sooner, for example from a simpler construction, and improve"
+    " it afterwards. A module that passes the early trials replaces this floor."
+)
 SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY + IMPORT_POLICY
 
 SYSTEM = """Write a complete Python 3.12 solver module. Return only raw Python source,
@@ -327,7 +342,7 @@ _FEATURE_GUIDANCE = {
 def build(task: dict, checker: str, instances: list[dict], profile: dict, portfolio: dict,
           packages: list[str], files: dict[str, str], framework: dict[str, str],
           stage: str, attempt: int, floor: str | None = None,
-          feedback: list | None = None, lost: dict | None = None) -> dict:
+          feedback: list | None = None, lost: dict | None = None, slow_floor: bool = False) -> dict:
     """Keep local replay metadata separate from the messages sent to the model."""
     if stage not in STAGES or type(attempt) is not int or attempt < 1:
         raise ValueError("Invalid request stage or attempt")
@@ -510,9 +525,14 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         )
     if floor is not None:
         context["previous_floor_source"] = floor
+    if slow_floor:
+        context["instruction"] += SLOW_FLOOR_POLICY
+        if attempt == 1:
+            context["instruction"] += " previous_failures come from that floor."
     if lost is not None:
         context["previous_candidate"] = lost
-        context["instruction"] += LOST_POLICY + LOST_RULES[lost["decided_by"]]
+        context["instruction"] += (EARLY_STOP_POLICY if lost["decided_by"] == "early-stop" else
+                                   LOST_POLICY + LOST_RULES[lost["decided_by"]])
         if feedback:
             context["instruction"] += f" previous_failures come from attempt {attempt - 1}."
     request = {

@@ -70,6 +70,7 @@ jobs:
           python -B tests/test_stage1_checker.py
           python -B tests/test_floor_rules.py
           python -B tests/test_close_decisions.py
+          python -B tests/test_last_resort.py
           python -B tests/test_e4_upload_guards.py
           python -B tests/test_continuation.py
           python -B tests/test_testing_probe.py

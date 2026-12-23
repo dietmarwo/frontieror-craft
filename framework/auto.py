@@ -148,7 +148,12 @@ def missing_reason(state, frozen):
 
 
 def checked_floor(folder):
-    """A floor attempt that ran without an error row, so the task can still be packed."""
+    """A floor attempt that ran without an error row, or a slow floor kept for the first candidate request.
+
+    Either way the task can still be packed.
+    """
+    if (folder / "candidate-1/request.json").is_file():
+        return True
     for path in sorted(folder.glob("floor-*/result.json")):
         try:
             tests = flow.read(path)["tests"]
@@ -242,6 +247,8 @@ def main(argv=None):
     cmd.add_argument("--floor-only", action="store_true", help="select a checked floor without improvement")
     cmd.add_argument("--repeats", type=int, choices=range(choose.REPEAT_ROUNDS + 1), default=choose.REPEAT_ROUNDS,
                      help="further rounds of runs for a close decision between floor and candidate (default %(default)s)")
+    cmd.add_argument("--accept-early-stop", action="store_true",
+                     help="keep a passing candidate that stopped its search early, without a second request")
     cmd.add_argument("--hosted", type=Path, metavar="CONFIG",
                      help="opt in to paid calls via round.model_call using this TOML configuration")
     cmd = modes.add_parser("record")
@@ -286,7 +293,8 @@ def main(argv=None):
         provider = providers.hosted(root, args.hosted) if getattr(args, "hosted", None) else None
         report = batch(root, settings, plan_only=args.action == "plan", provider=provider,
                        floor_only=getattr(args, "floor_only", False),
-                       repeats=getattr(args, "repeats", choose.REPEAT_ROUNDS))
+                       repeats=getattr(args, "repeats", choose.REPEAT_ROUNDS),
+                       accept_early_stop=getattr(args, "accept_early_stop", False))
         print(json.dumps(report, indent=2, sort_keys=True))
         statuses = {r["status"] for r in report.values()}
         if "failed" in statuses:
