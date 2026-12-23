@@ -347,6 +347,39 @@ evaluation. Its file must match the recorded byte digest. A partial test uses
 `--holdout --task ID`. The flag alone never selects the reserved set.
 Tasks with extra validation contracts require an adapter before import.
 
+**The current reserved set is spent.** The team evaluated it on 23 December 2026.
+Results on these tasks are development results now. For a new blind test, choose
+exactly 30 tasks that nobody has opened. Replace `RESERVED` (SHA-256 of each task
+ID in lower case) and `HOLDOUT_SHA256` (SHA-256 of the private list file) in
+`framework/sample.py` before any work on them. Until then ordinary sampling, the
+local intake, cold audits and ordinary rehearsals still refuse the old task IDs.
+
+Before a one-use evaluation, check the frozen list offline from the repository root.
+
+```bash
+python -B framework/verify_holdout.py "$RESERVED_MANIFEST" \
+  --exclude "$REHEARSAL_IDS" --exclude "$DEVELOPMENT_IDS"
+```
+
+Each optional exclusion file contains a nonempty JSON list of distinct task IDs
+made of ASCII letters and digits. Lists may overlap each other. The verifier
+checks the original manifest bytes, all 30 distinct reserved identities and
+separation from practice and every supplied list. It prints only counts, hashes
+and the pinned dataset identity. It reads no task files and makes no network
+requests. This check cannot establish whether a task has been used outside the
+supplied records. The sampler and the rehearsal do print task IDs.
+
+The sampler rejects mixed or ordinary IDs in holdout mode. Even a whitespace
+change to the frozen manifest invalidates its digest. Explicit partial checks
+with `--holdout --task` fetch task data and can expose the final test.
+The sampler checks reference coverage before fetching reserved task files.
+It accepts files up to 10 MB, and `framework/local_intake.py` refuses reserved
+tasks. Choose a reserve whose files fit, or prepare an import for larger ones
+before anyone opens a task.
+The holdout rehearsal requires the pinned revision, the exact 30 identities,
+all six published instance filenames per task and a verified solver for every
+task. Any other rehearsal refuses reserved tasks.
+
 For an approved frozen evaluation, sample into a fresh private workspace, then
 use the normal offline plan, record, candidate and verified replay stages.
 Run `framework/rehearse.py WORK CATALOG REPORT --slate holdout` on the

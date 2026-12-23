@@ -1,18 +1,87 @@
 """Exercise the rehearsal path with original synthetic tasks."""
+from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 import rehearse
 import round as workflow
+import sample
 from supervisor09 import CHECKER, FLOOR
 
 
 class RehearsalTests(unittest.TestCase):
+    def test_exact_holdout_selection(self):
+        names = list(sample.INSTANCES.values())
+        ids = [f"synthetic{index:02d}" for index in range(30)]
+        reserved = {sha256(slug.encode()).hexdigest() for slug in ids}
+        options = dict(task_count=30, per_category=None, class_count=None, limits=(10, 60), slate="holdout")
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            tasks = {}
+            for slug in ids:
+                root = work / "inputs" / slug
+                task = dict(slug=slug, instances=names, checker="checker.py",
+                            objective="minimize", seconds=300)
+                workflow.save(root / "task.json", task)
+                (root / "checker.py").write_text(CHECKER)
+                for name in names:
+                    (root / name).write_text("{}")
+                tasks[slug] = dict(benchmark_id=slug, public=True, practice=False, category="toy",
+                                   formulation="binary", references=dict.fromkeys(names, 4))
+            catalog = dict(dataset=sample.DATASET, revision=sample.REVISION, tasks=tasks)
+            with patch.object(sample, "RESERVED", reserved), patch.object(
+                    workflow, "verify_work", side_effect=lambda _: {"problems": dict.fromkeys(tasks)}):
+                _, queue, _, _ = rehearse.selection(work, catalog, **options)
+                self.assertEqual(len(queue), 360)
+                self.assertEqual({row[:3] for row in queue},
+                                 {(slug, name, limit) for slug in ids for name in names for limit in (10, 60)})
+                with self.assertRaisesRegex(ValueError, "pinned benchmark revision"):
+                    rehearse.selection(work, {**catalog, "revision": "other"}, **options)
+                for wrong_slug in (ids[0].upper(), "unreserved"):
+                    removed = tasks.pop(ids[-1])
+                    tasks[wrong_slug] = {**removed, "benchmark_id": wrong_slug}
+                    with self.assertRaises(ValueError):
+                        rehearse.selection(work, catalog, **options)
+                    del tasks[wrong_slug]
+                    tasks[ids[-1]] = removed
+
+                tasks[ids[0]]["benchmark_id"] = "synthetic99"
+                with self.assertRaisesRegex(ValueError, "must match their workspace slugs"):
+                    rehearse.selection(work, catalog, **options)
+                tasks[ids[0]]["benchmark_id"] = ids[0]
+                with self.assertRaisesRegex(ValueError, "complete frozen set"), \
+                        patch.object(sample, "RESERVED", reserved | {"0" * 64}):
+                    rehearse.selection(work, catalog, **options)
+                ordinary = {**options, "slate": None}
+                with self.assertRaisesRegex(ValueError, "Reserved tasks need --slate holdout"):
+                    rehearse.selection(work, catalog, **ordinary)
+                for reserved_name, name, refused in (
+                    (ids[-1], "synthetic99", True), ("other", "OTHER", True), ("other", 7, False),
+                ):
+                    with self.subTest(name=name), patch.object(sample, "RESERVED", {sample.id_digest(reserved_name)}):
+                        tasks[ids[-1]]["benchmark_id"] = name
+                        if refused:
+                            with self.assertRaisesRegex(ValueError, "Reserved tasks need --slate holdout"):
+                                rehearse.selection(work, catalog, **ordinary)
+                        else:
+                            self.assertEqual(len(rehearse.selection(work, catalog, **ordinary)[1]), 360)
+                tasks[ids[-1]]["benchmark_id"] = ids[-1]
+
+                root = work / "inputs" / ids[-1]
+                task = json.loads((root / "task.json").read_text())
+                task["instances"] = names[:-1] + ["extra.json"]
+                workflow.save(root / "task.json", task)
+                tasks[ids[-1]]["references"] = dict.fromkeys(task["instances"], 4)
+                (root / names[-1]).rename(root / "extra.json")
+                with self.assertRaisesRegex(ValueError, "published instance filenames"):
+                    rehearse.selection(work, catalog, **options)
+
     def test_atomic_report_and_fail_closed_coverage(self):
         with TemporaryDirectory() as directory:
             base = Path(directory)
