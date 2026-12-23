@@ -123,6 +123,37 @@ def _previous(record, slug, known_archives, base, binding):
             "solver_unchanged": True}
 
 
+def _cold_audit(record, base, slug, current, inputs_root):
+    import discovery_audit
+
+    require(isinstance(record, dict) and record.keys() == {"work", "plan", "report"},
+            f"{slug}: cold audit needs work, plan and report paths")
+    work, plan, report = (_path(base, record[key]) for key in ("work", "plan", "report"))
+    hashes = {"plan_sha256": flow.sha(plan), "report_sha256": flow.sha(report)}
+    try:
+        audit = discovery_audit.verify(work, plan, report)
+    except (ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"{slug}: cold audit cannot be verified: {error}") from error
+    require(isinstance(audit, dict) and audit.get("ok") is True, f"{slug}: cold audit failed")
+    require(audit.get("slug") == slug and audit.get("selected_sha256") == current["solver_sha256"],
+            f"{slug}: cold audit problem or solver differs from the archive")
+    limits = audit.get("limits")
+    require(isinstance(limits, list) and limits and all(map(discovery_audit.positive_limit, limits)),
+            f"{slug}: cold audit has invalid limits")
+    task_path = inputs_root / slug / "task.json"
+    if task_path.is_file():
+        task = flow.read(task_path)
+        require(isinstance(task, dict) and task.get("objective") in ("minimize", "maximize")
+                and task["objective"] == audit.get("sense"),
+                f"{slug}: cold audit objective differs from the task")
+        require("instances" in task and "seconds" in task, f"{slug}: the cold audit needs instances and seconds in task.json")
+        official = {task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"]}
+        require(official <= set(limits), f"{slug}: cold audit is missing required official limits")
+    require(hashes == {"plan_sha256": flow.sha(plan), "report_sha256": flow.sha(report)},
+            f"{slug}: cold audit evidence changed during verification")
+    return hashes
+
+
 def _pins(packages):
     return {(re.sub(r"[-_.]+", "-", name.lower()), version)
             for name, _, version in (pin.partition("==") for pin in packages)}
@@ -213,13 +244,14 @@ def review(archive, plan, *, now=None, new_receipt=False):
         record = problems[slug]
         require(isinstance(record, dict) and all(record.get(k) == v for k, v in current.items()),
                 f"{slug}: plan solver or input hash changed or missing")
-        if set(record) == set(current) | {"first_upload"}:
+        primary = record.keys() - {"cold_audit"}
+        if primary == set(current) | {"first_upload"}:
             path = _path(base, record["first_upload"])
             evidence[slug] = {"first_upload": _audit(path, slug, current, environment, inputs_root)}
-        elif set(record) == set(current) | {"previous_upload"}:
+        elif primary == set(current) | {"previous_upload"}:
             evidence[slug] = {"previous_upload": _previous(record["previous_upload"], slug, known_archives,
                                                             base, current)}
-        elif set(record) == set(current) | {"floor"}:
+        elif primary == set(current) | {"floor"}:
             require(record["floor"] is True and "floors" in selected,
                     f'{slug}: a floor needs "floor": true here and a floors block in the plan')
             if floors is None:
@@ -230,6 +262,8 @@ def review(archive, plan, *, now=None, new_receipt=False):
         else:
             raise ValueError(f"{slug}: supply first-upload evidence or a verified previous upload "
                              "of the same solver, or mark a checked floor; exactly one of them")
+        if "cold_audit" in record:
+            evidence[slug]["cold_audit"] = _cold_audit(record["cold_audit"], base, slug, current, inputs_root)
     require("floors" not in selected or floors is not None, "No problem uses the floors block, remove it")
     artifacts = selected.get("artifacts", {})
     require(isinstance(artifacts, dict), "Expected a map of supporting artifact names to files")

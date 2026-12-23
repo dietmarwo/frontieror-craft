@@ -65,7 +65,80 @@ def reject(action, expected):
         raise AssertionError(f"Expected ValueError containing {expected!r}")
 
 
+def generation_guidance():
+    from classify import classify
+
+    def instruction(**kwargs):
+        return json.loads(request(**kwargs)["messages"][1]["content"])["instruction"]
+
+    candidate = {"stage": "candidate", "floor": FLOOR}
+    current_floor = instruction(portfolio=CURRENT_PORTFOLIO)
+    current_candidate = instruction(portfolio=CURRENT_PORTFOLIO, **candidate)
+    assert "a first feasible answer before any expensive optimization" in current_floor
+    assert "time left after its model is built" in current_candidate
+    # floor keeps searching without an answer, and improve starts from a good plan, not from a trivial floor.
+    assert "Start improve from the checked floor" not in current_candidate
+    assert "floor's actual wall-clock budget" not in current_floor
+    assert "fixed cap such as 3 seconds" in current_candidate
+    assert "CP-SAT" not in current_candidate
+    pyjobshop = instruction(portfolio=CURRENT_PORTFOLIO, **candidate, packages=["pyjobshop==0.0.9"])
+    assert "one search worker" in pyjobshop
+    ortools = {"packages": ["ortools==9.15.6755"]}
+    cp_sat = instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **ortools)
+    assert "one search worker" in cp_sat and "UNKNOWN proves nothing" in cp_sat
+    assert "one search worker" not in instruction(portfolio=CURRENT_PORTFOLIO, **ortools)
+
+    def scheduling_case(statement):
+        task = TASK | {"statement": statement, "objective": "minimize"}
+        return {"task": task, "profile": classify(task, INSTANCES, CHECKER)}
+
+    line_balance = scheduling_case("Assign tasks to a fixed number of stations in an assembly line with ordered "
+                             "stations and minimize the largest station idle time.")
+    line_floor = instruction(portfolio=CURRENT_PORTFOLIO, **line_balance)
+    assert "topological order" in line_floor and "calendar availability" in line_floor
+    assert "including empty stations" in line_floor and "upper bound on minimum load" not in line_floor
+    line_candidate = instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **line_balance)
+    assert "upper bound on minimum load" in line_candidate and "station-count bound" in line_candidate
+    assert "upper bound on minimum load" not in current_candidate
+    uncertain = scheduling_case("Assign tasks to a fixed number of stations in an assembly line with ordered stations "
+                                "and minimize the largest station idle time. Task times are uncertain.")
+    uncertain = instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **uncertain)
+    assert "topological order" in uncertain and "upper bound on minimum load" not in uncertain
+    min_stations = scheduling_case("Assign tasks to ordered stations and minimize the number of stations needed.")
+    assert "upper bound on minimum load" not in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **min_stations)
+
+    serial = scheduling_case("Assign tasks with precedence to a fixed number of workstations arranged in series "
+                             "with a fixed cycle time. Minimize worst-case idle time.")
+    assert "upper bound on minimum load" in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **serial)
+    # No word list finds every irregular line, so the guide of the line model names its conditions.
+    from portfolio import select
+    packages = ["scheduling-craft==0.5.0"]
+    offered = request(**serial, **candidate, packages=packages, portfolio=select(serial["profile"], packages, 10))
+    guides = json.loads(offered["messages"][1]["content"])["api_guides"]
+    assert any("one known time that is the same at every station" in guide["guidance"] for guide in guides)
+    surgery = scheduling_case("Schedule surgeries for patients in operating rooms with stochastic duration "
+                              "scenarios and cancellation recourse.")
+    assert "after recourse in every scenario" in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **surgery)
+    assert "after recourse in every scenario" not in line_candidate
+    assert "same available time at every station" in line_candidate and "Skip it if" in line_candidate
+    # The surgery text needs scenarios and a scheduling label, the line texts need the idle objective.
+    calm = surgery | {"profile": surgery["profile"] | {
+        "features": [name for name in surgery["profile"]["features"] if name != "scenarios"]}}
+    assert "after recourse in every scenario" not in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **calm)
+    other = surgery | {"profile": surgery["profile"] | {"family": "assignment"}}
+    assert "after recourse in every scenario" not in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **other)
+    cycle = scheduling_case("Assign tasks with precedence to a fixed number of ordered stations on an assembly line. "
+                            "Minimize the cycle time.")
+    assert "topological order" not in instruction(portfolio=CURRENT_PORTFOLIO, **cycle)
+
+    for historical in (PORTFOLIO, PORTFOLIO | {"match_audit": []}):
+        recorded = instruction(portfolio=historical, **candidate, **line_balance, **ortools)
+        assert "a first feasible answer before" not in recorded and "time left after its model" not in recorded
+        assert "one search worker" not in recorded and "upper bound on minimum load" not in recorded
+
+
 def run():
+    generation_guidance()
     floor = request()
     token = floor["request_id"]
     assert floor == request()

@@ -1,5 +1,14 @@
 """Structural vocabulary for the scheduling model contracts."""
 
+ORDERED_STATIONS = (r"ordered (?:assembly )?(?:work ?)?stations?|assembly line (?:work ?)?stations?"
+                    r"|(?:work ?)?stations? (?:are )?(?:arranged |placed |numbered )?"
+                    r"(?:in (?:a )?(?:series|sequence|line(?: order)?)|in order(?! (?:to|that)\b))")
+FIXED_STATION_COUNT = (r"(?:fixed|specified) (?:(?:work ?)?station count|number of (?:ordered )?"
+                       r"(?:work ?)?stations)")
+FIXED_CYCLE_TIME = (r"(?:fixed|common|given|specified) (?:line )?cycle times?"
+                    r"|cycle time (?:[a-z] )?is (?:fixed|common|given|specified)")
+WORST_CASE_STATION_IDLE = r"worst case (?:(?:work ?)?station )?idle times?"
+
 SCHEDULING_FEATURES = {
     "candidate_departures": ((r"candidate (?:bus )?(?:trips?|departures?)|select(?:ing)? departures? from (?:a )?(?:list|pool)",),),
     "line_headways": ((r"(?:line|target|squared) headways?|headway (?:targets?|deviations?)",),),
@@ -67,9 +76,18 @@ SCHEDULING_FEATURES = {
     "peak_demand_cost": ((r"(?:cost|charge|pay(?:ing)?) (?:for|per) (?:the )?peak (?:concurrent |resource )?(?:loads?|demand|use)|peak concurrent load costs?|peak resource costs?",),),
     "signed_start_lags": ((r"signed (?:start |time )?lags?|negative (?:start |time )?lags?|minimum and maximum (?:start |time )?lags?",),),
     "period_bins": ((r"capacitated bins? (?:in|by|per) (?:each |a )?period|bin period pairs?|bin packing by period",),),
-    "ordered_stations": ((r"ordered (?:assembly )?stations?|stations? (?:in|by) line order|assembly line stations?",),),
-    "fixed_station_count": ((r"fixed (?:station count|number of (?:ordered )?stations)|specified number of stations",),),
-    "station_idle_objective": ((r"(?:largest|max(?:imum)?|worst) (?:station )?idle time|smallest station load",),),
+    "ordered_stations": (
+        (r"ordered (?:assembly )?(?:work ?)?stations?|(?:work ?)?stations? (?:in|by) line order"
+         r"|assembly line (?:work ?)?stations?",),
+        # Jobs of a flow shop also visit stations in order. The line models need a fixed station count anyway.
+        (rf"assembly line|{ORDERED_STATIONS}", FIXED_STATION_COUNT),
+    ),
+    "fixed_station_count": ((FIXED_STATION_COUNT,),),
+    "fixed_cycle_time": ((FIXED_CYCLE_TIME, FIXED_STATION_COUNT),),
+    "station_idle_objective": (
+        (r"(?:largest|max(?:imum)?|worst) (?:(?:work ?)?station )?idle time|smallest station load",),
+        (WORST_CASE_STATION_IDLE, FIXED_CYCLE_TIME),
+    ),
     "cyclic_station_setups": ((r"backward (?:changeovers?|setups?)|last to first (?:setup|changeover)|return setup",),),
     "cycle_time_objective": ((r"minimi[sz]e (?:the )?(?:line )?cycle time|cycle time minimization",),),
     "contiguous_order_windows": ((r"contiguous (?:order |work )?windows?|consecutive work periods?|order windows?",),),

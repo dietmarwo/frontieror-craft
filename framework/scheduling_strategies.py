@@ -238,7 +238,9 @@ STRATEGIES = (
     SchedulingStrategy(
         "line-balance", "scheduling", "Ordered assembly station workloads at a fixed cycle time",
         ("ordered_stations", "fixed_station_count", "station_idle_objective"),
-        ("precedence", "time_windows", "load_balance"),
+        ("precedence", "time_windows", "load_balance", "fixed_cycle_time"),
+        "Use this only if every task has one known time that is the same at every station, every position is a single "
+        "station with the same available time, and no sequence has to be decided. "
         "Use scheduling_craft.project.LineBalance with zero-based tasks and stations and a common cycle time. "
         "Preserve inclusive station windows and map tasks back by original ID. Check predecessor stations "
         "and cycle capacity, and subtract the smallest station load, including empty stations, from cycle time.",

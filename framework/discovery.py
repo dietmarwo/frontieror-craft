@@ -511,12 +511,19 @@ class Session:
                 len(gate["families"]) < self.policy.get("min_families", 2))
 
 
-def verify(root):
+def verified_session(root):
+    """Replay the recorded decision and retain the observed input identities."""
     root = Path(root)
     mode = root / "mode.json"
     screen_only = read(mode)["screen_only"] if mode.exists() else False
     require(type(screen_only) is bool, "invalid screen mode")
-    return Session(root, True).run(read(root / "config.json"), screen_only=screen_only)
+    session = Session(root, True)
+    result = session.run(read(root / "config.json"), screen_only=screen_only)
+    return session, result
+
+
+def verify(root):
+    return verified_session(root)[1]
 
 
 def verify_screen(directory, *, slug, base_sha256, checker_sha256, sense):

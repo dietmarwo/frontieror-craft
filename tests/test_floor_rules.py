@@ -151,13 +151,19 @@ class Coverage(Temporary):
 
 class Requests(Temporary):
     def test_small_inputs_keep_their_messages(self):
-        # Apart from the module rules of the first rehearsal, which every current solver request carries once.
+        # Check each added policy once and keep the original message digests
+        # as an independent guard on all surrounding text.
         sent = messages(self.root)
-        rules = requests_auto.MODULE_POLICY
+        plain = {}
         for key, value in sent.items():
-            self.assertEqual(sum(m["content"].count(rules) for m in value), int(key != "chat analyst"), key)
-        plain = {key: flow.digest([dict(m, content=m["content"].replace(rules, "")) for m in value])
-                 for key, value in sent.items()}
+            for policy, expected in (
+                (requests_auto.MODULE_POLICY, key != "chat analyst"),
+                (requests_auto._FEASIBLE_FIRST, key.startswith("auto ")),
+                (requests_auto._NATIVE_SEARCH_BUDGET, key == "auto candidate"),
+            ):
+                self.assertEqual(sum(m["content"].count(policy) for m in value), int(expected), key)
+                value = [dict(m, content=m["content"].replace(policy, "")) for m in value]
+            plain[key] = flow.digest(value)
         self.assertEqual(plain, SMALL_INPUT_MESSAGES)
 
     def test_large_inputs_state_the_floor_time(self):

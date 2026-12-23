@@ -259,6 +259,45 @@ FIRST_SUBMISSION_CHECKS = [
     "feasible answer first.",
 ]
 
+_FEASIBLE_FIRST = (
+    " Find and check a first feasible answer before any expensive optimization, and keep it through repairs,"
+    " model-building failures and solver timeouts."
+)
+_NATIVE_SEARCH_BUDGET = (
+    " Size each solver call from the time left after its model is built, never by a fixed cap such as 3 seconds. If a"
+    " call can overrun its own time limit, split it into smaller steps, run it in a child process which improve stops in"
+    " time, or skip it."
+)
+_CP_SAT_SEARCH = (
+    " With CP-SAT set one search worker and pass the checked incumbent as a hint. Read values only from a FEASIBLE or"
+    " OPTIMAL result. UNKNOWN proves nothing, and INFEASIBLE rules out only the exact model and threshold that were"
+    " solved."
+)
+_SURGERY_SCENARIOS = (
+    " Separate decisions made before durations are known from actions allowed after each scenario is observed."
+    " Keep all first-stage decisions identical across scenarios. Enforce room openings, mandatory assignments"
+    " and cancellation eligibility as specified. Check capacity after recourse in every scenario. When evaluating"
+    " a reassignment, recompute its affected scenario decisions and the objective with the stated weights and signs."
+)
+_LINE_BALANCE_CONSTRUCTION = (
+    " For fixed-count ordered stations with a worst-idle objective, place every task once in the specified stations."
+    " Propagate earliest and latest eligible stations along precedence arcs using the original strictness. Preserve"
+    " station windows and calendar availability. Assign eligible tasks in topological order, prioritizing those with"
+    " tight latest stations or little remaining placement flexibility. Check capacity at each placement and reserve"
+    " room for tasks that must use early stations. Try bounded backtracking or a different priority order when a"
+    " placement strands work. Enforce any within-station ordering or calendar constraints in the original witness."
+    " Recompute worst idle over every specified station, including empty stations when allowed."
+)
+_LINE_BALANCE_BOUNDS = (
+    " This bound needs a common fixed cycle time, the same available time at every station, and known additive task"
+    " durations that do not depend on the station. Skip it if the statement says otherwise. Minimizing"
+    " worst idle is then equivalent to maximizing the minimum load across the fixed station count. The average task load across those stations is an upper"
+    " bound on minimum load. Round down only for integral load units. Test a target minimum load by requiring it"
+    " at every station, using the checked incumbent to seed the search. Keep precedence, calendar, windows and"
+    " capacity in any model whose solved threshold is used for proof. Only proven infeasibility can rule out a"
+    " target. A station-count bound for a different objective does not establish a bound on worst idle."
+)
+
 
 def build(task: dict, checker: str, instances: list[dict], profile: dict, portfolio: dict,
           packages: list[str], files: dict[str, str], framework: dict[str, str],
@@ -318,7 +357,22 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
             " If an optimizer models a relaxation, use it for a subproblem or proposal and repair the full original witness."
         )
     if version == guide_policy.CURRENT:
-        context["instruction"] += MODULE_POLICY
+        context["instruction"] += MODULE_POLICY + _FEASIBLE_FIRST
+        line_balance = {"ordered_stations", "fixed_station_count", "station_idle_objective"}.issubset(
+            classification.get("features", ())
+        )
+        if line_balance:
+            context["instruction"] += _LINE_BALANCE_CONSTRUCTION
+        if classification.get("family") == "scheduling" and {"operating_rooms", "scenarios"}.issubset(
+            classification.get("features", ())
+        ):
+            context["instruction"] += _SURGERY_SCENARIOS
+        if stage == "candidate":
+            context["instruction"] += _NATIVE_SEARCH_BUDGET
+            if {"ortools", "pyjobshop"} & set(package_declarations(packages)):
+                context["instruction"] += _CP_SAT_SEARCH
+            if line_balance and "irregular_station_times" not in classification.get("features", ()):
+                context["instruction"] += _LINE_BALANCE_BOUNDS
     if stage == "candidate":
         if version == guide_policy.CURRENT:
             context["first_submission_checks"] = FIRST_SUBMISSION_CHECKS

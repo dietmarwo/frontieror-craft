@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 from classify import classify
+from portfolio import select
 
 
 class ClassifierTests(unittest.TestCase):
@@ -52,6 +53,141 @@ class ClassifierTests(unittest.TestCase):
                 profile = classify({"statement": statement}, [data], "")
                 self.assertEqual(profile["family"], family)
                 self.assertIn(profile["confidence"], {"medium", "high"})
+
+    def test_scheduling_decisions_expressed_as_assignments(self):
+        cases = (
+            ({"statement": "Assign each task to exactly one of five workstations arranged in series. "
+                           "Respect task precedence and the common cycle time. Minimize idle time.",
+              "output_schema": "For each task, report the assigned workstation and the assignment costs."},
+             {"tasks": [{"duration": 2, "predecessors": []}], "cycle_time": 5},
+             "serial station workloads", {"station_idle_objective"}),
+            ({"statement": "Assign each patient to exactly one operating room across several hospitals. "
+                           "When durations are realized, decide which surgeries to cancel in each scenario. "
+                           "Scenarios carry unequal probabilities.",
+              "output_schema": "Report the hospital and room assignment costs and the cancellations by scenario."},
+             {"hospitals": [{"operating_rooms": [{}]}], "scenarios": [{"probability": 0.6}]},
+             "surgical scheduling recourse", {"shared_room_openings"}),
+        )
+        for task, instance, signal, specialist_only in cases:
+            with self.subTest(signal=signal):
+                profile = classify(task, [instance], "")
+                self.assertEqual(profile["family"], "scheduling")
+                self.assertTrue(any(row["signal"] == signal for row in profile["evidence"]))
+                self.assertTrue(specialist_only.isdisjoint(profile["features"]))
+
+    def test_line_and_surgery_signals_need_their_terms(self):
+        def signals(statement):
+            return {row["signal"] for row in classify({"statement": statement}, [], "")["evidence"]}
+        self.assertIn("named line balancing model", signals("A small assembly line balancing problem."))
+        line = "Tasks of an assembly line are given to stations within the cycle time. {}"
+        self.assertIn("serial station workloads", signals(line.format("Precedence holds.")))
+        self.assertNotIn("serial station workloads", signals(line.format("There is no idle time.")))
+        surgery = "Patients get operating rooms. The duration depends on the scenario. {}"
+        self.assertIn("surgical scheduling recourse", signals(surgery.format("Cases can be cancelled later.")))
+        self.assertNotIn("surgical scheduling recourse", signals(surgery.format("The plan never changes.")))
+        # A cycle time alone is no line.
+        profile = classify({"statement": "Schedule jobs on one machine with a common cycle time. Processing times are "
+                                         "given. Minimize the makespan."}, [], "")
+        self.assertEqual(profile["family"], "scheduling")
+        self.assertNotIn("fixed_cycle_time", profile["features"])
+        # "In order to" gives a purpose and no order.
+        profile = classify({"statement": "Schedule charging jobs with processing times on a fixed number of stations in "
+                                         "order to meet all due dates."}, [], "")
+        self.assertEqual(profile["family"], "scheduling")
+        self.assertIn("fixed_station_count", profile["features"])
+        self.assertNotIn("ordered_stations", profile["features"])
+
+    def test_station_and_cycle_wording_keeps_other_scheduling_models(self):
+        for statement, model in (
+                ("Flexible job shop. Each operation may run on any of its eligible machines. Processing times are "
+                 "integers. Minimize the makespan. {}", "flexible-job-shop"),
+                ("Job shop scheduling with integer processing times in a fixed order. Minimize total weighted "
+                 "tardiness. {}", "fixed-job-shop"),
+                ("Permutation flow shop. Processing times are integers. Minimize the makespan. {}",
+                 "permutation-flow-shop"),
+                ("Schedule jobs on identical parallel machines to minimize total weighted completion time. Processing "
+                 "times are integers. {}", "parallel-completion")):
+            for addition in ("", "Machines are grouped at stations in order to shorten transport.",
+                             "All jobs visit the stations in order.", "Jobs pass the stations in sequence.",
+                             "Jobs visit the stations in order. The plant repeats its plan with a given cycle time.",
+                             "Jobs visit the stations in order. Report the machine idle time.",
+                             "There is a fixed number of work stations arranged in series on an assembly line floor.",
+                             "The plant repeats its plan with a given cycle time."):
+                with self.subTest(model=model, addition=addition):
+                    profile = classify({"statement": statement.format(addition)}, [], "")
+                    plan = select(profile, ["ortools==9.15.6755", "scheduling-craft==0.5.0"], 60)
+                    self.assertIn(model, {row["id"] for row in (plan["primary"], *plan["alternatives"])})
+
+    def test_station_and_hospital_assignment_without_scheduling_structure(self):
+        statements = (
+            "Find a one-to-one assignment of workers to workstations arranged in series. Minimize travel costs.",
+            "Find a one-to-one assignment of staff to operating rooms across hospitals. "
+            "Staff availability is given for different scenarios. There are no cancellations.",
+            "Assign one worker to each of the stations of an assembly line. Every worker takes all tasks of the "
+            "station. The cycle time is given. Minimize the total cost of the one-to-one assignment, ignoring idle time.",
+        )
+        for statement in statements:
+            with self.subTest(statement=statement):
+                profile = classify({"statement": statement}, [{"cost_matrix": [[2, 4], [4, 2]]}], "")
+                self.assertEqual(profile["family"], "assignment")
+
+    def test_fixed_line_idle_objective_and_specialist_guards(self):
+        statement = ("Assign each task to a fixed number of workstations arranged in series. "
+                     "The fixed cycle time caps each station's workload. Respect precedence and minimize "
+                     "the worst-case station idle time.")
+        data = {"workstations": [{"capacity": 10}], "tasks": [{"duration": 2}], "cycle_time": 10}
+
+        def line_profile(text):
+            return classify({"statement": text, "objective": "minimize"}, [data], "")
+
+        def line_audit(profile):
+            plan = select(profile, ["scheduling-craft==0.2.0"], 10)
+            return next(row for row in plan["match_audit"] if row["id"] == "line-balance")
+
+        profile = line_profile(statement)
+        self.assertTrue({"ordered_stations", "fixed_station_count", "fixed_cycle_time", "precedence",
+                         "station_idle_objective"}.issubset(profile["features"]))
+        self.assertNotIn("robust", profile["features"])
+        self.assertEqual(line_audit(profile)["blockers"], [])
+
+        for text in ("Assign each task to one of a fixed number of stations on the assembly line. Stations share a common "
+                     "cycle time. Respect precedence. Minimize the largest station idle time.",
+                     "There is a fixed number of work stations arranged in series. The cycle time is fixed. Respect the "
+                     "precedence graph of the tasks and minimize the worst-case idle time across stations."):
+            with self.subTest(text=text):
+                self.assertEqual(line_audit(line_profile(text))["blockers"], [])
+
+        uncertain = line_profile(statement + " Task processing times vary across scenarios.")
+        self.assertIn("robust", uncertain["features"])
+        self.assertIn("robust", line_audit(uncertain)["unsupported_constraints"])
+        for addition in ("Task times lie in intervals, and at most three tasks take their longest duration.",
+                         "Each task time may increase by up to 20 percent.",
+                         "Only a lower and an upper value are given for each task.",
+                         "Task times deviate from their nominal values under a budget of Gamma.",
+                         "Task times vary between two values.",
+                         "The duration of a task is only estimated and may turn out longer than planned.",
+                         "How long a task takes depends on the station.", "A matrix gives the time per task and station.",
+                         "Each operator has an efficiency factor.", "Task times have a mean and a variance.",
+                         "The cycle time must be met with 95 percent probability.",
+                         "Optimistic, likely and pessimistic times are listed.", "Some stations are shut in part of the cycle.",
+                         "Up to two identical parallel stations may be opened at any position.",
+                         "Task times lie in intervals.", "Only nominal task times are given.",
+                         "Maintenance calendars reduce the available time of some stations."):
+            with self.subTest(addition=addition):
+                for text in (statement, statement.replace("worst-case", "largest")):
+                    profile = line_profile(f"{text} {addition}")
+                    self.assertIn("irregular_station_times", line_audit(profile)["unsupported_constraints"])
+        for addition in ("Tasks are numbered in the range 1 to 200.", "Report the line efficiency.",
+                         "Calendar weeks play no role.", "Report a nominal objective.", "Count the tasks per station."):
+            with self.subTest(addition=addition):
+                self.assertEqual(line_audit(line_profile(f"{statement} {addition}"))["blockers"], [])
+        explicit = line_profile(statement + " A robust model accounts for uncertain task times.")
+        self.assertIn("robust", explicit["features"])
+
+        changeovers = line_profile(statement + " Include sequence-dependent setup times.")
+        self.assertIn("setup_times", line_audit(changeovers)["unsupported_constraints"])
+        variable = line_profile(statement.replace("The fixed cycle time", "A decision-dependent cycle time"))
+        self.assertIn("station_idle_objective", line_audit(variable)["missing_features"])
 
     def test_renaming_ignores_provenance_and_reference_data(self):
         original = {
