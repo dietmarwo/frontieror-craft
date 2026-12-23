@@ -43,3 +43,5 @@ cd "$run_dir"
 for suite in auto_craft auto_portfolio auto_requests auto_scheduling_guides auto_wheels auto_native_replay selection_rules; do
   "$python_bin" -B "$root/tests/$suite.py"
 done
+# The catalogue names only the current pins.
+case "$1" in C15|C16) "$python_bin" -B "$root/tests/auto_catalogue.py" ;; esac

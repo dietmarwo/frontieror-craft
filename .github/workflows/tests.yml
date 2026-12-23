@@ -56,6 +56,7 @@ jobs:
           python -B tests/auto_requests.py
           python -B tests/test_guide_policy.py
           python -B tests/auto_craft.py
+          python -B tests/test_library_catalogue.py
           python -B tests/auto_emit.py
           python -B tests/auto_fixtures.py
           python -B tests/auto_choose.py

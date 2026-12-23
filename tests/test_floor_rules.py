@@ -325,6 +325,16 @@ class TryModule(Temporary):
         result, _ = self.command(ALGORITHM, None, "--limit", "20")
         self.assertEqual([row["limit_s"] for row in result["trials"]], [2, 10, 20])
 
+    def test_instance_named_like_a_file_of_the_trial(self):
+        # These clash with files which the task or a trial keeps beside its copy of the instance.
+        for name in ("task.json", "solution.json", "check.json", "floor", "peak-kib"):
+            own = self.tmp / "own" / name
+            own.parent.mkdir(exist_ok=True)
+            own.write_text('{"value": 9}')
+            with self.subTest(name=name):
+                result, _ = self.command(ALGORITHM, own)
+                self.assertEqual([row["objective"] for row in result["trials"]], [9, 9])
+
     def test_failures(self):
         body = '    prove("The only permitted answer has the input value.")'
         # The wrapper passes a time as start. Expecting an answer there crashes after the floor was published.

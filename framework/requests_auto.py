@@ -14,6 +14,7 @@ from worker_policy import policy
 import capabilities
 import craft_guides
 import flow
+import library_catalogue
 import structured_candidate
 from timing import validate_timing_profile
 
@@ -282,6 +283,11 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
             policy_version=version,
             features=classification.get("features", ()),
         )
+        # The guides need a recognized task. The catalogue lets the model match an unrecognized one itself.
+        routines = library_catalogue.catalogue(packages) if version == guide_policy.CURRENT else []
+        if routines:
+            context["library_catalogue"] = routines
+            context["instruction"] += library_catalogue.INSTRUCTION
         if guides:
             context["api_guides"] = guides
             if any(g["backend"] == "lp-ip-craft" for g in guides):
