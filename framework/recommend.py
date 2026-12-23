@@ -116,8 +116,11 @@ def _previous(record, slug, known_archives, base, binding):
     previous_hash, solvers = known_archives(_path(base, record["archive"]))
     require(previous_hash == record["archive_sha256"] and slug in solvers,
             f"{slug}: prior upload does not contain this problem or its archive changed")
+    # The rows of an upload say nothing about a solver which replaces the uploaded one.
+    require(solvers[slug] == binding["solver_sha256"],
+            f"{slug}: solver differs from the one in upload {reference}, supply first-upload evidence for it")
     return {"archive_sha256": previous_hash, "submission_id": reference, "solver_sha256": solvers[slug],
-            "solver_unchanged": solvers[slug] == binding["solver_sha256"]}
+            "solver_unchanged": True}
 
 
 def _pins(packages):
@@ -154,7 +157,7 @@ def _floor(floors, slug, current):
     """Accept a checked floor which the bundle selected and replayed on every public instance."""
     frozen = floors["path"] / "frozen"
     require(flow.read(frozen / "automation" / slug / "selected.json")["winner"] == "floor",
-            f"{slug}: the bundle selected a candidate, supply first-upload evidence or a previous upload")
+            f"{slug}: the bundle selected a candidate, supply first-upload evidence or a previous upload of the same solver")
     require(current["solver_sha256"] == floors["problems"][slug]["algorithm_sha256"],
             f"{slug}: archived solver differs from the floors bundle")
     require(_input_hash(frozen / "inputs", slug) == current["inputs_sha256"],
@@ -225,8 +228,8 @@ def review(archive, plan, *, now=None, new_receipt=False):
                         "The floors bundle built a different archive, review its replay/candidate.zip")
             evidence[slug] = {"floor": _floor(floors, slug, current)}
         else:
-            raise ValueError(f"{slug}: supply first-upload evidence or a verified previous upload, "
-                             "or mark a checked floor; exactly one of them")
+            raise ValueError(f"{slug}: supply first-upload evidence or a verified previous upload "
+                             "of the same solver, or mark a checked floor; exactly one of them")
     require("floors" not in selected or floors is not None, "No problem uses the floors block, remove it")
     artifacts = selected.get("artifacts", {})
     require(isinstance(artifacts, dict), "Expected a map of supporting artifact names to files")

@@ -25,9 +25,9 @@ class RecommendationCutoff(unittest.TestCase):
             flow.save(inputs / "example.json", {"value": 1})
             archive = root / "current.zip"
             previous = root / "previous.zip"
-            for target, source in ((archive, "_TESTING_PROBE = {'slug': 'toy'}\n"), (previous, "pass\n")):
+            for target in (archive, previous):
                 with ZipFile(target, "w") as packed:
-                    packed.writestr("toy/solve.py", source)
+                    packed.writestr("toy/solve.py", "_TESTING_PROBE = {'slug': 'toy'}\n")
             plan = root / "plan.json"
             receipt = root / "receipt.json"
             selected = {

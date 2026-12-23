@@ -27,7 +27,7 @@ class Recommend(unittest.TestCase):
         self.candidate = self.root / "candidate.zip"
         self.previous = self.root / "previous.zip"
         self.pack(self.candidate, {"new": "pass", "repeat": "pass"})
-        self.pack(self.previous, {"repeat": "print('original')"})
+        self.pack(self.previous, {"repeat": "pass", "other": "print('original')"})
         self.plan = self.root / "plan.json"
         self.manifest = self.root / "stress.json"
         self.receipt = self.root / "recommendation.json"
@@ -79,7 +79,36 @@ class Recommend(unittest.TestCase):
         self.assertEqual(created.stdout, checked.stdout)
         evidence = flow.read(self.receipt)["evidence"]
         self.assertTrue(evidence["new"]["first_upload"]["audit"]["ok"])
-        self.assertFalse(evidence["repeat"]["previous_upload"]["solver_unchanged"])
+        self.assertTrue(evidence["repeat"]["previous_upload"]["solver_unchanged"])
+
+    def test_changed_solver_needs_the_audit_despite_a_previous_upload(self):
+        self.pack(self.previous, {"repeat": "print('original')"})
+        repeat = self.selected["problems"]["repeat"]
+        repeat["previous_upload"]["archive_sha256"] = flow.sha(self.previous)
+        flow.save(self.plan, self.selected)
+        with self.assertRaisesRegex(ValueError, "repeat: solver differs from the one in upload example-submission"):
+            recommend.review(self.candidate, self.plan)
+        del repeat["previous_upload"]
+        panel = {**self.panel, **repeat, "yardstick": "the uploaded solver"}
+        repeat["first_upload"] = "repeat.json"
+        flow.save(self.plan, self.selected)
+        flow.save(self.root / "repeat.json", panel)
+        self.assertEqual(recommend.review(self.candidate, self.plan)["status"], "recommended")
+        panel["cases"][0]["yardstick_cost"] = 97
+        flow.save(self.root / "repeat.json", panel)
+        with self.assertRaisesRegex(ValueError, "repeat: first-upload audit failed: large-tight: ratio"):
+            recommend.review(self.candidate, self.plan)
+
+    def test_solvers_may_come_from_different_previous_uploads(self):
+        other = self.root / "other.zip"
+        self.pack(other, {"new": "pass", "repeat": "print('original')"})
+        new = self.selected["problems"]["new"]
+        del new["first_upload"]
+        new["previous_upload"] = {"archive": "other.zip", "archive_sha256": flow.sha(other), "submission_id": "second"}
+        flow.save(self.plan, self.selected)
+        evidence = recommend.review(self.candidate, self.plan)["evidence"]
+        self.assertEqual({slug: row["previous_upload"]["submission_id"] for slug, row in evidence.items()},
+                         {"new": "second", "repeat": "example-submission"})
 
     def test_missing_and_failed_audit_block_recommendation(self):
         del self.selected["problems"]["new"]["first_upload"]
