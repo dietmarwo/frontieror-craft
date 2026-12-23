@@ -44,7 +44,7 @@ def selection(things):
             r" (?:(?:the|a|an|some|which|any|each|every|all|exactly|at|most|least|one|k|n|subset|set|of|or|rejects?"
             rf"|available|candidate|compatible|cargo) ){{0,5}}{things}"
             rf"|{things} (?:to (?:choose|select|pick|pack|take|include|accept|load|fund)|(?:is|are|be) {taken}|{taken}"
-            rf")|(?<!in the ){things} you (?:choose|select|pick|pack|take)|assign {things} to"
+            rf")|(?!order you ){things} you (?:choose|select|pick|pack|take)|assign {things} to"
             rf"|(?:each|every) {things} whether")
 
 

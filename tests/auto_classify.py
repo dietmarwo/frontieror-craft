@@ -198,8 +198,8 @@ class ClassifierTests(unittest.TestCase):
                  "unknown", "timed batch processing"),
                 ("Each job on the single press has a size and a value lost per hour of delay. The buffer has a limited "
                  "capacity. Decide in which order the products are made.", "unknown", "value under weight limit"),
-                ("Every shipment has a weight and a value. The van has a capacity. Deliver the shipments in the order "
-                 "you choose.", "unknown", "value under weight limit"),
+                ("Every shipment has a weight and a value. The van has a capacity. Deliver the shipments in whatever "
+                 "order you choose.", "unknown", "value under weight limit"),
                 ("Choose which forest roads to construct. Trucks haul freight and may only traverse constructed roads.",
                  "unknown", "freight movements on roads"),
                 ("A treasurer links accounts so that cash flows keep each balance nonnegative.", "unknown",
