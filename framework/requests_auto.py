@@ -289,8 +289,9 @@ _LINE_BALANCE_CONSTRUCTION = (
     " Recompute worst idle over every specified station, including empty stations when allowed."
 )
 _LINE_BALANCE_BOUNDS = (
-    " With a common fixed cycle time, the same available time at every station and additive task durations, minimizing"
-    " worst idle is equivalent to maximizing the minimum load across the fixed station count. The average task load across those stations is an upper"
+    " This bound needs a common fixed cycle time, the same available time at every station, and known additive task"
+    " durations that do not depend on the station. Skip it if the statement says otherwise. Minimizing"
+    " worst idle is then equivalent to maximizing the minimum load across the fixed station count. The average task load across those stations is an upper"
     " bound on minimum load. Round down only for integral load units. Test a target minimum load by requiring it"
     " at every station, using the checked incumbent to seed the search. Keep precedence, calendar, windows and"
     " capacity in any model whose solved threshold is used for proof. Only proven infeasibility can rule out a"

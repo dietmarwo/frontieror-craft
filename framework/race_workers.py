@@ -119,7 +119,7 @@ def _launch(job, cpus, search_threads=None, *, acceptance_lock=None, on_launch=N
             try:
                 result = json.loads(run.stdout)
                 flow.check(isinstance(result, dict), "expected one JSON object")
-            except ValueError as error:
+            except (ValueError, RecursionError) as error:
                 # The trial ran, so this is no problem of its setup.
                 return _failure(cpus, f"trial result unreadable: {error}",
                                 log=run.stderr.strip()[-flow.DIAGNOSTIC_CHARS:]) | provenance

@@ -171,7 +171,7 @@ class Audit(unittest.TestCase):
     def test_a_solver_cannot_pose_as_a_trial_that_never_started(self):
         # A solver that writes to the output of its worker spoils the result line.
         workers = cold.race_workers
-        for output in ("x{}", "[]", ""):
+        for output in ("x{}", "[]", "", "[" * 200_000):
             with patch.object(workers.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=output, stderr="")):
                 job = dict(slug="synthetic", limit=4, **{name: str(self.root / file) for name, file in (
                     ("solver", "trial.py"), ("checker", "checker.py"), ("instance", "small.json"))})

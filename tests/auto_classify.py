@@ -170,6 +170,7 @@ class ClassifierTests(unittest.TestCase):
                          "Each operator has an efficiency factor.", "Task times have a mean and a variance.",
                          "The cycle time must be met with 95 percent probability.",
                          "Optimistic, likely and pessimistic times are listed.", "Some stations are shut in part of the cycle.",
+                         "Up to two identical parallel stations may be opened at any position.",
                          "Task times lie in intervals.", "Only nominal task times are given.",
                          "Maintenance calendars reduce the available time of some stations."):
             with self.subTest(addition=addition):

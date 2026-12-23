@@ -616,7 +616,7 @@ IRREGULAR_STATIONS = patterns((
     r"|fluctuat\w*|increases?|longer|longest|lower and (?:an )?upper|maximal (?:times?|durations?|values?)|overruns?"
     r"|disturbances?|delays?|breakdowns?|depend(?:s|ing)? on (?:the |its |their )?(?:work ?)?stations?"
     r"|(?:times?|durations?) (?:per|by|for each) (?:task and )?(?:work ?)?stations?|efficiency factors?|faster|slower"
-    r"|calendars|maintenance|shut|available times?",
+    r"|calendars|maintenance|shut|available times?|parallel (?:work ?)?stations?",
 ))[0]
 LINE_FEATURES = {"ordered_stations", "fixed_station_count", "fixed_cycle_time"}
 SHOPS = patterns((r"(?:job|flow|open) shops?|parallel machines?",))[0]

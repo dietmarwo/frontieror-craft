@@ -110,11 +110,17 @@ def generation_guidance():
     serial = scheduling_case("Assign tasks with precedence to a fixed number of workstations arranged in series "
                              "with a fixed cycle time. Minimize worst-case idle time.")
     assert "upper bound on minimum load" in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **serial)
+    # No word list finds every irregular line, so the guide of the line model names its conditions.
+    from portfolio import select
+    packages = ["scheduling-craft==0.5.0"]
+    offered = request(**serial, **candidate, packages=packages, portfolio=select(serial["profile"], packages, 10))
+    guides = json.loads(offered["messages"][1]["content"])["api_guides"]
+    assert any("one known time that is the same at every station" in guide["guidance"] for guide in guides)
     surgery = scheduling_case("Schedule surgeries for patients in operating rooms with stochastic duration "
                               "scenarios and cancellation recourse.")
     assert "after recourse in every scenario" in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **surgery)
     assert "after recourse in every scenario" not in line_candidate
-    assert "same available time at every station" in line_candidate
+    assert "same available time at every station" in line_candidate and "Skip it if" in line_candidate
     # The surgery text needs scenarios and a scheduling label, the line texts need the idle objective.
     calm = surgery | {"profile": surgery["profile"] | {
         "features": [name for name in surgery["profile"]["features"] if name != "scenarios"]}}
