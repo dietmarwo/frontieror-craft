@@ -76,8 +76,8 @@ def progress(root, skip=()):
                 observations, record["stage"], floor_only=flow.stage1_floor_only(task))
         if (folder / "selected.json").exists():
             state["selected"] = automation.process(root, slug, settings, readonly=True)["selected"]
-            state["errors"].extend(f"repeated run of {name}: {error}" for name, error in sorted(
-                flow.read(folder / "selected.json").get("failed_repeats", {}).items()))
+            warning = flow.read(folder / "selected.json").get("warning")
+            state["errors"].extend([warning] if warning else [])
         states[slug] = state
     return {"round": record["round"], "stage": record["stage"], "tasks": states,
             "deployment_sha256": settings["deployment_sha256"]}

@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -187,8 +188,8 @@ class Workflow(unittest.TestCase):
         self.assertIn("candidate-2", state["request"])
         context = self.context(state)
         self.assertEqual(context["previous_candidate"], {"attempt": 1, "source": loser, "decided_by": "floor-ratio", "against_floor_percent": [
-            {"instance_number": 1, "limit_s": 10, "runs": 3, "percent": 20.0},
-            {"instance_number": 2, "limit_s": 10, "runs": 3, "percent": -10.0}]})
+            {"instance_number": 1, "limit_s": 10, "runs": 3, "floor_runs": 3, "percent": 20.0},
+            {"instance_number": 2, "limit_s": 10, "runs": 3, "floor_runs": 3, "percent": -10.0}]})
         self.assertIn(requests_auto.LOST_POLICY + requests_auto.LOST_RULES["floor-ratio"], context["instruction"])
         self.assertNotIn("previous_failures come from", context["instruction"])
         self.assertEqual(context["previous_failures"], [])
@@ -261,7 +262,25 @@ class Workflow(unittest.TestCase):
         with patch.object(qualification.auto, "settings_for", return_value={"deployment_sha256": "x"}), \
                 patch.object(automation, "process", return_value=state):
             errors = qualification.progress(self.root)["tasks"]["toy"]["errors"]
-        self.assertIn("repeated run of floor: toy/one.json/10s/candidate: late", errors)
+        self.assertIn(state["warning"], errors)
+
+    def test_a_failed_floor_repeat_gives_a_later_candidate_no_free_win(self):
+        both = {"floor": ["late"], "candidate": ["exit code 1"]}
+        self.answer(module({"one": 100, "two": 100}))
+        with self.fake_repeats(both):
+            self.answer(module({"one": 101, "two": 100}))
+        # A copy of the round which stops here with the floor alone still carries the warning.
+        copy = self.tmp / "copy"
+        shutil.copytree(self.root, copy)
+        state = self.answer(module({"one": 10, "two": 10}), expected=0)
+        self.assertEqual((state["winner"], state["selected"]), ("floor", "floor-1"))
+        self.assertIn("failed a repeated run", state["warning"])
+        self.root = copy
+        state = self.command("run", "--floor-only")["toy"]
+        self.assertEqual(state["winner"], "floor")
+        self.assertIn("failed a repeated run", state["warning"])
+        self.command("build", self.tmp / "bundle")
+        auto.verify(self.tmp / "bundle")
 
     def test_the_order_changes(self):
         self.answer(module({"one": 100, "two": 100}))
