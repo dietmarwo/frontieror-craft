@@ -75,6 +75,23 @@ class TestAudit(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.audit()
 
+    def test_inconsistent_plan(self):
+        for changes, message in ((dict(reference="10"), "Bad reference"), (dict(reference=True), "Bad reference"),
+                                 (dict(reference=11), "Plan varies"), (dict(objective_sense="best"), "Bad direction")):
+            with self.subTest(changes=changes), patch.dict(self.slots[0], changes), patch.dict(self.rows[0], changes):
+                same = {} if message == "Plan varies" else changes
+                with patch.dict(self.slots[1], same), patch.dict(self.rows[1], same):
+                    with self.assertRaisesRegex(ValueError, message):
+                        self.audit()
+        absent = dict(present=False)
+        with patch.dict(self.slots[0], absent), patch.dict(self.slots[1], absent):
+            with self.assertRaisesRegex(ValueError, "selected task with missing input"):
+                self.audit()
+        opposite = dict(objective_sense="maximize")
+        with patch.dict(self.slots[0], opposite), patch.dict(self.slots[1], opposite):
+            with self.assertRaisesRegex(ValueError, "Inconsistent task direction"):
+                self.audit()
+
     def test_no_reference(self):
         for i in (0, 1):
             self.slots[i]["reference"] = None
@@ -94,14 +111,22 @@ class TestAudit(unittest.TestCase):
             with patch.object(sys, "argv", ["audit", *paths]), redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(ra.main(), 0)
                 self.assertTrue(json.loads(out.getvalue())["passed"])
-                for i, value in ((1, b' ' + plan), (4, b'{"elapsed_s":1,"elapsed_s":2}')):
-                    with self.subTest(i=i), redirect_stderr(io.StringIO()):
+                rows = Path(paths[3])
+                complete = rows.read_bytes()
+                rows.write_text(json.dumps(self.rows[2:]))
+                self.assertEqual(ra.main(), 1)
+                rows.write_bytes(complete)
+                for i, value, message in (
+                        (1, b' ' + plan, "Slot digest mismatch"), (4, b'{"elapsed_s":1,"elapsed_s":2}', "Repeated JSON key"),
+                        (4, b"{}", "Missing field 'elapsed_s'"), (4, b"[]", "Wrong record type")):
+                    with self.subTest(i=i), redirect_stderr(io.StringIO()) as errors:
                         p = Path(paths[i])
                         saved = p.read_bytes()
                         p.write_bytes(value)
                         with self.assertRaises(SystemExit) as exc:
                             ra.main()
                         self.assertEqual(exc.exception.code, 2)
+                        self.assertIn(message, errors.getvalue())
                         p.write_bytes(saved)
 
 

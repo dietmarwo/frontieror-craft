@@ -13,6 +13,10 @@ TASK_PATHS_SHA256 = "e1e152cabb924a37e483c4928817a70c73f70dd8062792997b6ea3260be
 CONTRACTS = ("release_contract.py", "solverless_witness.py")
 
 
+class CountError(ValueError):
+    """The only refusal whose text is printed. It contains no task ID."""
+
+
 def inventory(index):
     if (index["id"] != sample.DATASET or index["sha"] != sample.REVISION
             or index["private"] is not False or index["gated"] is not False):
@@ -54,8 +58,8 @@ def select(index, used, expected):
                             sha256=sha256(raw).hexdigest()))
         seen.update(previous)
     remaining = sorted(set(ids) - practice - reserved - seen)
-    if not records or not remaining or len(remaining) != expected:
-        raise ValueError("Unexpected number of remaining IDs")
+    if not remaining or len(remaining) != expected:
+        raise CountError(f"Found {len(remaining)} remaining IDs, expected {expected}. A roster needs at least one")
     sample.validate_ids(remaining)
     contracts = {}
     for slug in remaining:
@@ -107,8 +111,10 @@ def main():
     try:
         index = json.loads(args.index.read_bytes())
         result = write_selection(args.output, select(index, args.used, args.expect), args.expect_sha256)
+    except CountError as error:
+        parser.error(str(error))
     except (ValueError, KeyError, TypeError, RecursionError, OSError):
-        parser.error("Check the pinned index, usage lists, expected count and fresh output path")
+        parser.error("Check the pinned index, usage lists, roster digest and fresh output path")
     print(json.dumps(result, indent=2, sort_keys=True))
 
 

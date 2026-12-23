@@ -345,7 +345,8 @@ private JSON lists of previously used benchmark IDs. Supply the original
 benchmark IDs even if a workspace directory has a different name. The selector
 checks the task filename inventory, removes practice and registered reserve
 IDs, and subtracts the union of the supplied lists. Separate usage lists may
-overlap. Within each list, repeated IDs, including case variants, are errors.
+overlap. An empty list and repeated IDs within one list, including case
+variants, are errors.
 The catalogue determines spelling and the result is sorted.
 
 ```bash
@@ -354,7 +355,8 @@ python -B framework/remaining.py "$INDEX" "$NEW_PRIVATE_DIRECTORY" \
   --expect-sha256 "$EXPECTED_ROSTER_SHA256"
 ```
 
-For a first inventory, omit the optional digest. A count alone cannot detect
+For a first inventory, omit the optional digest. If the count differs, the
+command stops and prints the count that it found. A count alone cannot detect
 an exchange of two IDs. Compare the roster to an independent usage record
 before pinning the SHA-256 of the exact `remaining.json` bytes for future runs.
 The tool cannot detect activity missing from the supplied records. It makes
@@ -382,8 +384,11 @@ sampling and the reserve registry are unchanged.
 
 ### Audit a saved development replay
 
-Run the following offline command after freezing the task roster, collecting
-the verified bundle decisions and recording the replay. Use private paths.
+This audit is for replays that an own script has run, for example on a roster
+which `framework/rehearse.py` does not accept. No tool in this repository writes
+its input files, and the rows of a `rehearse.py` report lack the plan fields.
+Freeze the task roster, collect the verified bundle decisions and record the
+replay first. Use private paths.
 
 ```bash
 python -B framework/replay_audit.py remaining.json slots.json run-lock.json \
@@ -402,8 +407,8 @@ Save an array of rows that repeat the slot fields and `selected`. Include
 Keep the framework result fields including `independent_checker`, `elapsed_s`,
 `objective` on success and `error` on failure. The finish receipt records the
 whole replay's `elapsed_s`. The audit assumes trusted lock, clock, references
-and checker records. Retain the source and witness digests for a separate
-integrity check. This tool cannot authenticate a bundle or recheck feasibility.
+and checker records. Keep the solver sources, the saved answers and their hashes
+for a separate integrity check. This tool cannot authenticate a bundle or recheck feasibility.
 
 An absent row, unavailable input, missing reference, diagnostic result or
 rejection earns zero. The stress mean also discards all credit for any task
@@ -447,6 +452,7 @@ supplied records. The sampler and the rehearsal do print task IDs.
 The sampler rejects mixed or ordinary IDs in holdout mode. Even a whitespace
 change to the frozen manifest invalidates its digest. Explicit partial checks
 with `--holdout --task` fetch task data and can expose the final test.
+A reserved ID cannot contain a hyphen.
 The sampler checks reference coverage before fetching reserved task files.
 It accepts files up to 10 MB, and `framework/local_intake.py` refuses reserved
 tasks. Choose a reserve whose files fit, or prepare an import for larger ones

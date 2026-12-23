@@ -109,7 +109,12 @@ class SampleTests(unittest.TestCase):
         resources[f"tasks/{paper_id}/feasibility_check.py"] = CHECKER.encode()
         resources[f"tasks/{paper_id}/problem_description.txt"] = b"Return the input minimum."
         self.assertEqual(sample.workspace_slug("Synthetic-Task-01"), "Synthetic_Task_01")
-        self.assertEqual(sample.workspace_slug(paper_id, holdout=True), paper_id)
+        with patch.object(sample, "RESERVED", {sample.id_digest(paper_id)}), patch.object(sample, "fetch") as fetch:
+            with self.assertRaisesRegex(ValueError, "Reserved task requires --holdout"):
+                sample.prepare_task(paper, Path("."))
+            with self.assertRaisesRegex(ValueError, "cannot contain a hyphen"):
+                sample.validate_ids([paper_id], holdout=True)
+            fetch.assert_not_called()
         with TemporaryDirectory() as directory:
             root = Path(directory)
             index = root / "index.json"
@@ -192,7 +197,7 @@ class SampleTests(unittest.TestCase):
                 fetch.assert_not_called()
 
     def test_holdout_audit_reports_aggregate_exclusions(self):
-        ids = [f"synthetic-holdout{index}" for index in range(30)]
+        ids = [f"syntheticholdout{index}" for index in range(30)]
         raw = json.dumps(ids).encode()
         hashes = frozenset(sha256(slug.encode()).hexdigest() for slug in ids)
         with TemporaryDirectory() as directory, patch.object(sample, "RESERVED", hashes), \

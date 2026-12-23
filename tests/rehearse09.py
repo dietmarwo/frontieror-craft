@@ -143,6 +143,7 @@ class RehearsalTests(unittest.TestCase):
                 self.assertIn("error", result)
                 self.assertFalse(result["accepted"])
                 self.assertEqual(result["score"], 0)
+            self.assertIn("error", rehearse.execute(None, (*item[:4], "best", 1)))
             for problem in (ArithmeticError("failed"), lambda *_: float("inf")):
                 with patch.object(rehearse, "score", side_effect=problem):
                     result = rehearse.execute(None, item)
@@ -150,6 +151,8 @@ class RehearsalTests(unittest.TestCase):
                     self.assertFalse(result["accepted"])
                     self.assertEqual(result["score"], 0)
             self.assertTrue(rehearse.execute(None, item)["accepted"])
+        with patch.object(workflow, "case", return_value=dict(independent_checker=False, objective=1)):
+            self.assertFalse(rehearse.execute(None, item)["accepted"])
 
     def test_reference_ratios(self):
         cases = [(10, 5, "minimize", 0.5), (-5, -10, "minimize", 0.5),

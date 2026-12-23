@@ -131,7 +131,11 @@ def main():
         result = audit(roster, data["slots"], data["lock"]["tasks"], data["rows"],
                        data["finished"]["elapsed_s"], args.limits)
         result["sha256"] = {k: sha256(v).hexdigest() for k, v in raw.items()}
-    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as error:
+    except KeyError as error:
+        parser.error(f"Missing field {error}")
+    except TypeError as error:
+        parser.error(f"Wrong record type: {error}")
+    except (OSError, ValueError, RecursionError, OverflowError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
     return 0 if result["passed"] else 1

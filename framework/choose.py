@@ -134,18 +134,10 @@ def _review(rows, expected, local=False, *, resources=None, stage1_floor=False):
     return checked
 
 
-def _ratio(value, reference, sense):
-    try:
-        return workflow.reference_ratio(value, reference, sense)
-    except ZeroDivisionError:
-        # The reciprocal of an underflowed ratio exceeds the score cap.
-        return 2.0
-
-
 def oriented_ratio(value, floor, sense):
     """Capped oriented ratio that also accepts integers too large for a float."""
     try:
-        return _ratio(value, floor, sense)
+        return workflow.reference_ratio(value, floor, sense)
     except OverflowError:
         # Local checker evidence accepts integers larger than a float can hold.
         # The usual ratio handles ties, zeros and sign changes before division.

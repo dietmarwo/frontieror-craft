@@ -53,6 +53,7 @@ class RemainingTests(unittest.TestCase):
                 remaining.main()
             except SystemExit as exc:
                 self.assertEqual(exc.code, 2)
+                self.message = err.getvalue()
                 self.assertNotIn("toy-case", err.getvalue())
                 self.assertEqual(out.getvalue(), "")
                 return None
@@ -93,6 +94,17 @@ class RemainingTests(unittest.TestCase):
                 self.assertIsNone(self.invoke())
                 self.assertFalse(self.output.exists())
 
+    def test_changed_names_and_registry(self):
+        with patch.object(remaining, "TASK_PATHS_SHA256", "0" * 64):
+            self.assertIsNone(self.invoke())
+        for name, value in (("PRACTICE", {"practice", "absent"}), ("PRACTICE", {"practice", "spent"}),
+                            ("RESERVED", {sample.id_digest("spent"), "0" * 64})):
+            with self.subTest(name=name), patch.object(sample, name, value):
+                self.assertIsNone(self.invoke())
+                self.assertIn("Check the pinned index", self.message)
+        self.assertFalse(self.output.exists())
+        self.assertIsNotNone(self.invoke())
+
     def test_missing_standard_file_even_with_matching_digest(self):
         missing = "tasks/toy-case/instance/tiny_instance.json"
         self.index_data["siblings"].remove({"rfilename": missing})
@@ -113,6 +125,10 @@ class RemainingTests(unittest.TestCase):
 
     def test_bad_history_count_or_output(self):
         self.assertIsNone(self.invoke(expect=2))
+        self.assertIn("Found 3 remaining IDs, expected 2", self.message)
+        sample.dump(self.usage[0], ["earlier", "toy-case", "extra", "asset"])
+        self.assertIsNone(self.invoke(expect=0))
+        self.assertIn("Found 0 remaining IDs", self.message)
         for bad in ([], ["unknown"], ["../old"], ["EARLIER", "earlier"], {"earlier": 1}):
             sample.dump(self.usage[0], bad)
             self.assertIsNone(self.invoke())

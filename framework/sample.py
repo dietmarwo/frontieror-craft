@@ -92,6 +92,9 @@ def validate_ids(slugs, *, holdout=False, complete=False):
         raise ValueError("Reserved task requires --holdout")
     if holdout and not digests <= RESERVED:
         raise ValueError("--holdout accepts only reserved tasks")
+    # A reserved task keeps its ID as the workspace name, which allows no hyphen.
+    if holdout and not all(s.isalnum() for s in slugs):
+        raise ValueError("A reserved task ID cannot contain a hyphen")
     if complete and digests != RESERVED:
         raise ValueError("Expected the complete frozen set of 30 reserved tasks")
 
@@ -229,9 +232,9 @@ def choose(metadata, indexed, objectives):
     return selected
 
 
-def workspace_slug(paper_id, *, holdout=False):
-    """Map validated development IDs to workspace names, preserving holdout IDs."""
-    if holdout or "-" not in paper_id:
+def workspace_slug(paper_id):
+    """Map a validated ID to a workspace name. Only development IDs may contain hyphens."""
+    if "-" not in paper_id:
         return paper_id
     slug = paper_id.replace("-", "_")
     return f"_{slug}" if slug[0].isdigit() else slug
@@ -240,7 +243,7 @@ def workspace_slug(paper_id, *, holdout=False):
 def prepare_task(paper, target, *, holdout=False):
     paper_id = paper["paper_id"]
     validate_ids([paper_id], holdout=holdout)
-    slug = workspace_slug(paper_id, holdout=holdout)
+    slug = workspace_slug(paper_id)
     contents = {}
     hashes = {}
     for relative in FILES:
@@ -325,7 +328,7 @@ def main():
                                  "file_limit_bytes": MAX_BYTES}, files={}, errors={})
     target = args.output / "inputs"
     target.mkdir(exist_ok=args.resume)
-    task_by_slug = {workspace_slug(paper["paper_id"], holdout=args.holdout): paper for paper in tasks}
+    task_by_slug = {workspace_slug(paper["paper_id"]): paper for paper in tasks}
     for slug, paper in task_by_slug.items():
         paper_id = paper["paper_id"]
         catalog["tasks"][slug] = dict(benchmark_id=paper_id, public=True, practice=False,
