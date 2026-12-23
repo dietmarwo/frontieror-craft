@@ -153,6 +153,7 @@ class Recommend(unittest.TestCase):
             for fields, reason in [
                 ({"ok": False}, "cold audit failed"),
                 ({"ok": False, "failures": [], "campaign_failures": [{}, {}]}, "2 campaign_failures"),
+                ({"ok": False, "not_started": [{}], "failures": [{}, {}]}, "2 failures, 1 not_started"),
                 ({"slug": "repeat"}, "cold audit problem or solver differs"),
                 ({"selected_sha256": "wrong"}, "cold audit problem or solver differs"),
                 ({"limits": [60]}, "cold audit is missing required official limits"),

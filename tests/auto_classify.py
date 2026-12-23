@@ -51,7 +51,7 @@ class ClassifierTests(unittest.TestCase):
                 self.assertEqual(result["confidence"], "medium")
                 self.assertIn("maritime_inventory_routing", result["features"])
                 plan = select(result, packages, 10)
-                self.assertIn("Replay vessel cargo and port stock by period", plan["floor"])
+                self.assertIn("Replay vessel cargo and port stock over time", plan["floor"])
                 offered = [option["id"] for option in (plan["primary"], *plan["alternatives"])]
                 # The usual model is a mixed-integer program. A plain routing backend knows no port stock.
                 self.assertEqual("highs-linear-model" in offered, family == "inventory")
@@ -60,7 +60,7 @@ class ClassifierTests(unittest.TestCase):
                                         "For fixed vessel routes, choose how much")
         result = classify({"statement": independent}, [], "")
         self.assertNotIn("maritime_inventory_routing", result["features"])
-        self.assertNotIn("Replay vessel cargo and port stock by period", select(result, packages, 10)["floor"])
+        self.assertNotIn("Replay vessel cargo and port stock over time", select(result, packages, 10)["floor"])
 
     def test_domain_specific_decisions_and_objectives(self):
         examples = (
@@ -90,26 +90,64 @@ class ClassifierTests(unittest.TestCase):
     def test_mentions_do_not_replace_the_named_problem(self):
         packages = ["highspy==1.16.1", "lp-ip-craft==0.44.0"]
         knapsack = "Knapsack problem: select a subset of at most k items with weights within the capacity. "
-        voyages = "Inventory at each port must meet demand in every period. Minimize holding costs. "
-        for text, family, feature, detected in (
-            (knapsack + "Maximize the total value, a special case of a submodular function.", "knapsack", "submodular_selection", False),
-            (knapsack + "Pairwise synergies give a non-submodular utility.", "knapsack", "submodular_selection", False),
-            (knapsack + "The value is linear, not a submodular function.", "knapsack", "submodular_selection", False),
-            (knapsack + "The value may not be a submodular function.", "knapsack", "submodular_selection", False),
-            ("Uncapacitated facility location: open at most k facilities. Choose a subset of the sites and assign each "
-             "customer to an open facility. The savings are a submodular set function.",
-             "facility_location", "submodular_selection", True),
-            (voyages + "Choose the quantities for the given voyage plans that vessels have loaded or discharged.",
-             "inventory", "maritime_inventory_routing", False),
-            (voyages + "Select quantities shipped on the existing vessel routes, with loading or discharging at each port.",
-             "inventory", "maritime_inventory_routing", False),
+        voyages = "Inventory at each port must meet demand in every period for all vessels. Minimize holding costs. "
+        project = ("Project scheduling with renewable resources of fixed capacity. Choose start times under precedence and "
+                   "minimize the makespan. ")
+        for family, feature, context, mentions in (
+            ("knapsack", "submodular_selection", knapsack, (
+                "Maximize the total value, a special case of a submodular function.",
+                "Pairwise synergies give a non-submodular utility.",
+                "The value is linear, not a submodular function.",
+                "The value may not be a submodular function.",
+                "It is a general, not necessarily submodular, objective.",
+                "It is neither a monotone nor a submodular function.",
+                "Unlike a submodular function, the value has complements.",
+            )),
+            ("inventory", "maritime_inventory_routing", voyages, (
+                "Choose the quantities for the given voyage plans that are loaded or discharged.",
+                "Select quantities shipped on the existing vessel routes, with loading or discharging at each port.",
+                "Determine the load along each vessel route, to be loaded or discharged.",
+                "Determine for each vessel route the cargo loaded and discharged.",
+                "Determine the speed of each published vessel route. Cargo is loaded or discharged.",
+                "Select berths along the sailing route where cargo is loaded or unloaded.",
+                "All vessels sail planned voyage routes. Choose how much cargo is loaded and unloaded.",
+                "Unlike maritime inventory routing, all routes are fixed.",
+            )),
+            ("scheduling", "resource_provisioning", project, (
+                "In contrast to the resource investment problem, capacities are not decisions.",
+                "The resource investment problem is a different model.",
+                "This is not a resource availability cost problem.",
+            )),
         ):
-            with self.subTest(text=text):
-                result = classify({"statement": text}, [], "")
+            for mention in mentions:
+                with self.subTest(mention=mention):
+                    result = classify({"statement": context + mention}, [], "")
+                    self.assertEqual((result["family"], result["confidence"]), (family, "medium"))
+                    self.assertNotIn(feature, result["features"])
+                    plan = select(result, packages, 10)
+                    offered = [option["id"] for option in (plan["primary"], *plan["alternatives"])]
+                    self.assertEqual("highs-linear-model" in offered, family != "scheduling")
+
+    def test_submodular_value_leaves_other_structures_in_place(self):
+        value = " Choose a subset of at most k {}. Its value is a submodular set function."
+        for statement, family in (
+            ("Schedule jobs on identical machines so that the makespan stays within the horizon." + value.format("jobs"), "scheduling"),
+            ("Uncapacitated facility location: open facilities at candidate sites and assign customers to them. "
+             "Each open facility has a fixed cost." + value.format("sites"), "facility_location"),
+            ("Uncapacitated facility location: open at most k facilities. Costs are given. Choose a subset of the sites. "
+             "The objective is a submodular set function of the open sites.", "facility_location"),
+            ("One mode is facility location and another is weighted coverage." + value.format("items"), "knapsack"),
+        ):
+            with self.subTest(statement=statement):
+                task = {"statement": statement, "objective": "maximize"}
+                result = classify(task, [], "")
                 self.assertEqual((result["family"], result["confidence"]), (family, "medium"))
-                self.assertEqual(feature in result["features"], detected)
-                plan = select(result, packages, 10)
-                self.assertIn("highs-linear-model", [option["id"] for option in (plan["primary"], *plan["alternatives"])])
+                self.assertIn("submodular_selection", result["features"])
+                minimized = classify(task | {"objective": "minimize"}, [], "")
+                self.assertNotIn("submodular_selection", minimized["features"])
+                self.assertNotIn("submodular", json.dumps(minimized["evidence"]))
+        monotone = "Find a subset of at most k elements that maximizes a non-monotone submodular set function."
+        self.assertIn("submodular_selection", classify({"statement": monotone}, [], "")["features"])
 
     def test_each_new_structure_needs_all_of_its_parts(self):
         complete = {
@@ -126,12 +164,21 @@ class ClassifierTests(unittest.TestCase):
                     rest = "".join(text for text in parts if text != part)
                     self.assertNotIn(feature, classify({"statement": rest}, [], "")["features"])
 
+    def test_provisioning_tariff_counts_once(self):
+        statement = ("Choose start times for activities subject to precedence. Select the capacities to install for "
+                     "renewable resources. Minimize resource investment costs.")
+        result = classify({"statement": statement, "input_schema": "Resource investment costs per resource."}, [], "")
+        self.assertEqual([row["signal"] for row in result["evidence"] if "provisioning" in row["signal"] or "tariff" in row["signal"]],
+                         ["priced renewable resource provisioning"])
+
     def test_named_problems(self):
         for text, family, feature in (
             ("Resource investment problem. Activities have durations and precedence relations. Every unit of a resource has "
              "a price. Minimize the total resource cost within the deadline.", "scheduling", "resource_provisioning"),
             ("Resource availability cost problem: schedule the activities under precedence constraints before the due date.",
              "scheduling", "resource_provisioning"),
+            ("Maritime inventory routing: tankers move a product between supply terminals and demand terminals.",
+             "inventory", "maritime_inventory_routing"),
             ("Maritime inventory routing: decide which ships sail between which ports and how much they load. Stock levels at "
              "each port stay within bounds in every period.", "inventory", "maritime_inventory_routing"),
             ("Maximize a monotone submodular function over subsets of sensors, choosing at most k sensors.",

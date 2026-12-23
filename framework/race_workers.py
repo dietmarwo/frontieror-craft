@@ -85,6 +85,7 @@ def _failure(cpus, error, elapsed_s=None, peak_process_kib=None, independent_che
 
 def _launch(job, cpus, search_threads=None, *, acceptance_lock=None, on_launch=None):
     provenance = {}
+    ran = False
     try:
         slug, limit = job["slug"], job["limit"]
         flow.check(flow.plain_name(slug), "invalid job slug")
@@ -117,6 +118,7 @@ def _launch(job, cpus, search_threads=None, *, acceptance_lock=None, on_launch=N
             run = subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
                                  capture_output=True, text=True, errors="replace",
                                  pass_fds=() if acceptance_lock is None else (acceptance_lock,))
+            ran = True
             if acceptance_lock is not None:
                 provenance["worker_returncode"] = run.returncode
             if run.returncode:
@@ -132,7 +134,8 @@ def _launch(job, cpus, search_threads=None, *, acceptance_lock=None, on_launch=N
             result["cpus"] = list(cpus)
             return result | provenance
     except (KeyError, OSError, ValueError, TypeError, OverflowError) as error:
-        return _failure(cpus, f"trial setup failed: {error}") | provenance
+        # A solver can break the cleanup of its folder. Such a trial ran, so it must not get another chance.
+        return _failure(cpus, f"trial {'cleanup' if ran else 'setup'} failed: {error}") | provenance
 
 
 def run_quiet_job(job, cpus, job_mib, acceptance_lock, on_launch):

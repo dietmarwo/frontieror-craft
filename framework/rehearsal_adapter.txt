@@ -59,9 +59,9 @@ from the statement. A different file hash is required but cannot prove
 independence. Each subprocess gets its own timeout_seconds budget. After
 the checker and primary adapter agree, the statement adapter runs in
 another isolated interpreter. Its solution argument has no objective_value.
-Two integers must be equal. If one value is a float, the two may differ by a
-relative or absolute 1e-9, because another order of summation changes the last
-bits. The claim must still equal the primary value exactly. Agreement adds
+Two integers must be equal. If one value is a float, the two may differ by
+1e-9 or by a relative 1e-11, whichever is larger, because another order of
+summation changes the last bits. The claim must still equal the primary value exactly. Agreement adds
 statement_check with the statement objective and adapter digest. Disagreement
 returns feasible false with reason statement_objective_mismatch and a nested
 objective_disagreement containing both values and adapter digests. Never

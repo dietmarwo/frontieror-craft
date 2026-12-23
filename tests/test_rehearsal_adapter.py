@@ -128,7 +128,7 @@ class RehearsalAdapterTest(unittest.TestCase):
         self.assertEqual(report["computed_objective_value"], forward)
         self.assertEqual(report["statement_check"], {"sha256": pin["sha256"], "objective": backward})
         # A small difference in the definition stays visible.
-        pin = self.statement_pin(loop + " * (1 + 1e-8)")
+        pin = self.statement_pin(loop + " * (1 + 1e-10)")
         self.assert_rejection("statement_objective_mismatch", statement_adapter=pin)
         # The claim itself still needs the exact value.
         self.solution.write_text(json.dumps({"objective_value": backward, "amount": 3}))
@@ -139,6 +139,28 @@ class RehearsalAdapterTest(unittest.TestCase):
         pin = self.statement_pin("return instance['weight'] * solution['amount'] + 1")
         report = self.assert_rejection("statement_objective_mismatch", statement_adapter=pin)
         self.assertEqual(report["objective_disagreement"]["statement"], 5000000000001)
+
+    def test_statement_values_near_zero_and_beyond_floats(self):
+        self.adapter.write_text("def recompute(instance, solution): return 0.0")
+        self.solution.write_text('{"objective_value": 0, "amount": 3}')
+        self.run_adapter(0, statement_adapter=self.statement_pin("return -1e-10"))
+        self.assert_rejection("statement_objective_mismatch", statement_adapter=self.statement_pin("return 1e-8"))
+        for value in ("10 ** 400", "10 ** 5000"):
+            report = self.run_adapter(statement_adapter=self.statement_pin(f"return {value}"))
+            self.assertIs(report["feasible"], False)
+            self.assertIn(report["reason"], ("statement_objective_mismatch", "statement_recomputation_failed"))
+        for value in ("10 ** 400", "10 ** 5000"):
+            self.adapter.write_text(f"def recompute(instance, solution): return {value}")
+            for extra in ({}, {"statement_adapter": self.statement_pin("return 1.0")}):
+                report = self.run_adapter(**extra)
+                self.assertIs(report["feasible"], False)
+                self.assertNotIn("objective_disagreement", report)
+
+    def test_equal_huge_claim_against_a_float_of_the_statement(self):
+        self.adapter.write_text("def recompute(instance, solution): return 10 ** 400")
+        self.solution.write_text(json.dumps({"objective_value": 10 ** 400, "amount": 3}))
+        report = self.assert_rejection("statement_objective_mismatch", statement_adapter=self.statement_pin("return 1.0"))
+        self.assertEqual(report["objective_disagreement"]["statement"], 1.0)
 
     def test_claim_of_the_statement_shows_both_definitions(self):
         self.solution.write_text('{"objective_value": 12, "amount": 3}')

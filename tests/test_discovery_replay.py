@@ -279,6 +279,27 @@ class PairedReplay(unittest.TestCase):
                     pauses = [call.args[0] for call in sleep.call_args_list]
                     self.assertEqual(pauses, {0: [], 1: [10, 10], 2: [10, 30, 10, 30], 3: [10, 30]}[refusals])
 
+    def test_a_solver_that_breaks_the_cleanup_of_its_folder_gets_no_second_run(self):
+        marker = self.root / "launches"
+        trial = Path(self.request["trial"])
+        trial.write_text(trial.read_text().replace("cost = data", f"""
+import os
+with open({str(marker)!r}, "a") as stream:
+    stream.write("x")
+folder = os.environ["TMPDIR"]
+os.rename(folder, folder + ".moved")
+os.symlink(folder + ".moved", folder)
+sys.exit(3)
+cost = data""", 1))
+        self.bank([self.case("first")])
+        temporary = self.root / "temporary"
+        temporary.mkdir()
+        with (patch.object(replay.time, "sleep", side_effect=AssertionError("repeated")),
+              patch.object(tempfile, "tempdir", str(temporary))):
+            [row] = replay.evaluate(self.request, self.bank_path)["rows"]
+        self.assertEqual((row["base"]["valid"], row["trial"]["valid"]), (True, False))
+        self.assertEqual(marker.read_text(), "x")
+
     def test_a_trial_that_ran_and_failed_is_not_repeated(self):
         self.bank([self.case("first")])
         failed = dict(ok=False, error="trial worker exit code 1", elapsed_s=1)

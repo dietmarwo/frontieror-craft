@@ -202,15 +202,15 @@ FEATURE_CONSTRUCTION = {
     ('scheduling', 'resource_provisioning'): (
         'Precedence-feasible scheduling with peak-load cost',
         'Find precedence-feasible start times within any project deadline. Replay concurrent resource use over the project '
-        'and provide the smallest allowed amount of each resource that covers its peak. Recheck all precedences '
-        'and the objective when moving activities.'),
+        'and provide the smallest allowed amount of each resource that covers its peak. Keep every fixed capacity. '
+        'Recheck all precedences and the objective when moving activities.'),
     ('knapsack', 'submodular_selection'): (
         'Cardinality-constrained construction using marginal gains',
-        'Score feasible additions by their gain for the current subset, computed with the set function of the checker. '
+        'Score feasible additions by their gain for the current subset, using your own implementation of the set function. '
         'Keep the best checked subset and evaluate bounded exchanges using the full set function.'),
     ('inventory', 'maritime_inventory_routing'): (
         'Joint voyage and inventory construction with bounded repair',
-        'Construct complete timed voyages with transfers. Replay vessel cargo and port stock by period '
+        'Construct complete timed voyages with transfers. Replay vessel cargo and port stock over time '
         'across all voyages. Repair stock or cargo violations before evaluating complete voyage costs.'),
 }
 

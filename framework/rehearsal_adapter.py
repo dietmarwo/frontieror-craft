@@ -239,7 +239,10 @@ def _agree(first, second):
     """Compare two implementations. Another order of summation changes the last bits of a float."""
     if type(first) is int and type(second) is int:
         return first == second
-    return math.isclose(first, second, rel_tol=1e-9, abs_tol=1e-9)
+    try:
+        return math.isclose(first, second, rel_tol=1e-11, abs_tol=1e-9)
+    except OverflowError:  # An integer beyond the range of a float.
+        return False
 
 
 def _objective_report(adapter, expected, instance, solution, claim):
@@ -258,7 +261,9 @@ def _objective_report(adapter, expected, instance, solution, claim):
     if not _finite(objective):
         return {"feasible": False, "reason": "invalid_independent_objective"}
     if objective != claim:
-        return {"feasible": False, "reason": "independent_objective_mismatch", "recomputed_value": objective}
+        # JSON cannot carry integers of thousands of digits.
+        shown = {"recomputed_value": objective} if abs(objective) <= sys.float_info.max else {}
+        return {"feasible": False, "reason": "independent_objective_mismatch", **shown}
     return {"feasible": True, "computed_objective_value": objective}
 
 
