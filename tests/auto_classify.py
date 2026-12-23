@@ -156,7 +156,10 @@ class ClassifierTests(unittest.TestCase):
                 "There are n items with weights and values and a capacity. Maximize the value of the chosen subset.",
                 "Decide for every item whether it is taken. Item weights respect the capacity. Maximize value.",
                 "Assign items to knapsacks with capacities. Each item has a weight and a profit.",
-                "Several knapsacks have capacities, weights and profits."):
+                "Several knapsacks have capacities, weights and profits.",
+                "Each item has a value and a weight. Find the best subset that fits the capacity.",
+                "Every piece of equipment has a weight and a usefulness value. The capacity of the bag is given.",
+                "Given are weights and values for n entries and a capacity. Return the entries you take."):
             with self.subTest(statement=statement):
                 profile = classify({"statement": statement}, [], "")
                 self.assertEqual((profile["family"], profile["confidence"]), ("knapsack", "medium"))
@@ -164,6 +167,17 @@ class ClassifierTests(unittest.TestCase):
         for statement in ("Accept bids with values so that every item is sold at most once.",
                           "Select products. Each product has a profit."):
             self.assertNotIn("knapsack", classify({"statement": statement}, [], "")["scores"], statement)
+
+    def test_schemas_can_name_the_choice_too(self):
+        statement = {"statement": "Maximize the total value subject to the weight capacity."}
+        self.assertEqual(classify(statement, [], "")["family"], "unknown")
+        for more in ({"output_schema": "The list of selected items."},
+                     {"input_schema": '{"items": [{"weight": "integer", "value": "integer"}], "capacity": "integer"}'}):
+            self.assertEqual(classify(statement | more, [], "")["family"], "knapsack", more)
+        self.assertEqual(classify(statement, [{"items": [{"size": 3, "profit": 4}]}], "")["family"], "knapsack")
+        # Parallel arrays also occur in scheduling data. A weight and a value of different records say nothing.
+        for data in ({"weights": [3], "values": [4]}, {"jobs": [{"weight": 3}], "sites": [{"value": 4}]}):
+            self.assertEqual(classify(statement, [data], "")["family"], "unknown", data)
 
     def test_neighbouring_problems_keep_their_family(self):
         for statement, family, absent in (
@@ -175,7 +189,15 @@ class ClassifierTests(unittest.TestCase):
                  "history must agree on the next decision after each observation. Holding costs and backorders apply.",
                  "inventory", "decisions conditioned on observations"),
                 ("Find a shortest tour over all cities. Subtours are vertex disjoint cycles and not allowed. Arcs form "
-                 "a path with travel distances.", "routing", "disjoint cycles and chains")):
+                 "a path with travel distances.", "routing", "disjoint cycles and chains"),
+                ("Decide the size of each production lot for every week. Stock left over costs money, machines offer "
+                 "limited processing time and demand must be met from inventory.", "inventory", "timed batch processing"),
+                ("Distribute each mini batch of training samples over several machines. The processing times differ.",
+                 "unknown", "timed batch processing"),
+                ("Choose which forest roads to construct. Trucks haul freight and may only traverse constructed roads.",
+                 "unknown", "freight movements on roads"),
+                ("A treasurer links accounts so that cash flows keep each balance nonnegative.", "unknown",
+                 "commodities on arcs")):
             with self.subTest(statement=statement):
                 profile = classify({"statement": statement}, [], "")
                 self.assertEqual(profile["family"], family, profile["evidence"])

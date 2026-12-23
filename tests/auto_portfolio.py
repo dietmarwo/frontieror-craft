@@ -228,6 +228,26 @@ class PortfolioTests(unittest.TestCase):
         profile = classify({'statement': 'Score a policy across scenarios using observed data.'}, [], '')
         self.assertNotEqual(profile['family'], 'adaptive_policy')
 
+    def test_reentrant_jobs_keep_their_specialists(self):
+        packages = ['ortools==9.15.6755', 'scheduling-craft==0.5.0']
+        for text, specialist in (
+                ('Flexible job shop{}. Each operation may run on any of its eligible machines. Processing times are '
+                 'integers. Minimize the makespan.', 'flexible-job-shop'),
+                ('Job shop scheduling{} with integer processing times in a fixed order. Minimize total weighted '
+                 'tardiness.', 'fixed-job-shop')):
+            plans = []
+            for words in ('', ' with re-entrant routes'):
+                profile = classify({'statement': text.format(words)}, [], '')
+                self.assertEqual('reentrant_processing' in profile['features'], bool(words))
+                plans.append([strategy['id'] for strategy in ranked(select(profile, packages, 60))])
+            self.assertIn(specialist, plans[0])
+            self.assertEqual(plans[0], plans[1])
+
+    def test_policy_with_tests_chosen_by_results(self):
+        profile = classify({'statement': 'A policy chooses which test to perform next, depending on the results seen '
+                                         'so far. Each scenario is a possible fault.'}, [], '')
+        self.assertEqual(profile['family'], 'adaptive_policy')
+
     def test_batch_and_reentrant_scheduling_stays_on_generic_construction(self):
         task = {'statement': 'Reentrant job-shop scheduling with integer variables. Schedule batches in '
                              'furnaces with start times. Minimize weighted tardiness.'}

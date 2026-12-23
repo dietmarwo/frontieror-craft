@@ -157,7 +157,7 @@ STRATEGIES = (
     SchedulingStrategy(
         "flexible-job-shop", "scheduling", "Flexible operation scheduling on eligible machines",
         ("job_shop", "machine_eligibility", "makespan"),
-        ("precedence", "nonidentical_machines", "preemption"),
+        ("precedence", "nonidentical_machines", "preemption", "reentrant_processing"),
         "Use scheduling_craft.shop.Flexible with operations nested in job order and zero-based machine alternatives. "
         "Set preemption_allowed from the modeled constraint and decode by job and operation, keeping all fragments "
         "on the selected machine. Check processing totals, fragment disjointness, precedence and machine occupancy. "

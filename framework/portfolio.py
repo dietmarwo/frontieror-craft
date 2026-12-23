@@ -119,7 +119,7 @@ EUCLIDEAN = ('euclidean_travel',)
 # Due dates are intrinsic to weighted tardiness. The machine descriptor also matches
 # 'one machine' per operation. The classifier keeps both terms for scheduling models.
 JOB_SHOP = ('job_shop', 'weighted_tardiness', 'integer', 'precedence', 'release_dates',
-            'job_due_dates', 'identical_job_machines')
+            'job_due_dates', 'identical_job_machines', 'reentrant_processing')
 POINT_ROUTING = CVRP + EUCLIDEAN + ('integer', 'time_windows', 'heterogeneous_fleet', 'pickup_delivery', 'paired_pickup_delivery', 'ride_time', 'precedence',
                        'service_times', 'route_duration', 'multiple_depots', 'open_routes', 'prizes',
                        'asymmetric_costs', 'route_queue_policy', 'individual_ride_limits')
@@ -729,7 +729,7 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
             floor += (' Build directed cycles and chains from eligible starts. Enforce global vertex '
                       'disjointness, length limits and quotas when exchanging whole paths.')
         if family == 'scheduling' and 'checkpointed_jobs' in features:
-            floor += (' Map both sides of each checkpoint. Reserve transfer windows separately and '
+            floor += (' Map both sides of each checkpoint. If stages move, reserve their transfer windows separately. Always '
                       'check concurrent loads, release times and deadlines after reinsertion.')
         if family == 'scheduling' and 'charging_duties' in features:
             floor += (' Link trips using feasible deadheads. Replay energy chronologically and reserve '
