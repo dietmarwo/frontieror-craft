@@ -304,6 +304,9 @@ def _published_check(base, checker, original, inp, out, report, label, *,
                                                allow_rehearsal=allow_rehearsal), warning
     except stage1.CheckerIssue as issue:
         issue.warning = warning
+        if issue.code == "infeasible":
+            listed = result.get("violations")
+            issue.violations = [text[:300] for text in listed if isinstance(text, str)][:3] if isinstance(listed, list) else []
         raise
 
 
@@ -313,6 +316,8 @@ def _trial_failure(name, limit, error):
         row["checker_status"] = error.code
         if error.warning:
             row["checker_warning"] = error.warning
+        if getattr(error, "violations", None):
+            row["checker_violations"] = error.violations
     return row
 
 
@@ -656,6 +661,31 @@ def check_source(root, slug, path, floor=False):
         return results
 
 
+def repeat_source(root, slug, sources, names, reverse=False):
+    """Run each named case once more per source at its official limit. Neighbouring runs alternate the order."""
+    base = root / "inputs" / slug
+    task = flow.read(base / "task.json")
+    _, checker = task_paths(task)
+    deployed = (root / "automation/deployment.json").is_file()
+    rows = {label: [] for label in sources}
+    with tempfile.TemporaryDirectory() as temporary:
+        for label, path in sources.items():
+            work = Path(temporary) / label
+            shutil.copytree(base, work / "inputs" / slug)
+            target = work / "algorithms" / slug / "solve.py"
+            target.parent.mkdir(parents=True)
+            assemble_task(path, task, base, target)
+        for index, name in enumerate(names):
+            limit = task.get("limits", {}).get(name, task["seconds"])
+            for label in sorted(sources, reverse=bool((index + reverse) % 2)):
+                try:
+                    row = case(Path(temporary) / label, slug, name, limit, checker, "candidate", deployed=deployed)
+                except (OSError, ValueError, KeyError) as error:
+                    row = _trial_failure(name, limit, error)
+                rows[label].append({**row, "phase": "full"})
+    return rows
+
+
 def generate(root, slug, config, sender=openrouter):
     """Run analyst, floor and one candidate with bounded feedback attempts."""
     import tomllib
@@ -707,7 +737,8 @@ def generate(root, slug, config, sender=openrouter):
         alternatives.append((answer, results))
         if all("error" not in row for row in results):
             break
-        feedback.append(json.dumps(results))
+        # The rules named by the checker can quote the instance. Only the automatic workflow filters them.
+        feedback.append(json.dumps([{k: v for k, v in row.items() if k != "checker_violations"} for row in results]))
     eligible = [(path, results) for path, results in alternatives if all("error" not in row for row in results)]
     require(eligible, f"{slug}: no candidate passed")
     source, results = eligible[0] if flow.stage1_floor_only(task) else max(

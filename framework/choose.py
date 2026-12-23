@@ -16,6 +16,11 @@ PHASES = ("floor", "full")
 ALTERNATIVES = ("floor", "candidate")
 TRIAL_ERRORS = (OSError, ValueError, KeyError, TypeError, SyntaxError, OverflowError)
 DEFAULT_MAX_NORMALIZED_LOSS = 0.02
+# One run of a time-limited search is one draw. In the practice round of 23 December a lucky floor run of
+# 347,078 hid that its next three runs gave 299,344 to 321,581, and a better candidate was rejected.
+# Such a difference on one of three cases moves the mean by about 0.04.
+REPEAT_ROUNDS = 2
+CLOSE_MARGIN = 0.05
 
 
 def _number(value):
@@ -150,11 +155,60 @@ def oriented_ratio(value, floor, sense):
         return float(ratio if worse else min(2, 1 / ratio))
 
 
+def _mean(values):
+    """Exact mean of the runs of one case. A single value keeps its type and bytes."""
+    if len(values) == 1:
+        return values[0]
+    mean = sum(map(Fraction, values)) / len(values)
+    if mean.denominator == 1:
+        return int(mean)
+    try:
+        return float(mean)
+    except OverflowError:
+        return round(mean)
+
+
+def _averages(checked, repeats, limits):
+    """Join the first full runs with the repeated ones. Also name the alternatives with a failed repeat.
+
+    A record without the candidate holds floor runs from the comparison with an earlier candidate.
+    """
+    runs = {name: {key: [value] for key, value in values.items()} for name, values in checked.items()}
+    failed = {}
+    for record in repeats:
+        expected = {("full", case, limits[case]) for case in record["cases"]}
+        for name in runs:
+            if name not in record:
+                continue
+            try:
+                for key, value in _review(record[name], expected).items():
+                    runs[name][key].append(value)
+            except ValueError as error:
+                failed.setdefault(name, str(error))
+    return {name: {key: _mean(values) for key, values in cases.items()} for name, cases in runs.items()}, failed
+
+
+def repeat_cases(choice):
+    """Cases to run again before a close decision between two passing alternatives is final.
+
+    Close means a mean within CLOSE_MARGIN of the floor's, or a floor that wins only by the worst case.
+    Cases with equal results stay out: more runs of them rarely tell anything.
+    """
+    scores = choice["scores"]
+    if len(choice["eligible"]) != 2 or not scores or "failed_repeats" in choice:
+        return []
+    margin = scores["candidate"] - scores["floor"]
+    if abs(margin) > CLOSE_MARGIN and not (choice["winner"] == "floor" and margin > 0):
+        return []
+    return [name for name, ratio in choice["case_ratios"].items() if ratio != 1]
+
+
 def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
-           max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS, sizes=None) -> dict:
+           max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS, sizes=None, repeats=()) -> dict:
     """Choose by full-run quality after every floor and full case passes.
 
     sizes maps instance names to bytes on disk and sets the expected coverage of large inputs.
+    repeats lists further runs of one or both alternatives at the official limits. Averages then decide.
     """
     if not _number(max_normalized_loss) or not 0 <= max_normalized_loss <= 1:
         raise ValueError("Maximum normalized loss must be a finite number between 0 and 1")
@@ -190,10 +244,21 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
         return decision
 
     sense = task["objective"]
+    limits = {name: task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"]}
+    if repeats:
+        checked, failed = _averages(checked, repeats, limits)
+        decision["repeat_rounds"] = sum("candidate" in record for record in repeats)
+        if failed:
+            # Both passed once. An unreliable solver loses to one without a failure, else the floor stays.
+            winner = "candidate" if set(failed) == {"floor"} else "floor"
+            decision.update(winner=winner, method="repeat-failure", failed_repeats=failed)
+            reasons.append("A repeated run failed: " + "; ".join(f"{k}: {v}" for k, v in sorted(failed.items())))
+            return decision
     # The extra 10 s trial checks robustness. Only the official limit measures
     # quality, otherwise a slow starter gets penalized twice on a long task.
-    full = [("full", name, task.get("limits", {}).get(name, task["seconds"]))
-            for name in task["instances"]]
+    full = [("full", name, limits[name]) for name in task["instances"]]
+    decision["case_ratios"] = {key[1]: oriented_ratio(checked["candidate"][key], checked["floor"][key], sense)
+                               for key in full}
     references = task.get("references", {})
     if isinstance(references, dict) and all(_number(references.get(name)) for _, name, _ in full):
         method = "reference-ratio"
@@ -202,8 +267,7 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
                 oriented_ratio(values[key], references[key[1]], sense) for key in full) / len(full)
     else:
         method = "floor-ratio"
-        floor, candidate = (checked[alternative] for alternative in ALTERNATIVES)
-        ratios = [oriented_ratio(candidate[key], floor[key], sense) for key in full]
+        ratios = list(decision["case_ratios"].values())
         scores.update(floor=1.0, candidate=math.fsum(ratios) / len(ratios))
         worst = min(ratios)
         decision["worst_candidate_score"] = worst

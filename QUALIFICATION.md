@@ -78,7 +78,7 @@ Before enabling the optional `round.py submit --confirmed-portal-schema PATH` ch
 
 ## Method slate and second family
 
-The workflow builds one floor and one candidate per problem, and the first passing candidate ends the stage. Nothing in that path makes the model compare structurally different method families. `framework/method_slate.py` adds an offline, hash-bound method slate request per problem and turns the recorded slate into named hypotheses for `race_requests.py`, so that a second, structurally different candidate can race the incumbent.
+The workflow builds one floor and one candidate per problem, and the first candidate that beats the floor ends the stage. Close comparisons of the two are [repeated](AUTOMATION.md#sources-and-tests). Nothing in that path makes the model compare structurally different method families. `framework/method_slate.py` adds an offline, hash-bound method slate request per problem and turns the recorded slate into named hypotheses for `race_requests.py`, so that a second, structurally different candidate can race the incumbent.
 
 The slate advises which method families to pursue. Alternate draft requests require a separate positive discovery screen for the accepted incumbent. The deployment profile hashes every framework module, so a deployment profile recorded before this module existed must be regenerated.
 

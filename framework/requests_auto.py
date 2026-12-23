@@ -9,7 +9,7 @@ import sys
 
 import guide_policy
 from portfolio import HELPER_CALLS, helper_advice, helper_note, package_declarations
-from worker_policy import policy
+from worker_policy import policy, search_cutoff
 
 import capabilities
 import craft_guides
@@ -63,10 +63,12 @@ IMPORT_POLICY = (
 # Mistakes of the first rehearsal round. Current requests of both stages carry them.
 MODULE_POLICY = (
     " start is a time and never the floor's answer. floor and improve run in one process, so keep that answer"
-    " in a module variable if improve needs it. If floor has found no feasible answer in its time, it must keep"
-    " searching until about 80% of the first remaining_time() is used, because an infeasible answer from floor"
-    " fails the run. Compute objective_value exactly as the checker does, in the same order of summation,"
-    " because any difference costs a second checker run. No exception in improve may end the process."
+    " in a module variable if improve needs it. floor must return within its floor time on every given instance: a"
+    " separate trial can fail a later answer. A hidden instance can be harder. Only if floor has no feasible answer when"
+    " that time is up, keep searching until about 80% of the first remaining_time() is used. In a full run a late"
+    " answer from floor can still count, while an infeasible or missing one fails the run. Compute objective_value"
+    " exactly as the checker does, in the same order of summation, because any difference costs a second checker run."
+    " No exception in improve may end the process."
 )
 # Measured on 22 December with highspy 1.15.1 and scipy 1.18.1: still in presolve after 120 s with a 20 s limit.
 # Without presolve the same model was solved in 2 s.
@@ -77,6 +79,25 @@ HIGHS_POLICY = (
     " columns with presolve switched off, or in a child started with subprocess which improve kills and waits for"
     " before deadline. Avoid multiprocessing: except with fork it leaves a helper process, which fails the run."
 )
+# Sent when a valid candidate did not beat the floor and an attempt is left. The rule depends on the comparison.
+LOST_POLICY = (
+    " previous_candidate holds your complete module of an earlier attempt. Every first trial of it passed, but it did"
+    " not replace the floor. "
+)
+_LOST_ADVICE = (
+    " against_floor_percent compares its average result with the floor module's per instance: negative means worse."
+    " Where the floor module gave the better results, keep its search or beat it. Find out why previous_candidate"
+    " falls behind there, and return a stronger complete module."
+)
+LOST_RULES = {
+    "floor-ratio": "A candidate replaces the floor only if it is better on average and at most 2 percent worse on"
+                   " every instance." + _LOST_ADVICE,
+    "reference-ratio": "A candidate replaces the floor only if its average score against the reference values is"
+                       " higher, or equal with less time used." + _LOST_ADVICE,
+    "repeat-failure": "It failed when its trial at the official limit was repeated. Find a cause that shows only in"
+                      " some runs, for example an unchecked answer or a phase near the deadline, and return a"
+                      " complete module that passes every time.",
+}
 SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY + IMPORT_POLICY
 
 SYSTEM = """Write a complete Python 3.12 solver module. Return only raw Python source,
@@ -132,7 +153,37 @@ def _shape(value, depth=0):
             type(None): "null"}[type(value)]
 
 
-def _diagnostics(feedback, instances):
+def _broken_rules(texts, checker):
+    """Name the violated rules in the published checker's own words.
+
+    A report can quote the instance or the answer. Only words of the checker source pass, and a number only
+    together with the word before it, as in "constraint 7". Everything else becomes a placeholder.
+    """
+    words = set(re.findall(r"[A-Za-z_]+", checker))
+
+    def keep(match):
+        word, gap, number = match.groups()
+        if number is None:
+            return match.group() if match.group() in words else "?"
+        if word is None:
+            return "#"
+        if word in words:
+            literal = r"(?<![A-Za-z_])" + re.escape(match.group()) + r"(?![\d.]*\d)"
+            return match.group() if re.search(literal, checker) else word + gap + "#"
+        return "?" + gap + "#"
+
+    rules = []
+    for text in texts if isinstance(texts, list) else ():
+        if isinstance(text, str):
+            plain = re.sub(r"[^A-Za-z0-9_ .,:;()<>=+*/%-]", " ", " ".join(text.split())[:200])
+            rule = re.sub(r"(?:([A-Za-z_]+)([ (.:]{0,2}))?(\d+(?:\.\d+)?(?:e[+-]?\d+)?)|[A-Za-z_]+", keep, plain)
+            rule = " ".join(rule.split())
+            if rule and rule not in rules:
+                rules.append(rule)
+    return rules[:3]
+
+
+def _diagnostics(feedback, instances, checker=""):
     """Relay stable failure descriptions without copying subprocess output."""
     diagnostics = []
     for row in feedback:
@@ -174,6 +225,9 @@ def _diagnostics(feedback, instances):
         if re.search(r"\bchecker: (?:timeout|exit code)", first):
             error = "Independent checker " + error
         item = {"error": error}
+        rules = _broken_rules(row.get("violations"), checker) if error.startswith("independent checker rejected") else []
+        if rules:
+            item["broken_rules"] = rules
         if row.get("phase") in ("floor", "full", "source"):
             item["phase"] = row["phase"]
         if row.get("instance") in instances:
@@ -209,7 +263,7 @@ FIRST_SUBMISSION_CHECKS = [
 def build(task: dict, checker: str, instances: list[dict], profile: dict, portfolio: dict,
           packages: list[str], files: dict[str, str], framework: dict[str, str],
           stage: str, attempt: int, floor: str | None = None,
-          feedback: list | None = None) -> dict:
+          feedback: list | None = None, lost: dict | None = None) -> dict:
     """Keep local replay metadata separate from the messages sent to the model."""
     if stage not in STAGES or type(attempt) is not int or attempt < 1:
         raise ValueError("Invalid request stage or attempt")
@@ -253,7 +307,7 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         "classification": classification,
         "portfolio": strategies,
         "permitted_packages": packages,
-        "previous_failures": _diagnostics(feedback, names),
+        "previous_failures": _diagnostics(feedback, names, "" if local_checker else checker),
     }
     if not legacy:
         context["instruction"] += (
@@ -275,6 +329,14 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         seconds = min(context["official_limits_s"], default=task["seconds"])
         if not legacy:
             context["worker_policy"] = policy(seconds)
+            limits_s = sorted(set(context["official_limits_s"]))
+            if version == guide_policy.CURRENT and len(limits_s) > 1:
+                # One module serves every limit, so name each cutoff and not only the shortest one.
+                context["worker_policy"]["latest_search_cutoff_from_start_s"] = {
+                    f"at the {limit:g} s limit": search_cutoff(limit) for limit in limits_s}
+                if seconds <= 10:
+                    context["worker_policy"]["second_process_reason"] += (
+                        " At longer limits: " + policy(limits_s[-1])["second_process_reason"])
             context["instruction"] += " " + context["worker_policy"]["instruction"]
         guides = craft_guides.candidate_guides(
             strategies, packages,
@@ -339,7 +401,11 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
             " Search ends by 5.60 s, soft stop 5.75 s, hard stop 7.25 s. Obey any earlier supplied cutoff."
         )
         if "worker_policy" in context and seconds == 10:
-            context["worker_policy"]["latest_search_cutoff_from_start_s"] = 5.6
+            cutoffs = context["worker_policy"]["latest_search_cutoff_from_start_s"]
+            if isinstance(cutoffs, dict):
+                cutoffs["at the 10 s limit"] = 5.6
+            else:
+                context["worker_policy"]["latest_search_cutoff_from_start_s"] = 5.6
     system = SYSTEM
     if profile.get("floor_seconds"):
         system = system.replace(SYSTEM_FLOOR_TIME, "floor time which the user message states for its official limit")
@@ -362,6 +428,11 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         )
     if floor is not None:
         context["previous_floor_source"] = floor
+    if lost is not None:
+        context["previous_candidate"] = lost
+        context["instruction"] += LOST_POLICY + LOST_RULES[lost["decided_by"]]
+        if feedback:
+            context["instruction"] += f" previous_failures come from attempt {attempt - 1}."
     request = {
         "version": VERSION,
         "task": deepcopy(task),
@@ -372,7 +443,7 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         "files": dict(files),
         "framework": dict(framework),
         "instances_sha256": flow.digest(instances),
-        "feedback_sha256": flow.digest(feedback),
+        "feedback_sha256": flow.digest(feedback if lost is None else [feedback, lost]),
         "max_tokens": MAX_TOKENS,
         "messages": [
             {"role": "system", "content": system},

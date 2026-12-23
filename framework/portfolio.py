@@ -751,6 +751,9 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
         risks.append('The label knapsack rests only on words such as weight, value, capacity and item, which many other '
                      'tasks use. If the statement describes another problem, for example a schedule or a flow, ignore '
                      'the label, the floor advice and the strategies.')
+    elif not uncertain and profile.get('confidence') == 'medium':
+        risks.append(f'The family {family} is only a likely match. If the statement describes another problem, ignore '
+                     'the floor advice and the strategies for this family.')
     if contradictions:
         risks.append('Resolve conflicting fleet, depot, service or travel-cost evidence against the checker.')
     audit = []
