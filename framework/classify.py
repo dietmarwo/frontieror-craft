@@ -607,12 +607,19 @@ RECORD_WEIGHT, RECORD_VALUE = {"weight", "size"}, {"value", "profit", "reward"}
 FEATURE_RULES = {name: (patterns(terms),) for name, terms in FEATURES.items()}
 FEATURE_RULES["time_windows"] += (patterns((r"earliest (?:time|start|arrival)", r"latest (?:time|start|arrival)")),)
 FEATURE_RULES["stochastic"] += (patterns((r"scenarios?", r"probabilit(?:y|ies)|expected (?:cost|profit|objective)")),)
-# Any sign that times or station capacities are not plain data keeps the caution. Too many signs only cost advice.
-STATION_UNCERTAINTY = patterns((
+# The line models need known task times which are the same at every station, and equal station capacities. Any sign of
+# something else becomes a feature that they do not support. Too many signs only cost one suggestion.
+IRREGULAR_STATIONS = patterns((
     EXPLICIT_ROBUST + r"|robust\w*|uncertain\w*|scenarios?|stochastic|random\w*|distributions?|realizations?"
-    r"|intervals?|ranges?|nominal|gamma|deviat\w*|variab\w*|var(?:y|ies|ying)|fluctuat\w*|increases?|longer"
-    r"|longest|lower and (?:an )?upper|maximal|disturbances?|delays?|calendars?|maintenance|available times?",
+    r"|varian\w*|probabilit\w*|estimat\w*|optimistic|pessimistic|intervals?|ranges? of|(?:time|duration) ranges?"
+    r"|nominal (?:(?:task|processing) )?(?:times?|durations?|values?)|gamma|deviat\w*|variab\w*|var(?:y|ies|ying)"
+    r"|fluctuat\w*|increases?|longer|longest|lower and (?:an )?upper|maximal (?:times?|durations?|values?)|overruns?"
+    r"|disturbances?|delays?|breakdowns?|depend(?:s|ing)? on (?:the |its |their )?(?:work ?)?stations?"
+    r"|(?:times?|durations?) (?:per|by|for each) (?:task and )?(?:work ?)?stations?|efficiency factors?|faster|slower"
+    r"|calendars|maintenance|shut|available times?",
 ))[0]
+LINE_FEATURES = {"ordered_stations", "fixed_station_count", "fixed_cycle_time"}
+SHOPS = patterns((r"(?:job|flow|open) shops?|parallel machines?",))[0]
 FEATURE_RULES.update({
     name: tuple(patterns(terms) for terms in alternatives)
     for name, alternatives in (STRUCTURAL_FEATURES | SCHEDULING_FEATURES).items()
@@ -858,11 +865,16 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     # do not establish constraints on their own.
     feature_text = " | ".join(sample for source, sample in content.items() if source != "checker")
     features = sorted(detected_features(FEATURE_RULES, feature_text))
-    # A worst-case idle objective on a fixed line maximizes over stations, so
-    # the phrase "worst case" alone does not establish a robust model.
-    fixed_line_idle = {"ordered_stations", "fixed_station_count", "fixed_cycle_time", "station_idle_objective"}
-    if "robust" in features and fixed_line_idle.issubset(features) and not present(STATION_UNCERTAINTY, feature_text):
-        features.remove("robust")
+    if present(SHOPS, feature_text):
+        # Stations of a shop hold machines. Its own models apply, not those of a line.
+        features = [name for name in features if name not in LINE_FEATURES]
+    elif {"ordered_stations", "fixed_station_count"}.issubset(features):
+        if present(IRREGULAR_STATIONS, feature_text):
+            features.append("irregular_station_times")
+        elif {"fixed_cycle_time", "station_idle_objective"}.issubset(features) and "robust" in features:
+            # A worst-case idle objective maximizes over stations, so "worst case" alone is no robust model.
+            features.remove("robust")
+        features.sort()
     for feature, family, signal, supports in dispatch_signals(content, field_paths):
         features.append(feature)
         for source in sorted(supports):

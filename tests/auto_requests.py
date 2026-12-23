@@ -100,6 +100,10 @@ def generation_guidance():
     line_candidate = instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **line_balance)
     assert "upper bound on minimum load" in line_candidate and "station-count bound" in line_candidate
     assert "upper bound on minimum load" not in current_candidate
+    uncertain = scheduling_case("Assign tasks to a fixed number of stations in an assembly line with ordered stations "
+                                "and minimize the largest station idle time. Task times are uncertain.")
+    uncertain = instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **uncertain)
+    assert "topological order" in uncertain and "upper bound on minimum load" not in uncertain
     min_stations = scheduling_case("Assign tasks to ordered stations and minimize the number of stations needed.")
     assert "upper bound on minimum load" not in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **min_stations)
 

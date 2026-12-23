@@ -370,7 +370,7 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
             context["instruction"] += _NATIVE_SEARCH_BUDGET
             if {"ortools", "pyjobshop"} & set(package_declarations(packages)):
                 context["instruction"] += _CP_SAT_SEARCH
-            if line_balance:
+            if line_balance and "irregular_station_times" not in classification.get("features", ()):
                 context["instruction"] += _LINE_BALANCE_BOUNDS
     if stage == "candidate":
         if version == guide_policy.CURRENT:

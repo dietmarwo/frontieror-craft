@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -166,6 +167,19 @@ class Audit(unittest.TestCase):
         self.assertEqual(cold.verify(self.work, self.plan, self.report), report)
         report = cold._assess({}, [dict(limit=4)], [dict(trial=dict(limit=4), result=replies[1])])
         self.assertFalse(report["ok"])
+
+    def test_a_solver_cannot_pose_as_a_trial_that_never_started(self):
+        # A solver that writes to the output of its worker spoils the result line.
+        workers = cold.race_workers
+        for output in ("x{}", "[]", ""):
+            with patch.object(workers.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=output, stderr="")):
+                job = dict(slug="synthetic", limit=4, **{name: str(self.root / file) for name, file in (
+                    ("solver", "trial.py"), ("checker", "checker.py"), ("instance", "small.json"))})
+                row = workers._launch(job, [0])
+            self.assertTrue(row["error"].startswith("trial result unreadable"), row)
+            trial = dict(limit=4)
+            report = cold._assess({}, [trial], [dict(trial=trial, result=row)])
+            self.assertEqual((len(report["failures"]), report["not_started"]), (1, []))
 
     def test_trials_run_as_in_the_screen(self):
         self.cases[0] = dict(self.cases[0], path="task.json")

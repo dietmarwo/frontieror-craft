@@ -114,7 +114,7 @@ the committed panels and differ from the normalized inputs observed during
 discovery. This catches simple reformatting of observed inputs. It cannot
 establish statistical independence. Never supply reserved tasks or sealed
 data. The audit rejects reserved slugs, registered holdout paths and hashes,
-and the registered inputs of every panel that has not run yet.
+and the exact registered files of every panel that has not run yet.
 Keep the original campaign and bank available. Choose a new report path
 outside the campaign.
 

@@ -5,7 +5,8 @@ ORDERED_STATIONS = (r"ordered (?:assembly )?(?:work ?)?stations?|assembly line (
                     r"(?:in (?:a )?(?:series|sequence|line(?: order)?)|in order(?! (?:to|that)\b))")
 FIXED_STATION_COUNT = (r"(?:fixed|specified) (?:(?:work ?)?station count|number of (?:ordered )?"
                        r"(?:work ?)?stations)")
-FIXED_CYCLE_TIME = r"(?:fixed|common|given|specified) (?:line )?cycle times?"
+FIXED_CYCLE_TIME = (r"(?:fixed|common|given|specified) (?:line )?cycle times?"
+                    r"|cycle time (?:[a-z] )?is (?:fixed|common|given|specified)")
 WORST_CASE_STATION_IDLE = r"worst case (?:(?:work ?)?station )?idle times?"
 
 SCHEDULING_FEATURES = {
@@ -79,7 +80,7 @@ SCHEDULING_FEATURES = {
         (r"ordered (?:assembly )?(?:work ?)?stations?|(?:work ?)?stations? (?:in|by) line order"
          r"|assembly line (?:work ?)?stations?",),
         # Jobs of a flow shop also visit stations in order. The line models need a fixed station count anyway.
-        (ORDERED_STATIONS, FIXED_STATION_COUNT),
+        (rf"assembly line|{ORDERED_STATIONS}", FIXED_STATION_COUNT),
     ),
     "fixed_station_count": ((FIXED_STATION_COUNT,),),
     "fixed_cycle_time": ((FIXED_CYCLE_TIME, FIXED_STATION_COUNT),),

@@ -116,7 +116,13 @@ def _launch(job, cpus, search_threads=None, *, acceptance_lock=None, on_launch=N
             if run.returncode:
                 return _failure(cpus, f"trial worker exit code {run.returncode}",
                                 log=run.stderr.strip()[-flow.DIAGNOSTIC_CHARS:]) | provenance
-            result = json.loads(run.stdout)
+            try:
+                result = json.loads(run.stdout)
+                flow.check(isinstance(result, dict), "expected one JSON object")
+            except ValueError as error:
+                # The trial ran, so this is no problem of its setup.
+                return _failure(cpus, f"trial result unreadable: {error}",
+                                log=run.stderr.strip()[-flow.DIAGNOSTIC_CHARS:]) | provenance
             result["cpus"] = list(cpus)
             return result | provenance
     except (KeyError, OSError, ValueError, TypeError, OverflowError) as error:
