@@ -97,7 +97,7 @@ def _config(path):
     try:
         config = _load(path, MAX_REPORT_BYTES)
         if (not isinstance(config, dict) or not set(PIN_FIELDS) <= config.keys()
-                or config.keys() - {*PIN_FIELDS, "sidecars", "timeout_seconds"}):
+                or config.keys() - {*PIN_FIELDS, "sidecars", "timeout_seconds", "statement_adapter"}):
             raise ValueError("invalid config fields")
 
         def pin(value):
@@ -112,6 +112,10 @@ def _config(path):
         if not isinstance(sidecars, list):
             raise ValueError("invalid sidecars")
         pins = {name: pin(config[name]) for name in PIN_FIELDS}
+        if "statement_adapter" in config:
+            pins["statement_adapter"] = pin(config["statement_adapter"])
+            if pins["statement_adapter"][1] == pins["adapter"][1]:
+                raise ValueError("the statement needs an independent implementation")
         pins.update((f"sidecar_{index}", pin(value)) for index, value in enumerate(sidecars))
         seconds = config.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)
         if not _finite(seconds) or not 0 < seconds <= 86400:
@@ -247,12 +251,13 @@ def _objective_report(adapter, expected, instance, solution, claim):
     if not _finite(objective):
         return {"feasible": False, "reason": "invalid_independent_objective"}
     if objective != claim:
-        return {"feasible": False, "reason": "independent_objective_mismatch"}
+        return {"feasible": False, "reason": "independent_objective_mismatch", "recomputed_value": objective}
     return {"feasible": True, "computed_objective_value": objective}
 
 
 def _evaluate(config_path, instance_path, solution_path):
     native = None
+    disagreement = None
     try:
         pins, seconds = _config(config_path)
         _verify(pins)
@@ -279,16 +284,18 @@ def _evaluate(config_path, instance_path, solution_path):
             if status != 0:
                 raise Rejected("checker_failed")
 
-            adapter, expected = pins["adapter"]
-            independent_path = work / "independent.json"
-            status = _run([sys.executable, "-I", "-B", Path(__file__).resolve(), "--_recompute",
-                           adapter, expected, instance, solution, independent_path],
-                          adapter.parent, seconds, "adapter")
-            _verify(pins)
-            _verify(inputs)
-            if status != 0:
-                raise Rejected("adapter_failed")
-            independent = _read_report(independent_path, "adapter")
+            def calculate(stage):
+                adapter, expected = pins[stage]
+                path = work / (stage + ".json")
+                status = _run([sys.executable, "-I", "-B", Path(__file__).resolve(), "--_recompute",
+                               adapter, expected, instance, solution, path], adapter.parent, seconds, stage)
+                _verify(pins)
+                _verify(inputs)
+                if status != 0:
+                    raise Rejected(f"{stage}_failed")
+                return _read_report(path, stage)
+
+            independent = calculate("adapter")
             if not independent["feasible"]:
                 raise Rejected(independent["reason"])
             objective = independent.get("computed_objective_value")
@@ -298,12 +305,28 @@ def _evaluate(config_path, instance_path, solution_path):
                 published = native["computed_objective_value"]
                 if not _finite(published) or published != objective:
                     raise Rejected("checker_objective_mismatch")
-            return {**native, "computed_objective_value": objective, "rehearsal_only": True,
+            corroboration = {}
+            if "statement_adapter" in pins:
+                stated = calculate("statement_adapter")
+                if not stated["feasible"]:
+                    if stated.get("reason") == "independent_objective_mismatch":
+                        disagreement = {"primary": objective, "statement": stated.get("recomputed_value"),
+                                        "adapter_sha256": pins["adapter"][1],
+                                        "statement_adapter_sha256": pins["statement_adapter"][1]}
+                        raise Rejected("statement_objective_mismatch")
+                    raise Rejected("statement_recomputation_failed")
+                value = stated.get("computed_objective_value")
+                if not _finite(value) or value != objective:
+                    raise Rejected("statement_objective_mismatch")
+                corroboration = {"statement_check": {"objective": value, "sha256": pins["statement_adapter"][1]}}
+            return {**native, **corroboration, "computed_objective_value": objective, "rehearsal_only": True,
                     "checked_sha256": {name: pin[1] for name, pin in inputs.items()},
                     "native_report": native}
     except (Rejected, OSError) as error:
         reason = str(error) if isinstance(error, Rejected) else "evaluation_io_error"
         report = {"feasible": False, "reason": reason, "rehearsal_only": True}
+        if disagreement is not None:
+            report["objective_disagreement"] = disagreement
         if native is not None:
             report["native_report"] = native
         return report

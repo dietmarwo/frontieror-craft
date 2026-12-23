@@ -11,6 +11,86 @@ from portfolio import select
 
 
 class ClassifierTests(unittest.TestCase):
+    def test_provisioning_tariff_in_schema(self):
+        statement = ("Choose start times for activities subject to precedence. "
+                     "Select the capacities to install for renewable resources.")
+        tariff = "Resource investment costs are given per resource."
+        result = classify({"statement": statement, "input_schema": tariff}, [], "")
+        self.assertEqual(result["family"], "scheduling")
+        self.assertEqual(result["confidence"], "medium")
+        self.assertEqual(result["confidence_explanation"]["supporting_sources"], ["statement"])
+        self.assertIn("resource_provisioning", result["features"])
+        for task in (
+            {"statement": statement},
+            {"statement": "Choose start times subject to precedence under fixed renewable resources.",
+             "input_schema": tariff},
+        ):
+            self.assertNotIn("resource_provisioning", classify(task, [], "")["features"])
+
+    def test_explicit_peak_cost_remains_compatible(self):
+        statement = ("Project scheduling with renewable resources. Choose the activity start times that respect "
+                     "precedence and the deadline. Choose provision levels and minimize the resource provision costs. "
+                     "Pay for peak concurrent demand.")
+        result = classify({"statement": statement, "objective": "minimize"}, [], "")
+        self.assertIn("resource_provisioning", result["features"])
+        plan = select(result, ["scheduling-craft==0.5.0"], 10)
+        self.assertIn("peak-resource-cost", [option["id"] for option in plan["alternatives"]])
+
+    def test_combined_maritime_model_guidance_across_rankings(self):
+        statement = ("Choose a sequence of ports for each vessel and how much is loaded or discharged on each visit. "
+                     "Port inventory must remain within limits.")
+        packages = ["highspy==1.16.1", "pyvrp==0.13.4"]
+        for prefix, family in (("", "inventory"), ("This maritime inventory routing model minimizes sailing cost. ", "routing")):
+            with self.subTest(family=family):
+                result = classify({"statement": prefix + statement}, [], "")
+                self.assertEqual(result["family"], family)
+                self.assertEqual(result["confidence"], "medium")
+                self.assertIn("maritime_inventory_routing", result["features"])
+                plan = select(result, packages, 10)
+                self.assertIn("Replay vessel cargo and port stock by period", plan["floor"])
+                self.assertEqual(plan["alternatives"], [])
+        independent = statement.replace("Choose a sequence of ports for each vessel and how much",
+                                        "For fixed vessel routes, choose how much")
+        result = classify({"statement": independent}, [], "")
+        self.assertNotIn("maritime_inventory_routing", result["features"])
+        self.assertNotIn("Replay vessel cargo and port stock by period", select(result, packages, 10)["floor"])
+
+    def test_domain_specific_decisions_and_objectives(self):
+        examples = (
+            ("scheduling", "resource_provisioning", "project-calendar",
+             "Choose activity start times that respect precedence and the deadline. "
+             "Choose provision levels for renewable resources and minimize resource provision costs.",
+             "Choose activity start times that respect precedence and minimize makespan given fixed renewable resources.",
+             ["scheduling-craft==0.5.0"]),
+            ("knapsack", "submodular_selection", "binary-selection",
+             "Select a subset of at most k items by binary selection to maximize a submodular set function. "
+             "One oracle mode is facility location and another is weighted coverage.",
+             "Select at most k items by binary selection to maximize their total additive value.",
+             ["lp-ip-craft==0.44.0"]),
+            ("inventory", "maritime_inventory_routing", "highs-linear-model",
+             "Choose a sequence of ports for each vessel and how much is loaded or discharged on each visit. "
+             "Port inventory across periods must meet production and demand.",
+             "Choose how much is loaded or discharged in each period from fixed voyages with port inventory. "
+             "Sailing schedules and all vessel routes are fixed.",
+             ["highspy==1.16.1"]),
+        )
+        for family, feature, specialist, positive, negative, packages in examples:
+            with self.subTest(feature=feature):
+                result = classify({"statement": positive}, [], "")
+                self.assertEqual(result["family"], family)
+                self.assertIn(feature, result["features"])
+                self.assertNotIn(feature, classify({"statement": negative}, [], "")["features"])
+                plan = select(result, packages, 10)
+                self.assertNotIn("descending-capacity", plan["floor"])
+                match = next(row for row in plan["match_audit"] if row["id"] == specialist)
+                self.assertIn(feature, match["unsupported_constraints"])
+                self.assertEqual(match["status"], "blocked")
+
+    def test_cardinality_oracle_paraphrase(self):
+        task = {"statement": "Choose a subset of up to k elements of a ground set to maximize "
+                             "a monotone submodular objective."}
+        self.assertIn("submodular_selection", classify(task, [], "")["features"])
+
     def test_decision_variable_vs_network_data(self):
         task = {"statement": "Origins, destinations and commodity flows on capacitated arcs. "
                              "Precomputed shortest paths. Open charging stations at candidate sites.",

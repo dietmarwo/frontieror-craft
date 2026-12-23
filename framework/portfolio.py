@@ -196,7 +196,24 @@ RECOURSE = ('integer', 'binary', 'two_stage', 'continuous_recourse', 'stochastic
 GENERIC_EXCLUSIONS = frozenset(ROUTING_UNCERTAINTY + (
     'stochastic', 'unrecognized_uncertainty', 'travel_uncertainty', 'two_stage',
     'continuous_recourse', 'integer_recourse', 'budgeted_rows', 'nonlinear', 'quadratic', 'geometric_packing', 'clique', 'colouring_variant',
+    'submodular_selection', 'maritime_inventory_routing',
 )) | DISPATCH_FEATURES
+
+FEATURE_CONSTRUCTION = {
+    ('scheduling', 'resource_provisioning'): (
+        'Precedence-feasible scheduling with peak-load cost',
+        'Find precedence-feasible start times within any project deadline. Replay concurrent resource use over the project '
+        'and compute provision cost from the peak demand of each resource type. Recheck all precedences '
+        'and the objective when moving activities.'),
+    ('knapsack', 'submodular_selection'): (
+        'Cardinality-constrained construction using oracle marginal gains',
+        'Score feasible additions by their gain for the current subset using the instance oracle. '
+        'Keep the best checked subset and evaluate bounded exchanges using the full set function.'),
+    ('inventory', 'maritime_inventory_routing'): (
+        'Joint voyage and inventory construction with bounded repair',
+        'Construct complete timed voyages with transfers. Replay vessel cargo and port stock by period '
+        'across all voyages. Repair stock or cargo violations before evaluating complete voyage costs.'),
+}
 
 # The specialized APIs below have a fixed objective direction. A transform
 # would require an independent, problem-specific check before recommending it.
@@ -725,6 +742,10 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
 
     method, floor = PYTHON['unknown' if uncertain else family]
     if not uncertain:
+        construction_family = 'inventory' if family == 'routing' and 'maritime_inventory_routing' in features else family
+        for (domain, feature), construction in FEATURE_CONSTRUCTION.items():
+            if construction_family == domain and feature in features:
+                method, floor = construction
         if family == 'graph' and 'cycle_chain_packing' in features:
             floor += (' Build directed cycles and chains from eligible starts. Enforce global vertex '
                       'disjointness, length limits and quotas when exchanging whole paths.')
@@ -742,7 +763,7 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
     if dispatch:
         _, method, floor, model = DISPATCH_GUIDANCE[dispatch]
     if not uncertain and family == 'knapsack' and not features.intersection(
-            ('quadratic', 'fractional_selection', 'nonlinear', 'stochastic', 'robust')):
+            ('quadratic', 'fractional_selection', 'nonlinear', 'stochastic', 'robust', 'submodular_selection')):
         floor += (' For plain 0-1 knapsack with nonnegative integer weights and integer capacity, '
                   'use exact descending-capacity dynamic programming with witness recovery when '
                   'items times (capacity + 1) is at most 500,000 and the floor deadline allows it.')

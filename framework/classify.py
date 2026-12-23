@@ -70,11 +70,31 @@ OBSERVATION_POLICY = (r"policy|decision tree", r"scenarios?|faults?|diseases?|hy
 SERIAL_STATIONS = r"assembly line|" + ORDERED_STATIONS
 OPERATING_ROOMS = r"operating (?:rooms?|theatres?|theaters?)|surgical (?:rooms?|suites?)"
 
+RESOURCE_PROVISIONING = (
+    r"renewable resources?",
+    r"precedence|predecessors?",
+    r"start times?",
+    r"resource (?:provision(?:ing)?|investment) costs?|per unit costs? of provision",
+    r"provision levels?|amounts? (?:of (?:each |a |the )?resources? )?provid(?:ed|ing)|capacities to (?:install|purchase|provide)",
+)
+SUBMODULAR_SELECTION = (
+    r"(?:approximately )?submodular (?:set )?(?:function|objective|utility)|submodular maximization",
+    r"select\w* (?:a |the )?subset|choos\w* (?:a |the )?subset|ground set",
+    r"cardinality (?:bound|limit|constraint)|(?:at most|up to|no more than) (?:[0-9]+|k) (?:elements?|items?|members?)",
+)
+MARITIME_INVENTORY_ROUTING = (
+    r"vessels?|ships?",
+    r"port inventor(?:y|ies)|inventory (?:at|of) (?:each|every|any|the) ports?",
+    r"(?:determin\w*|choos\w*|select\w*|plan) (?:[a-z]+ ){0,6}(?:sequence of ports|(?:vessel|voyage|sailing) routes?|voyage plans?)",
+    r"loaded or discharged|load(?:ing)? or discharg(?:e|ing)|cargo transfers?",
+)
+
 # Each signal has a strength and one or more required terms. A signal counts once
 # per source, regardless of the number of matching words, keys, or instances.
 FAMILIES = {
     "routing": (
         ("named routing model", 3, r"vehicle routing|inventory routing|production routing|travel(?:l)?ing salesm[ae]n|orienteering|dial a ride|arc routing"),
+        ("voyages with port inventory and cargo transfers", 3, *MARITIME_INVENTORY_ROUTING),
         ("routes and transport", 3, r"routes?|tours?", r"depots?|vehicles?|fleets?|travel(?:ling)?"),
         ("depot and travel", 2, r"depots?", r"travel (?:times?|distances?)|distance matrix|route (?:length|duration)"),
         ("visit sequence", 2, r"visits?|visited|serve[sd]?", r"stops?|customers?|cities|depots?", r"travel|tours?|routes?"),
@@ -83,6 +103,7 @@ FAMILIES = {
     ),
     "scheduling": (
         ("named scheduling model", 3, r"job shop|flow shop|open shop|parallel machines?|project schedul\w+|rcpsp|shift roster\w*|nurse (?:rostering|scheduling|roster)|unit commitment|timetabling|crew rostering"),
+        ("priced renewable resource provisioning", 5, *RESOURCE_PROVISIONING),
         ("jobs on resources", 3, r"jobs?|operations?|tasks?|shifts?", r"machines?|processors?|workers?|resources?",
          r"durations?|processing times?|start times?|makespan|schedule[sd]?"),
         ("schedule timing", 2, r"makespan|sequence dependent setup|shift scheduling|machine schedule|machine of"),
@@ -142,6 +163,7 @@ FAMILIES = {
     ),
     "knapsack": (
         ("named knapsack model", 3, r"knapsack"),
+        ("submodular cardinality selection", 9, *SUBMODULAR_SELECTION),
         ("value under weight limit", 3, r"weights?|sizes?", ITEM_VALUE, r"capacit(?:y|ies)|weight limits?|weight budgets?"),
         ("chosen items", 2, selection("items?"), rf"weights?|{ITEM_VALUE}"),
     ),
@@ -157,6 +179,7 @@ FAMILIES = {
     ),
     "inventory": (
         ("named inventory model", 3, r"inventory (?:control|planning|balance)|lot siz(?:e|ing)|economic order quantity|order up to|base stock|reorder point"),
+        ("port stocks coupled to sailing and transfer choices", 4, *MARITIME_INVENTORY_ROUTING),
         ("stock across periods", 3, r"inventor(?:y|ies)|stocks?", r"periods?|days?|weeks?|months?", r"replenish\w*|demand|production|orders?"),
         ("holding and shortages", 2, r"holding costs?|backlogs?|back orders?|backorders?|safety stocks?", r"inventor(?:y|ies)|stocks?|demand"),
         ("retail stock decisions", 2, r"retail(?:ers?| stores?)|stores?|products?", r"stocks?|inventor(?:y|ies)|replenish\w*",
@@ -217,6 +240,9 @@ FEATURES = {
 
 # Alternatives describe the same decision structure in prose or data fields.
 STRUCTURAL_FEATURES = {
+    "resource_provisioning": (RESOURCE_PROVISIONING,),
+    "submodular_selection": (SUBMODULAR_SELECTION,),
+    "maritime_inventory_routing": (MARITIME_INVENTORY_ROUTING,),
     "checkpointed_jobs": (STAGED_JOBS,),
     "charging_duties": (VEHICLE_DUTIES,),
     "cycle_chain_packing": (CYCLE_CHAINS,),
@@ -852,7 +878,7 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
             if family == "scheduling" and source in structured_sources:
                 continue
             for signal, strength, terms in rules:
-                if family == "knapsack" and signal != "named knapsack model" and not knapsack_context:
+                if family == "knapsack" and signal in {"value under weight limit", "chosen items"} and not knapsack_context:
                     continue
                 if all(present(term, sample) for term in terms):
                     weight = strength * SOURCE_WEIGHTS[source]
@@ -865,6 +891,17 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     # do not establish constraints on their own.
     feature_text = " | ".join(sample for source, sample in content.items() if source != "checker")
     features = sorted(detected_features(FEATURE_RULES, feature_text))
+    # A schema can supply the tariff for explicit provisioning decisions in
+    # the statement. Count the joint signal once without extra corroboration.
+    provisioning_rules = FEATURE_RULES["resource_provisioning"][0]
+    decision_rules = provisioning_rules[:3] + provisioning_rules[4:]
+    if ("resource_provisioning" in features
+            and all(present(rule, content["statement"]) for rule in decision_rules)
+            and present(provisioning_rules[3], content["input_schema"])
+            and not any(row["signal"] == "priced renewable resource provisioning" for row in evidence)):
+        evidence.append({"family": "scheduling", "source": "statement",
+                         "signal": "renewable resource decisions with an input tariff", "weight": 12})
+        scores["scheduling"] = scores.get("scheduling", 0) + 12
     if present(SHOPS, feature_text):
         # Stations of a shop hold machines. Its own models apply, not those of a line.
         features = [name for name in features if name not in LINE_FEATURES]
@@ -969,6 +1006,7 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     score = scores.get(family, 0)
     runner = next((other for other in contenders[1:]
                    if (family not in GENERIC or other not in GENERIC)
+                   and not ("maritime_inventory_routing" in features and {family, other} == {"inventory", "routing"})
                    and other not in SUBSUMED.get(family, ())), None)
     runner_score = scores[runner] if runner else 0
     support = sorted({row["source"] for row in evidence if row["family"] == family})

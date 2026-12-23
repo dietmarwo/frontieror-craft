@@ -10,7 +10,7 @@ import sys
 import distribution_calibration as distribution
 import failure_discovery
 from discovery_gap import ARCHITECTURE_BRIEF, CompetitiveGap
-from discovery_gate import assess
+from discovery_gate import assess, _safety_issues
 from discovery_reviews import ROLES, dispatch, packets, rank
 from discovery_profiles import resolve
 
@@ -71,6 +71,7 @@ class Session:
         self.witnesses = []
         self.active_witnesses = []
         self.input_content = {}
+        self.unsafe_runs = {}
 
     def record(self, name, data):
         path = self.root / name
@@ -102,6 +103,17 @@ class Session:
         for sha, normalized in content.items():
             require(self.input_content.setdefault(normalized, (panel, sha)) == (panel, sha),
                     "equivalent JSON input reused across panels")
+
+    def record_safety(self, key, evidence, reference_limit=None):
+        """Keep failed observations by exact source, independently of paired ranking."""
+        for row in evidence["rows"]:
+            for arm in ("base", "trial"):
+                limit = reference_limit if arm == "trial" and reference_limit else row["limit"]
+                issues = _safety_issues(row[arm], limit)
+                if issues:
+                    source = evidence[arm + "_sha256"]
+                    self.unsafe_runs.setdefault(source, []).append(dict(
+                        record=key, arm=arm, case=row["case"], seed=row["seed"], limit=limit, issues=issues))
 
     def evaluate(self, key, phase, number, base, trial, *, profile=None):
         cfg = self.cfg
@@ -202,6 +214,8 @@ class Session:
             if not matched["promote"]:
                 verdict.update(promote=False, mode=None)
                 verdict["reasons"].append("Paired gains did not pass in the witnessed strata")
+        if screen or phase in ("development", "challenge", "holdout"):
+            self.record_safety(key, evidence, request.get("reference_limit"))
         if phase != "holdout" or self.distribution is None:
             self.record(key + "-decision.json", encode(verdict))
         return verdict

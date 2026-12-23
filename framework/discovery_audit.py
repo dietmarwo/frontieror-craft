@@ -91,6 +91,10 @@ def _prepare(work, plan):
                    campaign_sha256=session.files["manifest.json"], plan_sha256=plan_sha,
                    bank_sha256=bank_sha, cpus=cpus, limits=limits, repeats=repeats,
                    job_mib=config.get("job_mib", 1024))
+    # Preserve the report format for campaigns without a known failure.
+    prior = session.unsafe_runs.get(result["selected_sha256"])
+    if prior:
+        binding["campaign_failures"] = prior
     schedule = [dict(case=item["case"], input_sha256=item["input_sha256"], limit=t, repeat=i)
                 for i in range(1, repeats + 1) for t in limits for item in cases]
     return binding, schedule, source, checker, paths
@@ -114,7 +118,8 @@ def _assess(binding, schedule, runs):
             failures.append(dict(**expected, reason=reason))
         elif verdict["wall"] >= elapsed_targets(limit)[0]:
             warnings.append(dict(**expected, margin_s=limit - verdict["wall"]))
-    return dict(**binding, ok=not failures and not not_started, planned=len(schedule),
+    ok = not (failures or not_started or binding.get("campaign_failures"))
+    return dict(**binding, ok=ok, planned=len(schedule),
                 passed=len(schedule) - len(failures) - len(not_started), failures=failures, not_started=not_started,
                 late_exit_warnings=warnings, runs=runs)
 

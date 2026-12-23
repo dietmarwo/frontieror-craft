@@ -53,6 +53,26 @@ class Audit(unittest.TestCase):
         self.spec = dict(slug="synthetic", cases=self.cases, limits=[4], repeats=2)
         self.plan.write_bytes(discovery.encode(self.spec))
 
+    def test_previous_failure_of_exact_selection_blocks_clean_repeats(self):
+        session, decision = discovery.verified_session(self.work)
+        selected = decision["selected_sha256"]
+        pair = dict(case="stress", seed=1, limit=4, base=dict(valid=False, clean=True, cost=None, wall=1),
+                    trial=dict(valid=True, clean=True, cost=23, wall=5))
+        evidence = dict(base_sha256="b" * 64, trial_sha256=selected, rows=[pair])
+        session.record_safety("screen", evidence, reference_limit=7)
+        self.assertNotIn(selected, session.unsafe_runs)
+        self.assertIn("b" * 64, session.unsafe_runs)
+        session.record_safety("development", evidence)
+        pair["trial"]["wall"] = 1
+        session.record_safety("retry", evidence)
+        with patch.object(discovery, "verified_session", return_value=(session, decision)):
+            binding, schedule, *_ = cold._prepare(self.work, self.plan)
+        report = cold._assess(binding, schedule, [dict(trial=t, result=result()) for t in schedule])
+        self.assertEqual(report["passed"], report["planned"])
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["campaign_failures"], [dict(record="development", arm="trial", case="stress",
+                                                            seed=1, limit=4, issues=["late"])])
+
     def test_tied_screen_does_not_clear_new_checker_failure(self):
         self.assertFalse(self.screen["failure_discovery"]["allow"])
         self.cases[0] = self.case("bad", {"values": [24, 19], "action": "wrong-cost"})

@@ -299,6 +299,27 @@ _LINE_BALANCE_BOUNDS = (
 )
 
 
+_FEATURE_GUIDANCE = {
+    "resource_provisioning": (
+        " Compute feasible start windows from precedence and any stated deadline. For a schedule, recompute"
+        " each amount provisioned from peak concurrent use on half-open activity intervals, subject to any"
+        " explicit provision bounds. Verify any deadline and score the per-unit provision cost."
+    ),
+    "submodular_selection": (
+        " Implement the set-value oracle for every declared instance mode. Cross-check coverage weights"
+        " and influence activation probabilities, including their index orientation, against the schema and"
+        " published checker. Flag any conflict between the statement, schema and checker in source comments. Test the"
+        " empty set, singletons and overlap cases against the oracle and use actual marginal gains."
+    ),
+    "maritime_inventory_routing": (
+        " Build complete timed voyages and replay all port and vessel balances before publication."
+        " Check each vessel's start and end conditions, sailing and waiting times, draft limits at entry,"
+        " transfer bounds and timing, and period stock limits after aggregating all vessel transfers."
+        " Recompute sailing, demurrage, procurement and delivery revenue from the original decisions."
+    ),
+}
+
+
 def build(task: dict, checker: str, instances: list[dict], profile: dict, portfolio: dict,
           packages: list[str], files: dict[str, str], framework: dict[str, str],
           stage: str, attempt: int, floor: str | None = None,
@@ -358,6 +379,8 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         )
     if version == guide_policy.CURRENT:
         context["instruction"] += MODULE_POLICY + _FEASIBLE_FIRST
+        for feature in classification.get("features", ()):
+            context["instruction"] += _FEATURE_GUIDANCE.get(feature, "")
         line_balance = {"ordered_stations", "fixed_station_count", "station_idle_objective"}.issubset(
             classification.get("features", ())
         )

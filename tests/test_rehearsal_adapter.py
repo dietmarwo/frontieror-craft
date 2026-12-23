@@ -88,6 +88,32 @@ class RehearsalAdapterTest(unittest.TestCase):
     def set_native(self, script):
         self.checker.write_text(NATIVE + script + "\n")
 
+    def statement_pin(self, body):
+        path = self.work / "statement.py"
+        path.write_text("def recompute(instance, solution):\n    " + body + "\n")
+        return {"path": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+    def test_statement_must_agree_even_when_native_accepts(self):
+        pin = self.statement_pin("assert 'objective_value' not in solution\n    return solution['amount'] * 4")
+        report = self.assert_rejection("statement_objective_mismatch", statement_adapter=pin)
+        self.assertTrue(report["native_report"]["feasible"])
+        self.assertNotIn("computed_objective_value", report)
+        self.assertEqual(report["objective_disagreement"]["primary"], 15)
+        self.assertEqual(report["objective_disagreement"]["statement"], 12)
+        self.assertEqual(report["objective_disagreement"]["statement_adapter_sha256"], pin["sha256"])
+
+    def test_statement_agreement_and_drift(self):
+        pin = self.statement_pin("return sum(instance['weight'] for _ in range(solution['amount']))")
+        report = self.run_adapter(0, statement_adapter=pin)
+        self.assertEqual(report["statement_check"], {"sha256": pin["sha256"], "objective": 15})
+        (self.work / pin["path"]).write_text("pass")
+        self.assert_rejection("statement_adapter_pin_mismatch", statement_adapter=pin)
+        self.assert_rejection("invalid_config", statement_adapter=self.config_value()["adapter"])
+
+    def test_unusable_statement_cannot_be_ignored(self):
+        for body in ("return True", "return float('nan')", "raise RuntimeError"):
+            self.assert_rejection("statement_recomputation_failed", statement_adapter=self.statement_pin(body))
+
     def test_feasibility_only_and_absolute_original_checker_cwd(self):
         report = self.run_adapter(0)
         self.assertIs(report["feasible"], True)

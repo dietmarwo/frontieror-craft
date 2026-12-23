@@ -131,6 +131,18 @@ Exit codes are 0 for a pass, 1 for an audit that did not pass and 2 for invalid
 inputs or evidence. The gate sees only the report you name. Keep the reports
 of earlier runs, and do not repeat a failed audit until it passes.
 
+A passed repeat cannot clear a recorded unsafe run of the same selected
+source in the campaign. The audit lists these observations under
+`campaign_failures` with the panel record, arm, case, seed, limit and issues.
+This can block a selection even when every cold repeat passed. Inspect the
+underlying worker logs before attributing the failure to the program. Other
+source digests and calibration profiles are excluded. Old reports for affected
+campaigns must be regenerated. Reports for clean campaigns keep their format.
+
+If the statement and checker may disagree about the objective, use the
+[second objective adapter](framework/rehearsal_adapter.txt) in offline
+rehearsal before relying on gains. Check more than one instance type.
+
 Verification replays decisions and checks pins and the complete schedule
 from trusted local worker records without running the solver. Keep the report
 private and bind it to a [recommendation](AUTOMATION.md) for change detection.
