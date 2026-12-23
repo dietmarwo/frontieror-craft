@@ -28,20 +28,36 @@ COLOUR_COUNT = (r"(?:minimi[sz]e|minimi[sz]ing|fewest|smallest|minimum|least|as 
                 r"|num colou?rs|colou?r count|(?:determine|compute|find|minimi[sz]e) (?:the )?chromatic number"
                 r"|minimum (?:vertex |graph |node )?colou?ring|optimal (?:proper )?(?:vertex |graph |node )?colou?ring")
 
-ITEM_SELECTION = (r"(?:choos(?:e|ing)|select(?:ed|ing)?) (?:the |a |which )?(?:(?:subset|set) of )?items?"
-                  r"|(?:chosen|selected) items?|subset of items"
-                  r"|(?:pick|pack|take|include) (?:the |which |some |a subset of )?items?"
-                  r"|items? to (?:pack|take|include|pick|choose|select)")
+# A decision about which things to take. Many tasks call them projects, orders or pieces.
+THINGS = (r"(?:items?|objects?|projects?|investments?|proposals?|products?|goods|parcels?|pieces?|elements?|options?"
+          r"|orders?|bids?|assets?|blocks?)")
+
+
+def selection(things):
+    """Match wording that takes or leaves some of the things, or lists them with a weight and a value."""
+    taken = r"(?:chosen|selected|picked|packed|taken|included|accepted|loaded|funded)"
+    return (r"(?:choos(?:e|es|ing)|select(?:s|ed|ing|ion of)?|pick(?:s|ed|ing)?|pack(?:s|ed|ing)?|take|taking"
+            r"|includ(?:e|ing)|accept(?:s|ed|ing)?|load(?:s|ed|ing)?|fund(?:s|ed|ing)?|extract(?:s|ed|ing)?|chosen|which)"
+            r" (?:(?:the|a|an|some|which|any|each|every|all|exactly|at|most|least|one|k|n|subset|set|of|or|rejects?"
+            rf"|available|candidate|compatible|cargo) ){{0,5}}{things}"
+            rf"|{things} (?:to (?:choose|select|pick|pack|take|include|accept|load|fund)|(?:is|are|be) {taken}|{taken})"
+            rf"|{things} (?:with|have|has) (?:[a-z]+ ){{0,3}}(?:weights?|sizes?) (?:[a-z]+ ){{0,3}}(?:values?|profits?|rewards?)"
+            rf"|assign {things} to|(?:each|every) {things} whether")
+
+
 ITEM_VALUE = r"(?<!objective )(?<!expected )(?<!reference )(?<!baseline )values?|profits?|rewards?"
-TIMED_LOTS = (r"batch(?:es)?|(?<!a )lots?(?! of)", r"furnaces?|ovens?|machines?|reactors?|workcenters?|work centers?",
-              r"start(?:s| time| times)?|durations?|processing times?|schedul\w*")
+# Lot sizing decides quantities and belongs to inventory. A bare "starts" is no timing decision.
+TIMED_LOTS = (r"batch(?:es)?|(?<!\ba )(?<!parking )lots?(?! of| siz\w*)",
+              r"furnaces?|ovens?|machines?|reactors?|workcenters?|work centers?",
+              r"start times?|(?:must|can|may|cannot) start|durations?|processing times?|schedul\w*")
 
 STAGED_JOBS = (r"jobs?|tasks?", r"stages?", r"checkpoints?|preemptions?", r"start (?:slots?|times?)",
                r"capacity|resources?", r"deadlines?|release")
 VEHICLE_DUTIES = (r"trips?", r"deadheads?|deadheading", r"charg(?:ing|ers?)", r"buses|vehicles?|trains?",
                   r"departure times?|slots?|timetable")
-CYCLE_CHAINS = (r"vertex disjoint cycles?", r"chains?|paths?", r"directed arcs?|directed edges?|arcs?")
-OBSERVATION_POLICY = (r"policy|decision tree", r"scenarios?", r"tests?|inspections?|observations?",
+CYCLE_CHAINS = (r"(?:vertex|node) disjoint cycles?", r"chains?", r"directed arcs?|directed edges?|arcs?")
+# Tests must be chosen. A scenario tree which only reveals demand belongs to its own domain.
+OBSERVATION_POLICY = (r"policy|decision tree", r"scenarios?", r"(?<!statistical )tests?|inspections?|diagnos\w*|probes?|measurements?",
                       r"same (?:observation |observed )?histor(?:y|ies)|indistinguishable scenarios",
                       r"next (?:decision|action|test)|must (?:agree|coincide)")
 
@@ -113,7 +129,7 @@ FAMILIES = {
     "knapsack": (
         ("named knapsack model", 3, r"knapsack"),
         ("value under weight limit", 3, r"weights?|sizes?", ITEM_VALUE, r"capacit(?:y|ies)|weight limits?|weight budgets?"),
-        ("chosen items", 2, ITEM_SELECTION, rf"weights?|{ITEM_VALUE}"),
+        ("chosen items", 2, selection("items?"), rf"weights?|{ITEM_VALUE}"),
     ),
     "adaptive_policy": (
         ("decisions conditioned on observations", 3, *OBSERVATION_POLICY),
@@ -563,7 +579,7 @@ FAMILY_RULES = {
     family: [(signal, strength, patterns(terms)) for signal, strength, *terms in rules]
     for family, rules in FAMILIES.items()
 }
-KNAPSACK_CONTEXT = patterns((rf"knapsack|{ITEM_SELECTION}",))[0]
+KNAPSACK_CONTEXT = patterns((rf"knapsacks?|{selection(THINGS)}",))[0]
 
 # Time windows and stochastic data can each be expressed directly or by paired fields.
 FEATURE_RULES = {name: (patterns(terms),) for name, terms in FEATURES.items()}

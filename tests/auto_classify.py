@@ -145,6 +145,42 @@ class ClassifierTests(unittest.TestCase):
                            score_only, 'assert expected_value == sum(weights) * capacity')
         self.assertFalse(any(row["signal"] == "value under weight limit" for row in profile["evidence"]))
 
+    def test_a_choice_among_other_things_is_a_knapsack_too(self):
+        for statement in (
+                "Choose which projects to fund. Each project has a weight and a profit within the capacity.",
+                "Select a subset of projects within the weight budget and maximize the total reward.",
+                "Accept or reject orders. Every order has a size and a profit, and the capacity is limited.",
+                "Load cargo pieces on an aircraft. Each has a weight and a value. The weight limit must hold.",
+                "Choose exactly one option from each class. Options have weights and profits within a capacity.",
+                "Extract blocks. Each block has a profit and a weight. The capacity limits every period.",
+                "There are n items with weights and values and a capacity. Maximize the value of the chosen subset.",
+                "Decide for every item whether it is taken. Item weights respect the capacity. Maximize value.",
+                "Assign items to knapsacks with capacities. Each item has a weight and a profit.",
+                "Several knapsacks have capacities, weights and profits."):
+            with self.subTest(statement=statement):
+                profile = classify({"statement": statement}, [], "")
+                self.assertEqual((profile["family"], profile["confidence"]), ("knapsack", "medium"))
+        # The choice alone, without a weight, a value and a capacity, adds no knapsack evidence.
+        for statement in ("Accept bids with values so that every item is sold at most once.",
+                          "Select products. Each product has a profit."):
+            self.assertNotIn("knapsack", classify({"statement": statement}, [], "")["scores"], statement)
+
+    def test_neighbouring_problems_keep_their_family(self):
+        for statement, family, absent in (
+                ("General lot sizing and scheduling problem. Several products are made on parallel machines with setup "
+                 "times and holding costs of inventory. Demand must be met.", "inventory", "timed batch processing"),
+                ("Cut lots from stock rolls on a slitting machine. The start of each roll is trimmed.", "unknown",
+                 "timed batch processing"),
+                ("Multistage stochastic inventory: a policy orders stock. Demand scenarios with the same observed "
+                 "history must agree on the next decision after each observation. Holding costs and backorders apply.",
+                 "inventory", "decisions conditioned on observations"),
+                ("Find a shortest tour over all cities. Subtours are vertex disjoint cycles and not allowed. Arcs form "
+                 "a path with travel distances.", "routing", "disjoint cycles and chains")):
+            with self.subTest(statement=statement):
+                profile = classify({"statement": statement}, [], "")
+                self.assertEqual(profile["family"], family, profile["evidence"])
+                self.assertNotIn(absent, {row["signal"] for row in profile["evidence"]})
+
     def test_other_item_decisions_and_singular_batch(self):
         for phrase in ("Pick items", "Decide which items to pack", "Take some items"):
             task = {"statement": phrase + " with maximum total profit within the weight limit."}
