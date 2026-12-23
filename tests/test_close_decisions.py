@@ -282,6 +282,24 @@ class Workflow(unittest.TestCase):
         self.command("build", self.tmp / "bundle")
         auto.verify(self.tmp / "bundle")
 
+    def test_the_warning_covers_every_round_and_only_a_selected_floor(self):
+        folder = self.tmp / "records"
+        good, bad = {"floor": [{"objective": 1}]}, {"floor": [{"objective": 1}, {"error": "late\ntrace"}]}
+        for name, record in (("candidate-1/repeat-1", good), ("candidate-1/repeat-1-checked", {"result_sha256": "x"}),
+                             ("candidate-1/repeat-2", good), ("candidate-2/repeat-1", good)):
+            workflow.save(folder / f"{name}.json", record)
+        self.assertIsNone(automation.failed_floor_repeat(folder))
+        for name in ("candidate-1/repeat-2", "candidate-2/repeat-1"):
+            workflow.save(folder / f"{name}.json", bad)
+            self.assertEqual(automation.failed_floor_repeat(folder), "late")
+            workflow.save(folder / f"{name}.json", good)
+        self.answer(module({"one": 100, "two": 100}))
+        with self.fake_repeats({"floor": ["late"], "candidate": [101]}):
+            state = self.answer(module({"one": 101, "two": 100}), expected=0)
+        self.assertEqual(state["winner"], "candidate")
+        self.assertNotIn("warning", state)
+        self.assertNotIn("warning", flow.read(self.root / "automation/toy/selected.json"))
+
     def test_the_order_changes(self):
         self.answer(module({"one": 100, "two": 100}))
         with self.fake_repeats({"floor": [100, 100], "candidate": [101, 101]}, {"floor": [100, 100], "candidate": [101, 101]}):
