@@ -186,6 +186,14 @@ class Audit(unittest.TestCase):
         self.assertEqual([(o["threads"], o["cpus_per_job"], o["single_search_thread"]) for _, o in seen],
                          [(1, 1, True), (2, 2, False)])
 
+    def test_the_cpu_setting_of_the_screen_applies(self):
+        config = dict(discovery.read(self.work / "config.json"), panel_cpus={"failure:1": 2})
+        session, screened = discovery.verified_session(self.work)
+        session.cfg = config
+        with patch.object(discovery, "verified_session", return_value=(session, screened)), \
+                patch.object(cold, "read", return_value=config):
+            self.assertEqual(cold._prepare(self.work, self.plan)[0]["cpus"], 2)
+
     def test_inputs_changed_during_the_replay_block_the_report(self):
         def run(jobs, **options):
             self.case("large", {"values": [5, 5]})

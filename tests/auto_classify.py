@@ -75,6 +75,23 @@ class ClassifierTests(unittest.TestCase):
                 self.assertTrue(any(row["signal"] == signal for row in profile["evidence"]))
                 self.assertTrue(specialist_only.isdisjoint(profile["features"]))
 
+    def test_line_and_surgery_signals_need_their_terms(self):
+        def signals(statement):
+            return {row["signal"] for row in classify({"statement": statement}, [], "")["evidence"]}
+        self.assertIn("named line balancing model", signals("A small assembly line balancing problem."))
+        line = "Tasks of an assembly line are given to stations within the cycle time. {}"
+        self.assertIn("serial station workloads", signals(line.format("Precedence holds.")))
+        self.assertNotIn("serial station workloads", signals(line.format("There is no idle time.")))
+        surgery = "Patients get operating rooms. The duration depends on the scenario. {}"
+        self.assertIn("surgical scheduling recourse", signals(surgery.format("Cases can be cancelled later.")))
+        self.assertNotIn("surgical scheduling recourse", signals(surgery.format("The plan never changes.")))
+        # "In order to" gives a purpose and no order.
+        profile = classify({"statement": "Schedule charging jobs with processing times on a fixed number of stations in "
+                                         "order to meet all due dates."}, [], "")
+        self.assertEqual(profile["family"], "scheduling")
+        self.assertIn("fixed_station_count", profile["features"])
+        self.assertNotIn("ordered_stations", profile["features"])
+
     def test_station_and_cycle_wording_keeps_other_scheduling_models(self):
         for statement, model in (
                 ("Flexible job shop. Each operation may run on any of its eligible machines. Processing times are "
@@ -135,6 +152,7 @@ class ClassifierTests(unittest.TestCase):
                          "Only a lower and an upper value are given for each task.",
                          "Task times deviate from their nominal values under a budget of Gamma.",
                          "Task times vary between two values.",
+                         "Task times lie in intervals.", "Only nominal task times are given.",
                          "Maintenance calendars reduce the available time of some stations."):
             with self.subTest(addition=addition):
                 self.assertIn("robust", line_audit(line_profile(f"{statement} {addition}"))["unsupported_constraints"])

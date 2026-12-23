@@ -112,7 +112,8 @@ def generation_guidance():
     assert "after recourse in every scenario" not in line_candidate
     assert "same available time at every station" in line_candidate
     # The surgery text needs scenarios and a scheduling label, the line texts need the idle objective.
-    calm = scheduling_case("Schedule surgeries for patients in operating rooms with start times and durations.")
+    calm = surgery | {"profile": surgery["profile"] | {
+        "features": [name for name in surgery["profile"]["features"] if name != "scenarios"]}}
     assert "after recourse in every scenario" not in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **calm)
     other = surgery | {"profile": surgery["profile"] | {"family": "assignment"}}
     assert "after recourse in every scenario" not in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **other)
