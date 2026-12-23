@@ -103,6 +103,7 @@ class SampleTests(unittest.TestCase):
             plain = root / "plain"
             plain.write_text("x")
             (root / "broken.json").write_text("{")
+            (root / "dangling").symlink_to(root / "nowhere")
             index = str(root / "absent-index.json")
             for argv, message in (
                 ([index, str(root / "new"), "--manifest", str(root / "missing.json")], "missing.json"),
@@ -110,6 +111,7 @@ class SampleTests(unittest.TestCase):
                 ([index, str(used)], "already exists"),
                 ([index, str(plain)], "already exists"),
                 ([index, str(plain), "--resume"], "already exists"),
+                ([index, str(root / "dangling")], "already exists"),
             ):
                 with self.subTest(argv=argv), patch.object(sys, "argv", ["sample.py", *argv]):
                     with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as error:

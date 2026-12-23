@@ -283,7 +283,7 @@ def main():
             parser.error("--holdout requires --manifest or --task")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    if args.output.exists() and not (args.resume and args.output.is_dir()):
+    if (args.output.exists() or args.output.is_symlink()) and not (args.resume and args.output.is_dir()):
         parser.error("The output already exists. Use a fresh path, or --resume for a started sample")
     if not 1 <= args.jobs <= 8:
         parser.error("--jobs must be between 1 and 8")

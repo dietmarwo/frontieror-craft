@@ -349,9 +349,10 @@ Tasks with extra validation contracts require an adapter before import.
 
 **The current reserved set is spent.** The team evaluated it on 23 December 2026.
 Results on these tasks are development results now. For a new blind test, choose
-tasks that nobody has opened and replace `RESERVED` and `HOLDOUT_SHA256` in
+exactly 30 tasks that nobody has opened. Replace `RESERVED` (SHA-256 of each task
+ID in lower case) and `HOLDOUT_SHA256` (SHA-256 of the private list file) in
 `framework/sample.py` before any work on them. Until then ordinary sampling, the
-local intake, cold audits and ordinary rehearsals still refuse the old set.
+local intake, cold audits and ordinary rehearsals still refuse the old task IDs.
 
 Before a one-use evaluation, check the frozen list offline from the repository root.
 

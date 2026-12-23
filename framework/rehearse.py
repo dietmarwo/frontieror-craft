@@ -41,7 +41,7 @@ def selection(work, catalog, task_count=24, per_category=4, class_count=5, insta
         workflow.require(all(item["benchmark_id"] == slug for slug, item in tasks.items()),
                          "Slate benchmark IDs must match their workspace slugs")
     else:
-        workflow.require(not any(sample.reserved(name) for slug, item in tasks.items() for name in (slug, item["benchmark_id"])),
+        workflow.require(not any(sample.reserved(name) for slug, item in tasks.items() for name in (slug, str(item["benchmark_id"]))),
                          "Reserved tasks need --slate holdout")
     categories = Counter(item["category"] for item in tasks.values())
     formulations = Counter(item["formulation"] for item in tasks.values())

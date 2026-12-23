@@ -61,17 +61,17 @@ class RehearsalTests(unittest.TestCase):
                 ordinary = {**options, "slate": None}
                 with self.assertRaisesRegex(ValueError, "Reserved tasks need --slate holdout"):
                     rehearse.selection(work, catalog, **ordinary)
-                with patch.object(sample, "RESERVED", {sample.id_digest(ids[0])}):
-                    tasks[ids[0]]["benchmark_id"] = "synthetic99"
-                    with self.assertRaisesRegex(ValueError, "Reserved tasks need --slate holdout"):
-                        rehearse.selection(work, catalog, **ordinary)
-                    tasks[ids[0]]["benchmark_id"] = ids[0]
-                with patch.object(sample, "RESERVED", {sample.id_digest("other")}):
-                    self.assertEqual(len(rehearse.selection(work, catalog, **ordinary)[1]), 360)
-                    tasks[ids[0]]["benchmark_id"] = "OTHER"
-                    with self.assertRaisesRegex(ValueError, "Reserved tasks need --slate holdout"):
-                        rehearse.selection(work, catalog, **ordinary)
-                    tasks[ids[0]]["benchmark_id"] = ids[0]
+                for reserved_name, name, refused in (
+                    (ids[-1], "synthetic99", True), ("other", "OTHER", True), ("other", 7, False),
+                ):
+                    with self.subTest(name=name), patch.object(sample, "RESERVED", {sample.id_digest(reserved_name)}):
+                        tasks[ids[-1]]["benchmark_id"] = name
+                        if refused:
+                            with self.assertRaisesRegex(ValueError, "Reserved tasks need --slate holdout"):
+                                rehearse.selection(work, catalog, **ordinary)
+                        else:
+                            self.assertEqual(len(rehearse.selection(work, catalog, **ordinary)[1]), 360)
+                tasks[ids[-1]]["benchmark_id"] = ids[-1]
 
                 root = work / "inputs" / ids[-1]
                 task = json.loads((root / "task.json").read_text())
