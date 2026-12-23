@@ -16,6 +16,8 @@ import flow
 import requests_auto
 from round import assemble_task, case, require, task_paths
 
+# A trial writes these beside its copy of the instance; see round.case.
+TRIAL_FILES = {"solution.json", "check.json", "floor", "peak-kib"}
 ERRORS = (ValueError, OSError, KeyError, TypeError, SyntaxError, OverflowError)
 
 
@@ -37,9 +39,9 @@ def run(root, slug, module, instance, limit=None):
     plan = root / "automation" / slug / "plan.json"
     if plan.is_file():
         requests_auto.check_imports(module_text, flow.read(plan)["packages"])
-    # A checker may read the file name. Only a clash with the task's own files needs another one.
+    # A checker may read the file name. Only a clash with the files of the task or of a trial needs another one.
     files = {"task.json", checker, *task.get("checker_assets", [])}
-    name = f"tried-{instance.name}" if instance.name in files else instance.name
+    name = f"tried-{instance.name}" if instance.name in files | TRIAL_FILES else instance.name
     rows = []
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)

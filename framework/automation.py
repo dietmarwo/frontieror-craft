@@ -22,7 +22,7 @@ def framework():
     modules = ("auto", "automation", "providers", "classify", "portfolio", "requests_auto",
                "craft_guides", "scheduling_strategies", "scheduling_features",
                "emit", "choose", "worker_policy", "deployment", "period_routing",
-               "guide_policy", "qualification", "race_requests")
+               "guide_policy", "qualification", "race_requests", "library_catalogue")
     return workflow.framework_hashes() | {
         name + ".py": flow.sha(directory / (name + ".py")) for name in modules
     }
