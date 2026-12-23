@@ -65,7 +65,8 @@ summation changes the last bits. The claim must still equal the primary value ex
 statement_check with the statement objective and adapter digest. Disagreement
 returns feasible false with reason statement_objective_mismatch and a nested
 objective_disagreement containing both values and adapter digests. Never
-rank such a result. Investigate units, indexing, scenario probabilities
+rank such a result. A statement adapter that fails or returns no finite number
+gives statement_recomputation_failed. Investigate units, indexing, scenario probabilities
 and conflicting definitions before resuming evaluation. The published checker
 decides the score, so a solver must follow it, not the statement.
 

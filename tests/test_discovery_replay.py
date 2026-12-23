@@ -300,6 +300,19 @@ cost = data""", 1))
         self.assertEqual((row["base"]["valid"], row["trial"]["valid"]), (True, False))
         self.assertEqual(marker.read_text(), "x")
 
+    def test_any_error_of_the_cleanup_counts_as_a_failure(self):
+        workers = replay.race_workers
+        item = self.case("first")
+        job = dict(slug="synthetic", limit=4, solver=self.request["trial"], instance=str(self.root / item["path"]),
+                   checker=str(self.root / "checker.py"))
+        cpu = min(os.sched_getaffinity(0))
+        for error in (OSError("busy"), RecursionError("deep")):
+            with (self.subTest(error=error), patch.object(tempfile, "tempdir", str(self.root)),
+                  patch.object(tempfile.TemporaryDirectory, "__exit__", side_effect=error)):
+                result = workers._launch(job, (cpu,), 1)
+            self.assertEqual(result["error"], f"trial cleanup failed: {error}")
+            self.assertFalse(workers.not_started(result))
+
     def test_a_trial_that_ran_and_failed_is_not_repeated(self):
         self.bank([self.case("first")])
         failed = dict(ok=False, error="trial worker exit code 1", elapsed_s=1)

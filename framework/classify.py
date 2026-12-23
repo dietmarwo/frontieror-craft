@@ -89,7 +89,7 @@ MARITIME_INVENTORY_ROUTING = (
     r"port (?:inventor(?:y|ies)|stocks?)"
     r"|(?:inventor(?:y|ies)|stocks?)(?: levels?)? (?:at|of|in) (?:each |every |any |the |all )?(?:ports?|terminals?)",
     # The route itself must be the decision. Words such as "load on each vessel route" name another one.
-    r"(?:(?:determin|decid|choos)(?:es?|ing)|select(?:s|ing)?|plan(?:s|ning)?) (?:(?:the|a|an|its|their|for (?:each|every|all) (?:vessels?|ships?|tankers?)) )*"
+    r"(?:(?:determin|decid|choos)(?:es?|ing)|select(?:s|ing)?|plan(?:s|ning)?) (?:(?:the|a|an|its|their|optimal|best|cheapest|feasible|complete|for (?:each|every|all) (?:vessels?|ships?|tankers?)) )*"
     r"(?:(?:sequence|order) of ports|(?:vessel|ship|voyage|sailing) routes?|routes? of (?:the |each |every |all )?(?:vessels?|ships?|tankers?)"
     r"|(?:voyage|sailing) plans?|voyages|which ports (?:the |each |every )?(?:vessels?|ships?|tankers?) (?:visits?|calls?))",
     r"load(?:ed|ing|s)? (?:or|and) (?:discharg|unload)(?:ed|es|e|ing|s)?|cargo transfers?",
@@ -404,8 +404,6 @@ STRUCTURAL_FEATURES = {
 
 SOURCE_WEIGHTS = {"statement": 4, "input_schema": 3, "output_schema": 3, "instances": 2, "checker": 1}
 GENERIC = {"integer", "linear"}
-# Families in which the chosen set is the whole answer.
-SET_CHOICES = {"knapsack", "facility_location", "exact_cover", "graph"}
 # A network design model routes flow on the links it selects. Its flow
 # evidence supports the design family instead of competing with it.
 SUBSUMED = {"network_design": {"network_flow"}}
@@ -423,12 +421,14 @@ NEGATION = re.compile(
     r"\b(?:no(?! longer| more than| limit)|without|ignore[sd]?|(?:is|are|do|does|will|must|need) not) "
     r"(?:any |the )?(?:(?!and |or |but |instead |with )[a-z]+ ){0,3}$"
 )
-# These names occur in texts that only set a problem apart from them.
+# These names occur in texts that only set a problem apart from them. Only articles and
+# a few adjectives may follow the contrast, so "non-negative submodular" stays a submodular task.
 CONTRASTED = re.compile(
-    NEGATION.pattern + r"|\b(?:not|non|unlike|contrast to|than|neither|nor|(?:differs?|different) from|case of) (?:(?!and |or |but |monotone )[a-z]+ ){0,2}$"
+    NEGATION.pattern + r"|\bnon $|\b(?:not|unlike|contrast (?:to|with)|compared (?:to|with)|instead of|(?:rather|other) than|neither|nor"
+    r"|(?:differs?|different) from|special case of) (?:(?:a|an|the|be|necessarily|well|known|classical?|standard|usual|related) ){0,4}$"
 )
 CONTRASTED_TERMS = {NAMED_PROVISIONING[0], SUBMODULAR_SELECTION[0], NAMED_MARITIME[0]}
-POST_CONTRAST = re.compile(r"^ (?:is|are) (?:a |an )?(?:different|another|separate|not)\b")
+POST_CONTRAST = re.compile(r"^ (?:is|are) (?:a |an )?(?:different|another|separate)\b")
 POST_NEGATION = re.compile(r"^ (?:is |are )?(?:not (?:required|allowed|present|used|supported)|excluded|ignored)\b")
 
 
@@ -999,10 +999,11 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
                        for e in evidence)
     arc_witness = re.search(r"\b(?:arc flows?|flows? on|edge flows?|flow by|selected paths?|paths? used)\b",
                             content["output_schema"])
-    # Submodularity describes the value of a set. Where the text also names a structure
-    # for which a set is no complete answer, such as a schedule, that structure decides.
+    # Submodularity describes the value of a set. Where the text also gives the structure of
+    # a schedule or a location model, that structure decides. One clue is not enough,
+    # because it can be the setting of the choice or one kind of value.
     submodular = [row for row in evidence if row["signal"] == "submodular cardinality selection"]
-    if submodular and any(score >= 8 and family not in SET_CHOICES | GENERIC for family, score in scores.items()):
+    if submodular and any(score >= 16 and family not in GENERIC | {"knapsack"} for family, score in scores.items()):
         evidence = [row for row in evidence if row not in submodular]
         scores["knapsack"] -= sum(row["weight"] for row in submodular)
         if not scores["knapsack"]:
@@ -1043,8 +1044,6 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     runner = next((other for other in contenders[1:]
                    if (family not in GENERIC or other not in GENERIC)
                    and not ("maritime_inventory_routing" in features and {family, other} == {"inventory", "routing"})
-                   # A location model that already ranks first keeps its rank.
-                   and not ("submodular_selection" in features and other == "knapsack")
                    and other not in SUBSUMED.get(family, ())), None)
     runner_score = scores[runner] if runner else 0
     support = sorted({row["source"] for row in evidence if row["family"] == family})

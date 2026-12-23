@@ -133,7 +133,7 @@ def _launch(job, cpus, search_threads=None, *, acceptance_lock=None, on_launch=N
                                 log=run.stderr.strip()[-flow.DIAGNOSTIC_CHARS:]) | provenance
             result["cpus"] = list(cpus)
             return result | provenance
-    except (KeyError, OSError, ValueError, TypeError, OverflowError) as error:
+    except (KeyError, OSError, ValueError, TypeError, OverflowError, RecursionError) as error:
         # A solver can break the cleanup of its folder. Such a trial ran, so it must not get another chance.
         return _failure(cpus, f"trial {'cleanup' if ran else 'setup'} failed: {error}") | provenance
 

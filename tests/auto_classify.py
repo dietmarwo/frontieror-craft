@@ -102,6 +102,7 @@ class ClassifierTests(unittest.TestCase):
                 "It is a general, not necessarily submodular, objective.",
                 "It is neither a monotone nor a submodular function.",
                 "Unlike a submodular function, the value has complements.",
+                "Compared with a submodular function, the value is simple.",
             )),
             ("inventory", "maritime_inventory_routing", voyages, (
                 "Choose the quantities for the given voyage plans that are loaded or discharged.",
@@ -115,6 +116,7 @@ class ClassifierTests(unittest.TestCase):
             )),
             ("scheduling", "resource_provisioning", project, (
                 "In contrast to the resource investment problem, capacities are not decisions.",
+                "Unlike the well-known resource investment problem, capacities are given.",
                 "The resource investment problem is a different model.",
                 "This is not a resource availability cost problem.",
             )),
@@ -146,8 +148,32 @@ class ClassifierTests(unittest.TestCase):
                 minimized = classify(task | {"objective": "minimize"}, [], "")
                 self.assertNotIn("submodular_selection", minimized["features"])
                 self.assertNotIn("submodular", json.dumps(minimized["evidence"]))
-        monotone = "Find a subset of at most k elements that maximizes a non-monotone submodular set function."
-        self.assertIn("submodular_selection", classify({"statement": monotone}, [], "")["features"])
+        single_clue = ("Select a subset of at most k sensors to maximize a submodular function. Each sensor covers parts of "
+                       "the routes used by vehicles.")
+        result = classify({"statement": single_clue}, [], "")
+        self.assertEqual((result["family"], result["confidence"]), ("knapsack", "medium"))
+
+    def test_qualified_names_still_count(self):
+        choice = " Select a subset of at most k items."
+        project = " Schedule the project activities under precedence."
+        ports = " Ports hold stocks."
+        for text, feature in (
+            ("Maximize a non-monotone submodular set function." + choice, "submodular_selection"),
+            ("Maximize a non-negative submodular function." + choice, "submodular_selection"),
+            ("Maximize a monotone non-decreasing submodular function." + choice, "submodular_selection"),
+            ("Maximize a not necessarily monotone submodular function." + choice, "submodular_selection"),
+            ("The submodular function is not necessarily monotone." + choice, "submodular_selection"),
+            ("Rather than additive, the submodular function rewards diversity." + choice, "submodular_selection"),
+            ("Unlike RCPSP, the resource investment problem treats capacities as decisions." + project, "resource_provisioning"),
+            ("The resource investment problem is not easy." + project, "resource_provisioning"),
+            ("We study the case of maritime inventory routing with one product." + ports, "maritime_inventory_routing"),
+            ("Determine optimal vessel routes. Inventory at each port is limited. Cargo is loaded and discharged.",
+             "maritime_inventory_routing"),
+            ("Choose the best sequence of ports for each ship. Port stocks are limited. Cargo is loaded and discharged.",
+             "maritime_inventory_routing"),
+        ):
+            with self.subTest(text=text):
+                self.assertIn(feature, classify({"statement": text}, [], "")["features"])
 
     def test_each_new_structure_needs_all_of_its_parts(self):
         complete = {
