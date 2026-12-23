@@ -100,7 +100,8 @@ class Catalogue(unittest.TestCase):
             self.assertIn("backend='native'", neither[name]["call"])
         self.assertIn("use_highs=False", neither["vrp_craft.route_pool.optimize"]["call"])
         need_highs = {name for name, package in in_process.items() if package == "highspy"} - search
-        need_ortools = {"scheduling_craft.flexible_cp.solve", "scheduling_craft.shop_cp.solve"}
+        need_ortools = {"scheduling_craft.flexible_cp.solve", "scheduling_craft.shop_cp.solve",
+                        "scheduling_craft.shuttle.solve"}
         self.assertEqual(set(both) - set(neither), need_highs | need_ortools)
         self.assertEqual(set(both) - set(rows(highs)), need_ortools)
         self.assertEqual(set(both) - set(rows(ortools)), need_highs)

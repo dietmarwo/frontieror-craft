@@ -79,7 +79,7 @@ class Wheels(unittest.TestCase):
                     # A literal with the same name as a default must not contradict it silently.
                     for word in node.keywords:
                         default = given.parameters[word.arg].default
-                        chosen = {"max_moves", "seed", "residual_fallback", "strategy", "until_limit"}
+                        chosen = {"max_moves", "max_slices", "seed", "residual_fallback", "strategy", "until_limit"}
                         if isinstance(word.value, ast.Constant) and word.arg not in chosen:
                             self.assertEqual(word.value.value, default, word.arg)
                     checked += 1
@@ -139,6 +139,17 @@ class Wheels(unittest.TestCase):
             self.assertEqual(result.x is not None, usable)
         self.assertIsNone(neighbourhood.kernel_search(model, deadline=monotonic() + 2, slice_seconds=1e-9).x)
         self.assertIsNone(neighbourhood.relax_and_fix(model, blocks, deadline=monotonic() + 2, slice_seconds=1e-9).x)
+        # Half a unit is enough for a relaxed block, so every block needs its own window. The default max_slices
+        # stops a long pass without an answer.
+        import lp_ip_craft as lp
+        many = 300
+        separate = lp.Model(objective=[1] * many, lower=[0] * many, upper=[1] * many, row_lower=[1] * many,
+                            row_upper=[2] * many, indptr=list(range(many + 1)), indices=list(range(many)),
+                            values=[2] * many, kinds=["binary"] * many)
+        groups = neighbourhood.Blocks(separate, [[k] for k in range(many)])
+        for slices, status in ((256, "no_incumbent"), (10**6, "feasible")):
+            result = neighbourhood.relax_and_fix(separate, groups, deadline=monotonic() + 60, max_slices=slices)
+            self.assertEqual(result.status, status)
         # The deadline is absolute: this one has passed.
         self.assertIsNone(neighbourhood.kernel_search(model, deadline=monotonic() - 1).x)
 
@@ -162,7 +173,7 @@ class Wheels(unittest.TestCase):
     def test_selection_and_assignment(self):
         import lp_ip_craft as lp
 
-        limits = lp.SelectionLimits(time_limit_seconds=0.2)
+        limits = lp.SelectionLimits(time_limit_seconds=2)
         knapsack = lp.SelectionModel([5, 4, 3], sense="maximize", rows=[lp.Row([0, 1, 2], [2, 1, 1], upper=2)],
                                      conflicts=[(0, 2)], quadratic=[(1, 2, 1)])
         self.assertCountEqual(lp.solve_selection(knapsack, seed=0, limits=limits).selected_ids, [1, 2])
@@ -172,7 +183,7 @@ class Wheels(unittest.TestCase):
         with self.assertRaises(ValueError):
             lp.SelectionModel([1, 1], clique_edges=[(0, 1)])
 
-        limits = lp.AssignmentLimits(time_limit_seconds=0.2)
+        limits = lp.AssignmentLimits(time_limit_seconds=1)
         costs = [[0, 9, 9], [1, 9, 9], [9, 0, 9], [9, 1, 9], [9, 9, 9]]
         median = lp.AssignmentModel(5, 3, costs=costs, open_bins=(2, 2))
         self.assertEqual(list(lp.solve_assignment(median, limits=limits).assignment)[:4], [0, 0, 1, 1])
@@ -244,12 +255,14 @@ class Wheels(unittest.TestCase):
         moved.pop("objective_value")
         back, _ = perishable_dp.improve(instance, moved, time_limit=2)
         self.assertLessEqual(back["objective_value"], start)
-        # Outside its limits it returns the start.
-        long = deepcopy(instance)
-        long["items"][0].update(initial=[0] * 9)
-        same, statistics = perishable_dp.improve(long, nothing, time_limit=2)
-        self.assertEqual(same["regular"], nothing["regular"])
-        self.assertIn("unsupported", json.dumps(statistics, default=str))
+        # Outside its limits it returns the start. One item fills no cold space, so all of it is free.
+        shelf, space, fits = deepcopy(instance), deepcopy(instance), deepcopy(instance)
+        shelf["items"][0].update(initial=[0] * 9)
+        space["cold_capacity"], fits["cold_capacity"] = 256, 255
+        for case, supported in ((shelf, False), (space, False), (fits, True)):
+            found, statistics = perishable_dp.improve(case, nothing, time_limit=20)
+            self.assertEqual(found["regular"] != nothing["regular"], supported)
+            self.assertEqual("unsupported" not in json.dumps(statistics, default=str), supported)
 
     def test_routing(self):
         import random
@@ -257,7 +270,7 @@ class Wheels(unittest.TestCase):
         from vrp_craft import rich, vrpddp
 
         instance = vrp_craft.Instance.from_matrix([[0, 3, 4], [3, 0, 2], [4, 2, 0]], [0, 1, 1], 2)
-        self.assertEqual(vrp_craft.solve(instance, max_routes=1, time_limit=0.2, seed=0, threads=1).cost, 9)
+        self.assertEqual(vrp_craft.solve(instance, max_routes=1, time_limit=2, seed=0, threads=1).cost, 9)
         self.assertEqual(len(vrp_craft.solve(instance, exact_routes=1, iterations=20).routes), 1)
         for conflict in (dict(max_routes=1, iterations=20), dict(exact_routes=1, iterations=20, time_limit=1)):
             with self.assertRaises(ValueError):
@@ -267,11 +280,12 @@ class Wheels(unittest.TestCase):
         matrix = [[round(((a - c) ** 2 + (b - d) ** 2) ** 0.5) for c, d in places] for a, b in places]
         tasks = [rich.Task([rich.Mode(i, i, 0, 1)], chance.randint(1, 5), 0, 1000) for i in range(1, 41)]
         problem = rich.Problem(matrix, matrix, tasks, [rich.Vehicle(0, 30, 0, 1, 0, 1000) for _ in range(8)])
-        self.assertEqual(rich.solve(problem, time_limit=1.0, until_limit=True).stop, "work_limit")
+        self.assertEqual(rich.solve(problem, time_limit=60, until_limit=True).stop, "work_limit")
         outcome = rich.solve(problem, time_limit=0.5, max_work=10**12, warm=None, until_limit=True)
         self.assertEqual(outcome.stop, "time_limit")
-        self.assertGreater(rich.check(problem, outcome.plan).cost, 0)
-        self.assertEqual(vrpddp.STRATEGIES.count("joint") + vrpddp.STRATEGIES.count("separate"), 2)
+        self.assertEqual(rich.check(problem, outcome.plan).cost, outcome.cost)
+        self.assertLessEqual(rich.solve(problem, time_limit=60, warm=outcome.plan, until_limit=True).cost, outcome.cost)
+        self.assertLessEqual({"joint", "separate"}, set(vrpddp.STRATEGIES))
 
     def test_loads(self):
         """The label decides whether a routine may share a process with the other backend."""

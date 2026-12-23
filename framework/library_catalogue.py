@@ -37,7 +37,7 @@ LINEAR = (
         "Improves a feasible start x of any linear mixed-integer model by solving it again and again with most integer "
         "columns fixed. For models with groups of integer decisions, such as setups per period or openings per region, "
         "when the full model is too large for a direct solve. If it is not, solve it directly first: on 504 generated "
-        "lot-sizing, network-design and facility-location runs this search did not beat plain HiGHS on average. "
+        "lot-sizing, network-design and facility-location runs this search showed no reliable gain over plain HiGHS. "
         "blocks = neighbourhood.Blocks(model, groups): lists of integer column positions. t is an absolute "
         "time.monotonic() value. Result: x, objective, status, stop_reason. x is checked and never worse than the start; "
         "it is None if the start violates a row by more than 1e-7. max_slices can end it early, so call it again with "
@@ -46,9 +46,10 @@ LINEAR = (
         HIGHS, True, _NATIVE),
     Routine(
         "lp_ip_craft.neighbourhood.relax_and_fix(model, blocks, window=2, overlap=1, deadline=t, start=None, "
-        "backend='highspy', slice_seconds=1.0)",
+        "backend='highspy', slice_seconds=1.0, max_slices=10**6)",
         "Builds a first answer of such a model block by block, for example period by period. Each window gets at most "
-        "slice_seconds, so raise it for large models. x is None if a window is infeasible or finds nothing in its time.",
+        "slice_seconds, so raise it for large models. x is None if a window is infeasible or finds nothing in its time. "
+        "The default max_slices also ends it without an answer beyond about 256 blocks.",
         HIGHS, True, _NATIVE),
     Routine(
         "lp_ip_craft.neighbourhood.kernel_search(model, deadline=t, start=None, bucket_size=25, backend='highspy', "
@@ -67,8 +68,8 @@ LINEAR = (
         "lp_ip_craft.solve_selection(model, start=ids, seed=0, limits=lp_ip_craft.SelectionLimits(time_limit_seconds=s))",
         "Local search for yes or no decisions, for example knapsack, cover, cardinality and pairwise profits: "
         "SelectionModel(costs, sense='maximize', rows=[lp_ip_craft.Row(indices, values, lower=, upper=)], conflicts=pairs, "
-        "quadratic=[(i, j, q)]). For a maximum weight clique, with proof, pass clique_edges=pairs and sense='maximize' "
-        "without rows. Result: selected_ids."),
+        "quadratic=[(i, j, q)]). For a maximum weight clique pass clique_edges=pairs and sense='maximize' without rows; "
+        "stop_reason 'proved' means optimal. Result: selected_ids."),
     Routine(
         "lp_ip_craft.solve_assignment(model, start=bins, seed=0, limits=lp_ip_craft.AssignmentLimits(time_limit_seconds=s))",
         "Local search which gives each item one bin: AssignmentModel(items, bins, costs=matrix, weights=[[w]], "
@@ -94,8 +95,8 @@ LINEAR = (
         "lp_ip_craft.rcpsp.solve(durations, demands, capacities, arcs, start=None, time_limit_seconds=s, "
         "node_limit=10**9, trials=10**6, seed=0)",
         "Shortest makespan of one project with precedence arcs (i, j) and renewable resources; demands[i][r]. At most "
-        "256 activities, 32 resources and a total duration of 20,000. With its default node_limit and trials it ends "
-        "long before the time limit. Returns a dict with starts, makespan and lower_bound. status 'optimal' is a proof."),
+        "256 activities, 32 resources and a total duration of 20,000. With its default node_limit and trials it can "
+        "end long before the time limit. Returns a dict with starts, makespan and lower_bound. status 'optimal' is a proof."),
     Routine(
         "lp_ip_craft.perishable.solve(instance, time_limit=s, seed=0, starting_plan=plan)",
         "Replenishment of perishable items on a binary demand tree, with supplier fees and a few express days. "
@@ -103,9 +104,10 @@ LINEAR = (
     Routine(
         "lp_ip_craft.perishable_dp.improve(instance, plan, time_limit=s, seed=0)",
         "Same problem: optimizes the orders of one item over the whole tree, item after item. Returns (plan, statistics). "
-        "An item is skipped with status 'unsupported' unless its lead and shelf life are 1 to 8, stocks stay below 256 "
-        "units, and the tree has at most ten days and 18,000 pairs of node and item. Often well below a second with small "
-        "quantities, slow with large ones. It stops where no single item can improve. To move several items together, "
+        "An item is skipped with status 'unsupported' unless its lead and shelf life are 1 to 8 and orders and free cold "
+        "space (capacity less the other items' stock, over its volume) are at most 255 at every node. Nothing is searched "
+        "beyond ten days, 18,000 pairs of node and item, or 120,000 for nodes times the sum of all shelf lives. Often well "
+        "below a second with small quantities, slow with large ones. It stops where no single item can improve. To move several items together, "
         "run it on a copy of the instance with changed integer item prices, then on the true instance, and keep the "
         "cheaper plan. Remove objective_value from the plan before each of these calls."),
 )
@@ -119,8 +121,8 @@ ROUTING = (
     Routine(
         "vrp_craft.rich.solve(problem, time_limit=s, max_work=10**12, warm=plan, until_limit=True)",
         "Time windows, several depots, different vehicles, arc routing, and load uncertainty by budget or scenarios. "
-        "Build rich.Problem from Task, Mode and Vehicle. The default max_work ends it long before the time limit. Result: "
-        "plan or None."),
+        "Build rich.Problem from Task, Mode and Vehicle. The default max_work ends it long before the time limit. Returns "
+        "an outcome with plan (None without one), cost and stop; outcome.plan is what warm and rich.check take."),
     Routine(
         "vrp_craft.darp.solve(instance, time_limit=s, seed=530, workers=1, warm_start=plan)",
         "Dial-a-ride: paired pickups and deliveries, identical vehicles, time windows, ride time and route duration "
@@ -165,20 +167,21 @@ MIP_MODELS = {
     "scheduling_craft.grid_opt.solve(GridInvestment(...), seconds, seed=41)": "grid-investment",
     "scheduling_craft.grid_opt.solve(ClusterInvestment(...), seconds, seed=41)": "cluster-investment",
 }
-TITLES = {**{strategy.id: strategy.method for strategy in STRATEGIES}, **_CLASSIC}
+TITLES = {**{strategy.id: strategy.method for strategy in STRATEGIES}, **_CLASSIC,
+          "lot-sizing": "Lot sizing on parallel machines with setup carryover, sequence-dependent changeovers and minimum lots"}
 SCHEDULING_EXTRA = (
     *(Routine(call, TITLES[identifier] + ".", HIGHS, True) for call, identifier in MIP_MODELS.items()),
     Routine("scheduling_craft.shuttle.solve(instance, time_limit=s, seed=0, initial=None)",
-            "Shuttle trips on a list of fixed routes with one depot, passengers waiting and vehicles used again. Uses "
-            "OR-Tools if it is installed.", ORTOOLS, True, ("", "")),
+            "Shuttle trips on a list of fixed routes with one depot, passengers waiting and vehicles used again.",
+            ORTOOLS, True),
     Routine("scheduling_craft.duty_mip.solve(problem, seconds, initial=solution)",
             "HiGHS on the full pool of a DutyPartition problem, as a dict (dataclasses.asdict).", HIGHS, True),
     Routine("scheduling_craft.flexible_cp.solve(problem, seconds, seed=41)",
             "CP-SAT in a child process for a shop.Flexible problem without preemption. Can return up to a second late, "
             "so pass less time.", ORTOOLS),
     Routine("scheduling_craft.shop_cp.solve(problem, seconds)",
-            "CP-SAT in a child process for the fields of shop.JobShop, as a dict. Can return up to a second late, so pass "
-            "less time.", ORTOOLS),
+            "CP-SAT in a child process for the fields of shop.JobShop, as a dict. Can return more than a second late on "
+            "large problems, so pass at least 2 s less.", ORTOOLS),
 )
 INSTRUCTION = (
     " library_catalogue names tested public solvers of the permitted packages. It does not depend on classification,"
