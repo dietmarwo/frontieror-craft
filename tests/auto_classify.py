@@ -159,6 +159,7 @@ class ClassifierTests(unittest.TestCase):
                 "Several knapsacks have capacities, weights and profits.",
                 "Each item has a value and a weight. Find the best subset that fits the capacity.",
                 "Every piece of equipment has a weight and a usefulness value. The capacity of the bag is given.",
+                "Items are described by weight, value and category. The capacity is given.",
                 "Given are weights and values for n entries and a capacity. Return the entries you take."):
             with self.subTest(statement=statement):
                 profile = classify({"statement": statement}, [], "")
@@ -176,7 +177,8 @@ class ClassifierTests(unittest.TestCase):
             self.assertEqual(classify(statement | more, [], "")["family"], "knapsack", more)
         self.assertEqual(classify(statement, [{"items": [{"size": 3, "profit": 4}]}], "")["family"], "knapsack")
         # Parallel arrays also occur in scheduling data. A weight and a value of different records say nothing.
-        for data in ({"weights": [3], "values": [4]}, {"jobs": [{"weight": 3}], "sites": [{"value": 4}]}):
+        for data in ({"weights": [3], "values": [4]}, {"items": [{"weight": 3}], "orders": [{"value": 4}]},
+                     {"item": {"weight": 3, "value": 4}}, {"jobs": [{"size": 3, "value": 4}]}):
             self.assertEqual(classify(statement, [data], "")["family"], "unknown", data)
 
     def test_neighbouring_problems_keep_their_family(self):
@@ -194,6 +196,10 @@ class ClassifierTests(unittest.TestCase):
                  "limited processing time and demand must be met from inventory.", "inventory", "timed batch processing"),
                 ("Distribute each mini batch of training samples over several machines. The processing times differ.",
                  "unknown", "timed batch processing"),
+                ("Each job on the single press has a size and a value lost per hour of delay. The buffer has a limited "
+                 "capacity. Decide in which order the products are made.", "unknown", "value under weight limit"),
+                ("Every shipment has a weight and a value. The van has a capacity. Deliver the shipments in the order "
+                 "you choose.", "unknown", "value under weight limit"),
                 ("Choose which forest roads to construct. Trucks haul freight and may only traverse constructed roads.",
                  "unknown", "freight movements on roads"),
                 ("A treasurer links accounts so that cash flows keep each balance nonnegative.", "unknown",

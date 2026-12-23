@@ -44,7 +44,8 @@ def selection(things):
             r" (?:(?:the|a|an|some|which|any|each|every|all|exactly|at|most|least|one|k|n|subset|set|of|or|rejects?"
             rf"|available|candidate|compatible|cargo) ){{0,5}}{things}"
             rf"|{things} (?:to (?:choose|select|pick|pack|take|include|accept|load|fund)|(?:is|are|be) {taken}|{taken}"
-            rf"|you (?:choose|select|pick|pack|take))|assign {things} to|(?:each|every) {things} whether")
+            rf")|(?<!in the ){things} you (?:choose|select|pick|pack|take)|assign {things} to"
+            rf"|(?:each|every) {things} whether")
 
 
 ITEM_VALUE = r"(?<!objective )(?<!expected )(?<!reference )(?<!baseline )values?|profits?|rewards?"
@@ -209,7 +210,7 @@ STRUCTURAL_FEATURES = {
     "cycle_chain_packing": (CYCLE_CHAINS,),
     "batch_processing": (
         (r"batch processing|batch machines?|batch furnaces?|batch ovens?|batch reactors?|parallel batch",),
-        (*TIMED_LOTS, r"batch capacit(?:y|ies)|schedul\w* batches|share a recipe|lots? (?:per|in a) batch"),
+        (TIMED_LOTS[0], rf"{TIMED_LOTS[1]}|machines?", TIMED_LOTS[2], r"batch capacit(?:y|ies)|schedul\w* batches|share a recipe|lots? (?:per|in a) batch"),
     ),
     "reentrant_processing": (
         (r"re ?entrant (?:processing|manufacturing|flow shop|job shop|scheduling|routes?)",),
@@ -583,10 +584,11 @@ FAMILY_RULES = {
     for family, rules in FAMILIES.items()
 }
 KNAPSACK_CONTEXT = patterns((
-    rf"knapsacks?|{selection(THINGS)}|{THINGS} (?:with|have|has) (?:[a-z]+ ){{0,3}}{WEIGHT_AND_VALUE}"
-    rf"|(?:each|every) (?:[a-z]+ ){{1,4}}(?:has|have|with) (?:[a-z]+ ){{0,3}}{WEIGHT_AND_VALUE}"
+    rf"knapsacks?|{selection(THINGS)}"
+    rf"|{THINGS} (?:of [a-z]+ )?(?:with|have|has|(?:are |is )?described by) (?:[a-z]+ ){{0,3}}{WEIGHT_AND_VALUE}"
     rf"|{WEIGHT_AND_VALUE} (?:for|of) (?:[a-z0-9]+ ){{0,2}}{THINGS}",))[0]
 # Records with their own weight and value, such as items[].weight and items[].value.
+RECORD_LIST = re.compile(rf"\b{THINGS}\.\[\]$")
 RECORD_WEIGHT, RECORD_VALUE = {"weight", "size"}, {"value", "profit", "reward"}
 
 # Time windows and stochastic data can each be expressed directly or by paired fields.
@@ -735,11 +737,11 @@ def record_paths(data):
 
 
 def weighted_records(paths):
-    """Whether one record in a list holds both a weight and a value."""
+    """Whether one record in a list of things holds both a weight and a value. Jobs and shipments have them too."""
     fields = {}
     for path in paths:
         record, _, field = path.rpartition(".")
-        if record.endswith("[]"):
+        if RECORD_LIST.search(record):
             fields.setdefault(record, set()).add(field)
     return any(names & RECORD_WEIGHT and names & RECORD_VALUE for names in fields.values())
 

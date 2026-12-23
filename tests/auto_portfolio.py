@@ -243,6 +243,14 @@ class PortfolioTests(unittest.TestCase):
             self.assertIn(specialist, plans[0])
             self.assertEqual(plans[0], plans[1])
 
+    def test_batches_on_machines_block_job_shop_models(self):
+        profile = classify({'statement': 'Job shop scheduling with integer processing times. Machines process jobs in '
+                                         'batches up to their batch capacity. Minimize total weighted tardiness.'}, [], '')
+        self.assertIn('batch_processing', profile['features'])
+        self.assertNotIn('timed batch processing', {row['signal'] for row in profile['evidence']})
+        plan = select(profile, ['ortools==9.15.6755', 'scheduling-craft==0.5.0'], 60)
+        self.assertNotIn('fixed-job-shop', [strategy['id'] for strategy in ranked(plan)])
+
     def test_policy_with_tests_chosen_by_results(self):
         profile = classify({'statement': 'A policy chooses which test to perform next, depending on the results seen '
                                          'so far. Each scenario is a possible fault.'}, [], '')
