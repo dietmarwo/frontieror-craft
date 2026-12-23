@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
+import automation
 import sample
 import verify_holdout
 from supervisor09 import CHECKER
@@ -95,6 +96,60 @@ class SampleTests(unittest.TestCase):
             fetch.assert_not_called()
             self.assertFalse(output.exists())
 
+    def test_explicit_manifest_selects_hyphenated_task(self):
+        paper_id = "1Synthetic-Task-01"
+        slug = "_1Synthetic_Task_01"
+        paper = dict(paper_id=paper_id, direction="min", problem_class="Synthetic",
+                     formulation_type="LP", category="Synthetic", paper_title="Toy",
+                     source_link="https://example.test")
+        rows = f"task_id,instance,objective_value,feasible\n{paper_id},tiny,4,true\n"
+        resources = {sample.PAPER_META: json.dumps([paper]).encode(),
+                     sample.REFERENCE_CSV: gzip.compress(rows.encode()),
+                     **{f"tasks/{paper_id}/{name}": b"{}" for name in sample.FILES}}
+        resources[f"tasks/{paper_id}/feasibility_check.py"] = CHECKER.encode()
+        resources[f"tasks/{paper_id}/problem_description.txt"] = b"Return the input minimum."
+        self.assertEqual(sample.workspace_slug("Synthetic-Task-01"), "Synthetic_Task_01")
+        self.assertEqual(sample.workspace_slug(paper_id, holdout=True), paper_id)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            index = root / "index.json"
+            sample.dump(index, dict(id=sample.DATASET, sha=sample.REVISION, private=False,
+                                    gated=False, siblings=[dict(rfilename=name) for name in resources]))
+            manifest = root / "manifest.json"
+            sample.dump(manifest, [paper_id])
+            output = root / "output"
+            args = ["sample.py", str(index), str(output), "--manifest", str(manifest)]
+            with patch.object(sys, "argv", args), patch.object(sample, "fetch", side_effect=resources.__getitem__), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(sample.main(), 0)
+            task, instances, checker = automation.read_problem(output, slug)
+            self.assertEqual(task["slug"], slug)
+            self.assertEqual(task["source"], f"{sample.BASE}/tasks/{paper_id}")
+            self.assertEqual(len(instances), len(sample.INSTANCES))
+            self.assertEqual(checker, CHECKER)
+            catalog = json.loads((output / "catalog.json").read_bytes())
+            self.assertEqual(set(catalog["tasks"]), {slug})
+            self.assertEqual(catalog["tasks"][slug]["benchmark_id"], paper_id)
+            self.assertEqual(catalog["tasks"][slug]["references"], {sample.INSTANCES["tiny"]: 4})
+            provenance = (output / "provenance.json").read_bytes()
+            files = json.loads(provenance)["files"]
+            self.assertEqual(set(files), {slug})
+            self.assertEqual(set(files[slug]["original"]), {f"tasks/{paper_id}/{name}" for name in sample.FILES})
+
+            with patch.object(sys, "argv", [*args, "--resume"]), \
+                    patch.object(sample, "fetch", side_effect=resources.__getitem__) as fetch:
+                self.assertEqual(sample.main(), 0)
+                self.assertEqual([call.args[0] for call in fetch.call_args_list],
+                                 [sample.PAPER_META, sample.REFERENCE_CSV])
+            self.assertEqual(automation.read_problem(output, slug), (task, instances, checker))
+            self.assertEqual((output / "provenance.json").read_bytes(), provenance)
+
+            for entries in ([paper_id, paper_id.lower()], ["-bad"], ["bad-"], ["bad--id"], ["bad/id"],
+                            ["bad\\id"], ["bad.id"], ["bad_id"], ["bad id"], ["bád-id"], ["bad-id\n"]):
+                sample.dump(manifest, entries)
+                with self.subTest(entries=entries), self.assertRaises(ValueError):
+                    sample.read_manifest(manifest)
+
     def test_unreadable_manifest_and_used_output_fail_before_index_and_fetch(self):
         with TemporaryDirectory() as directory, patch.object(sample, "fetch") as fetch:
             root = Path(directory)
@@ -137,7 +192,7 @@ class SampleTests(unittest.TestCase):
                 fetch.assert_not_called()
 
     def test_holdout_audit_reports_aggregate_exclusions(self):
-        ids = [f"syntheticholdout{index}" for index in range(30)]
+        ids = [f"synthetic-holdout{index}" for index in range(30)]
         raw = json.dumps(ids).encode()
         hashes = frozenset(sha256(slug.encode()).hexdigest() for slug in ids)
         with TemporaryDirectory() as directory, patch.object(sample, "RESERVED", hashes), \
@@ -146,7 +201,7 @@ class SampleTests(unittest.TestCase):
             manifest = root / "manifest.json"
             manifest.write_bytes(raw)
             exclusions = root / "exclusions.json"
-            prior = json.dumps(["syntheticprior", next(iter(sample.PRACTICE))]).encode()
+            prior = json.dumps(["synthetic-prior", next(iter(sample.PRACTICE))]).encode()
             exclusions.write_bytes(prior)
             report = sample.verify_holdout(manifest, [exclusions])
             self.assertEqual(report["reserved_count"], 30)
@@ -155,8 +210,8 @@ class SampleTests(unittest.TestCase):
             self.assertEqual(report["exclusions"][0]["sha256"], sha256(prior).hexdigest())
             self.assertNotIn("synthetic", json.dumps(report))
 
-            for invalid in [{"id": "syntheticprior"}, ["syntheticprior", "SYNTHETICPRIOR"],
-                            [ids[0].upper()]]:
+            for invalid in [{"id": "synthetic-prior"}, ["synthetic-prior", "SYNTHETIC-PRIOR"],
+                            ["synthetic--prior"], [ids[0].upper()]]:
                 with self.subTest(invalid=invalid):
                     exclusions.write_text(json.dumps(invalid), encoding="utf-8")
                     with self.assertRaises(ValueError):

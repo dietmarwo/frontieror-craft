@@ -338,6 +338,80 @@ whose CPU time exceeds its declared workers, such as an unlimited thread pool.
 Pair it with the independent checker, supervisor deadline milestones and process
 cleanup checks.
 
+### Select the remaining development tasks offline
+
+Use the local file index for the pinned benchmark revision and one or more
+private JSON lists of previously used benchmark IDs. Supply the original
+benchmark IDs even if a workspace directory has a different name. The selector
+checks the task filename inventory, removes practice and registered reserve
+IDs, and subtracts the union of the supplied lists. Separate usage lists may
+overlap. Within each list, repeated IDs, including case variants, are errors.
+The catalogue determines spelling and the result is sorted.
+
+```bash
+python -B framework/remaining.py "$INDEX" "$NEW_PRIVATE_DIRECTORY" \
+  --used "$PRIOR_IDS" --used "$RECENT_IDS" --expect "$COUNT" \
+  --expect-sha256 "$EXPECTED_ROSTER_SHA256"
+```
+
+For a first inventory, omit the optional digest. A count alone cannot detect
+an exchange of two IDs. Compare the roster to an independent usage record
+before pinning the SHA-256 of the exact `remaining.json` bytes for future runs.
+The tool cannot detect activity missing from the supplied records. It makes
+no network requests and reads no problem contents or reference values.
+
+Use a fresh private directory and keep it outside version control. Require
+the final `receipt.json` and verify its three file hashes before using a result.
+The command prints the receipt without IDs. The other files are private.
+
+* `remaining.json` lists the complete remainder, including tasks that require
+  additional checker support.
+* `standard.json` lists the subset without known additional checker contracts.
+  It can be passed to the explicit development sampler once opening tasks is
+  authorized. File names alone establish neither file sizes nor validity.
+* `contracts.json` maps each other ID to its extra validation files. The
+  sampler continues to refuse these tasks until their contracts are handled.
+
+The explicit development sampler preserves the benchmark ID for source paths,
+reference lookup and the catalogue's `benchmark_id`. It replaces interior
+hyphens with underscores in local workspace names, prefixing an underscore
+if the hyphenated ID starts with a digit. Input IDs cannot contain underscores.
+This mapping is for ordinary development. Named rehearsal slates still require
+exact equality between benchmark IDs and workspace names. Automatic stratified
+sampling and the reserve registry are unchanged.
+
+### Audit a saved development replay
+
+Run the following offline command after freezing the task roster, collecting
+the verified bundle decisions and recording the replay. Use private paths.
+
+```bash
+python -B framework/replay_audit.py remaining.json slots.json run-lock.json \
+  evaluation/all.json evaluation/finished.json --limits 10 60 > audit.json
+```
+
+The manifest uses original IDs. Supply a JSON array of planned slots, one for
+every workspace slug, standard instance filename and integer limit. Each slot
+has `slug`, `instance`, `limit`, `present` (boolean), `reference` (number or null)
+and `objective_sense` (minimize or maximize). The lock contains `slots` (the
+SHA-256 of the plan file) and `tasks` keyed by workspace slug. Set each task's
+`selected` to true only after successful bundle verification.
+
+Save an array of rows that repeat the slot fields and `selected`. Include
+`attempted`, the raw `observed_pass`, and the credited `accepted` and `score`.
+Keep the framework result fields including `independent_checker`, `elapsed_s`,
+`objective` on success and `error` on failure. The finish receipt records the
+whole replay's `elapsed_s`. The audit assumes trusted lock, clock, references
+and checker records. Retain the source and witness digests for a separate
+integrity check. This tool cannot authenticate a bundle or recheck feasibility.
+
+An absent row, unavailable input, missing reference, diagnostic result or
+rejection earns zero. The stress mean also discards all credit for any task
+with a miss. Exit 0 requires all planned slots eligible and attempted, at
+least 95% accepted and elapsed time under 12 hours. Exit 1 gives the report
+for a valid record below that gate. Exit 2 flags malformed inputs, including
+duplicate keys, changed decisions and inconsistent scores. No solver runs.
+
 ### Reserved evaluation tasks
 
 The ordinary sampler excludes the reserved set by hashed ID before selection.
@@ -362,7 +436,8 @@ python -B framework/verify_holdout.py "$RESERVED_MANIFEST" \
 ```
 
 Each optional exclusion file contains a nonempty JSON list of distinct task IDs
-made of ASCII letters and digits. Lists may overlap each other. The verifier
+made of ASCII letters and digits with optional single interior hyphens.
+Lists may overlap each other. The verifier
 checks the original manifest bytes, all 30 distinct reserved identities and
 separation from practice and every supplied list. It prints only counts, hashes
 and the pinned dataset identity. It reads no task files and makes no network

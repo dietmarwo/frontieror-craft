@@ -9,6 +9,7 @@ import io
 import json
 import math
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -26,6 +27,7 @@ INSTANCES = {"tiny": "tiny_instance.json", **{
 FILES = ["feasibility_check.py", "instance_schema.json", "solution_schema.json",
          "problem_description.txt", *[f"instance/{name}" for name in INSTANCES.values()]]
 MAX_BYTES = 10_000_000
+TASK_ID = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 
 
 # Hash individual IDs as well as the canonical manifest. A public checkout
@@ -75,8 +77,8 @@ def reserved(slug):
 
 def distinct_ids(slugs):
     if not isinstance(slugs, list) or not slugs or not all(
-            isinstance(s, str) and s.isascii() and s.isalnum() for s in slugs):
-        raise ValueError("Expected a nonempty list of ASCII alphanumeric task IDs")
+            isinstance(s, str) and TASK_ID.fullmatch(s) for s in slugs):
+        raise ValueError("Expected a nonempty list of ASCII alphanumeric task IDs with optional interior hyphens")
     if len({s.casefold() for s in slugs}) != len(slugs):
         raise ValueError("Expected distinct task IDs")
 
@@ -227,13 +229,22 @@ def choose(metadata, indexed, objectives):
     return selected
 
 
+def workspace_slug(paper_id, *, holdout=False):
+    """Map validated development IDs to workspace names, preserving holdout IDs."""
+    if holdout or "-" not in paper_id:
+        return paper_id
+    slug = paper_id.replace("-", "_")
+    return f"_{slug}" if slug[0].isdigit() else slug
+
+
 def prepare_task(paper, target, *, holdout=False):
-    slug = paper["paper_id"]
-    validate_ids([slug], holdout=holdout)
+    paper_id = paper["paper_id"]
+    validate_ids([paper_id], holdout=holdout)
+    slug = workspace_slug(paper_id, holdout=holdout)
     contents = {}
     hashes = {}
     for relative in FILES:
-        origin = f"tasks/{slug}/{relative}"
+        origin = f"tasks/{paper_id}/{relative}"
         data = fetch(origin)
         contents[relative] = data
         hashes[origin] = dict(sha256=sha256(data).hexdigest(), bytes=len(data))
@@ -243,15 +254,15 @@ def prepare_task(paper, target, *, holdout=False):
     compile(checker, "feasibility_check.py", "exec")
     statement = contents["problem_description.txt"].decode("utf-8")
     if not statement.strip() or not isinstance(input_schema, dict) or not isinstance(output_schema, dict):
-        raise ValueError(f"{slug}: invalid description or schema")
+        raise ValueError(f"{paper_id}: invalid description or schema")
     for name in INSTANCES.values():
         if not isinstance(json.loads(contents[f"instance/{name}"]), dict):
-            raise ValueError(f"{slug}/{name}: expected JSON object")
+            raise ValueError(f"{paper_id}/{name}: expected JSON object")
     normalized = dict(slug=slug, objective={"min": "minimize", "max": "maximize"}[paper["direction"]],
                       seconds=300, checker="feasibility_check.py", instances=list(INSTANCES.values()),
                       statement=statement, input_schema=input_schema,
                       output_schema=output_schema, output_json_schema=output_schema,
-                      source=f"{BASE}/tasks/{slug}")
+                      source=f"{BASE}/tasks/{paper_id}")
     path = target / slug
     path.mkdir()
     dump(path / "task.json", normalized)
@@ -314,12 +325,13 @@ def main():
                                  "file_limit_bytes": MAX_BYTES}, files={}, errors={})
     target = args.output / "inputs"
     target.mkdir(exist_ok=args.resume)
-    for paper in tasks:
-        slug = paper["paper_id"]
-        catalog["tasks"][slug] = dict(benchmark_id=slug, public=True, practice=False,
+    task_by_slug = {workspace_slug(paper["paper_id"], holdout=args.holdout): paper for paper in tasks}
+    for slug, paper in task_by_slug.items():
+        paper_id = paper["paper_id"]
+        catalog["tasks"][slug] = dict(benchmark_id=paper_id, public=True, practice=False,
                                       category=paper["problem_class"], formulation=paper["formulation_type"],
                                       benchmark_category=paper["category"], paper_title=paper["paper_title"],
-                                      paper_source=paper["source_link"], references=objectives.get(slug, {}))
+                                      paper_source=paper["source_link"], references=objectives.get(paper_id, {}))
     if args.resume:
         old = json.loads((args.output / "provenance.json").read_bytes())
         for key in ("source", "metadata_sha256", "references_csv_gz_sha256", "index_sha256"):
@@ -337,10 +349,9 @@ def main():
             provenance["files"][slug] = stored
     dump(args.output / "catalog.json", catalog)
 
-    def download(paper):
-        slug = paper["paper_id"]
+    def download(slug):
         try:
-            return slug, prepare_task(paper, target, holdout=args.holdout), None
+            return slug, prepare_task(task_by_slug[slug], target, holdout=args.holdout), None
         except subprocess.CalledProcessError as exc:
             remote = exc.cmd[-1]
             return slug, None, f"{remote}: {exc.stderr.decode(errors='replace').strip()}"
@@ -348,7 +359,7 @@ def main():
             return slug, None, str(exc)
 
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        remaining = [p for p in tasks if p["paper_id"] not in provenance["files"]]
+        remaining = [slug for slug in task_by_slug if slug not in provenance["files"]]
         for slug, record, error in pool.map(download, remaining):
             if error:
                 provenance["errors"][slug] = error

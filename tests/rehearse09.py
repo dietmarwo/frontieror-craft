@@ -135,11 +135,28 @@ class RehearsalTests(unittest.TestCase):
             self.assertFalse(result["passed"])
             self.assertEqual(result["results"], [])
 
+    def test_replay_scoring_errors_never_pass(self):
+        item = ("toy", "input.json", 10, "check.py", "minimize", 1)
+        with patch.object(workflow, "case", return_value=dict(independent_checker=True, objective=1)):
+            for bad in (None, float("nan"), True):
+                result = rehearse.execute(None, (*item[:-1], bad))
+                self.assertIn("error", result)
+                self.assertFalse(result["accepted"])
+                self.assertEqual(result["score"], 0)
+            for problem in (ArithmeticError("failed"), lambda *_: float("inf")):
+                with patch.object(rehearse, "score", side_effect=problem):
+                    result = rehearse.execute(None, item)
+                    self.assertIn("error", result)
+                    self.assertFalse(result["accepted"])
+                    self.assertEqual(result["score"], 0)
+            self.assertTrue(rehearse.execute(None, item)["accepted"])
+
     def test_reference_ratios(self):
         cases = [(10, 5, "minimize", 0.5), (-5, -10, "minimize", 0.5),
                  (-10, -5, "maximize", 0.5), (0, 0, "maximize", 1),
                  (-1, 0, "maximize", 0), (1, 0, "maximize", 2),
-                 (30, 10, "maximize", 2)]
+                 (30, 10, "maximize", 2), (5e-324, 1e308, "minimize", 2),
+                 (-5e-324, -1e308, "minimize", 0)]
         for value, reference, sense, expected in cases:
             self.assertEqual(rehearse.score(value, reference, sense), expected)
 

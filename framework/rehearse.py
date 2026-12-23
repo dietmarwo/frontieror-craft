@@ -95,11 +95,14 @@ def execute(work, item):
     try:
         result = workflow.case(work, slug, name, limit, checker, cause="rehearsal")
         data.update(result)
-        data["accepted"] = "error" not in result and result["independent_checker"] is True
-        if data["accepted"]:
-            data["score"] = score(result["objective"], reference, sense)
+        if "error" not in result and result["independent_checker"] is True:
+            workflow.require(number(reference) and number(result["objective"]), "Invalid replay value")
+            workflow.require(sense in ("minimize", "maximize"), "Invalid replay direction")
+            value = score(result["objective"], reference, sense)
+            workflow.require(number(value) and 0 <= value <= 2, "Invalid replay score")
+            data.update(accepted=True, score=value)
     except Exception as error:
-        data["error"] = str(error)
+        data.update(accepted=False, score=0.0, error=str(error))
     data["wall_s"] = time.monotonic() - started
     return data
 
