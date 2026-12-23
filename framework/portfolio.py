@@ -89,6 +89,11 @@ PYTHON = {
     'integer': ('Constraint propagation and bounded feasibility search',
                 'Propagate bounds, branch on constrained choices and repair violated rows. Verify integrality '
                 'and every row before publishing a complete assignment.'),
+    'adaptive_policy': ('Observation tree construction and subtree repair',
+                        'Group scenarios by observed history. Each group must agree on the next action, '
+                        'including a decision to stop. Start with a common feasible action if one exists. '
+                        'Split only on observed outcomes. Check path budgets, resources shared across '
+                        'branches and the complete risk objective after every subtree change.'),
     'unknown': ('Schema-driven construction and bounded repair',
                 'Derive decisions and feasibility rules from the statement, schemas and checker. Build a complete '
                 'witness before designing local moves or choosing a specialized model.'),
@@ -114,7 +119,7 @@ EUCLIDEAN = ('euclidean_travel',)
 # Due dates are intrinsic to weighted tardiness. The machine descriptor also matches
 # 'one machine' per operation. The classifier keeps both terms for scheduling models.
 JOB_SHOP = ('job_shop', 'weighted_tardiness', 'integer', 'precedence', 'release_dates',
-            'job_due_dates', 'identical_job_machines')
+            'job_due_dates', 'identical_job_machines', 'reentrant_processing')
 POINT_ROUTING = CVRP + EUCLIDEAN + ('integer', 'time_windows', 'heterogeneous_fleet', 'pickup_delivery', 'paired_pickup_delivery', 'ride_time', 'precedence',
                        'service_times', 'route_duration', 'multiple_depots', 'open_routes', 'prizes',
                        'asymmetric_costs', 'route_queue_policy', 'individual_ride_limits')
@@ -719,6 +724,19 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
     short = seconds <= SHORT_LIMIT
 
     method, floor = PYTHON['unknown' if uncertain else family]
+    if not uncertain:
+        if family == 'graph' and 'cycle_chain_packing' in features:
+            floor += (' Build directed cycles and chains from eligible starts. Enforce global vertex '
+                      'disjointness, length limits and quotas when exchanging whole paths.')
+        if family == 'scheduling' and 'checkpointed_jobs' in features:
+            floor += (' Map both sides of each checkpoint. If stages move, reserve their transfer windows separately. Always '
+                      'check concurrent loads, release times and deadlines after reinsertion.')
+        if family == 'scheduling' and 'charging_duties' in features:
+            floor += (' Link trips using feasible deadheads. Replay energy chronologically and reserve '
+                      'charger capacity across all duties before accepting a move.')
+        if family == 'scheduling' and 'batch_processing' in features:
+            floor += (' Track each batch membership, resource occupation and capacity. For repeated visits '
+                      'preserve the visit order and check eligibility anew on every pass.')
     dispatch = next((feature for feature, guide in DISPATCH_GUIDANCE.items()
                      if not uncertain and family == guide[0] and feature in features), None)
     if dispatch:

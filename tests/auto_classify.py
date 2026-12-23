@@ -114,6 +114,123 @@ class ClassifierTests(unittest.TestCase):
         with_scenarios = classify({}, [{"scenarios": [{"probability": 1}]}], "")
         self.assertIn("stochastic", with_scenarios["features"])
 
+    def test_capacity_weight_and_reported_value_are_not_item_selection(self):
+        examples = (
+            ("Minimize total cost over commodity flows on capacitated arcs. Each scenario has a weight.",
+             "network_flow"),
+            ("Schedule operations with planned start times in rooms. Stay within ward capacity and "
+             "minimize losses weighted by scenario.", "scheduling"),
+            ("Schedule batches of metal parts in furnaces. Each batch has a duration, and the same furnaces "
+             "serve both passes. Limit capacity and charge a weight times each late minute.", "scheduling"),
+        )
+        for statement, family in examples:
+            with self.subTest(family=family, statement=statement):
+                task = {"statement": statement + " Return the objective_value.",
+                        "output_schema": "Include the objective value and an array of summary items selected for reporting."}
+                data = [{"capacity": 4, "priority_weight": 2, "objectiveValue": 17}]
+                checker = 'assert solution["objective_value"] == weight * capacity + expected_value'
+                profile = classify(task, data, checker)
+                self.assertEqual(profile["family"], family)
+                self.assertNotIn("knapsack", profile["scores"])
+                if "furnaces" in statement:
+                    self.assertTrue({"batch_processing", "reentrant_processing"}.issubset(profile["features"]))
+
+    def test_item_selection_corroborates_capacity_data(self):
+        data = [{"weights": [3, 2], "values": [5, 8], "capacity": 4}]
+        profile = classify({"statement": "Select a subset of items with the largest total value "
+                                         "whose combined weight fits the capacity."}, data, "")
+        self.assertEqual((profile["family"], profile["confidence"]), ("knapsack", "high"))
+        score_only = [{"weights": [3, 2], "objective_value": 8, "capacity": 4}]
+        profile = classify({"statement": "Select items subject to rules. Return the objective value."},
+                           score_only, 'assert expected_value == sum(weights) * capacity')
+        self.assertFalse(any(row["signal"] == "value under weight limit" for row in profile["evidence"]))
+
+    def test_a_choice_among_other_things_is_a_knapsack_too(self):
+        for statement in (
+                "Choose which projects to fund. Each project has a weight and a profit within the capacity.",
+                "Select a subset of projects within the weight budget and maximize the total reward.",
+                "Accept or reject orders. Every order has a size and a profit, and the capacity is limited.",
+                "Load cargo pieces on an aircraft. Each has a weight and a value. The weight limit must hold.",
+                "Choose exactly one option from each class. Options have weights and profits within a capacity.",
+                "Extract blocks. Each block has a profit and a weight. The capacity limits every period.",
+                "There are n items with weights and values and a capacity. Maximize the value of the chosen subset.",
+                "Decide for every item whether it is taken. Item weights respect the capacity. Maximize value.",
+                "Assign items to knapsacks with capacities. Each item has a weight and a profit.",
+                "Several knapsacks have capacities, weights and profits.",
+                "Each item has a value and a weight. Find the best subset that fits the capacity.",
+                "Every piece of equipment has a weight and a usefulness value. The capacity of the bag is given.",
+                "Items are described by weight, value and category. The capacity is given.",
+                "Given are weights and values for n entries and a capacity. Return the entries you take."):
+            with self.subTest(statement=statement):
+                profile = classify({"statement": statement}, [], "")
+                self.assertEqual((profile["family"], profile["confidence"]), ("knapsack", "medium"))
+        # The choice alone, without a weight, a value and a capacity, adds no knapsack evidence.
+        for statement in ("Accept bids with values so that every item is sold at most once.",
+                          "Select products. Each product has a profit."):
+            self.assertNotIn("knapsack", classify({"statement": statement}, [], "")["scores"], statement)
+
+    def test_schemas_can_name_the_choice_too(self):
+        statement = {"statement": "Maximize the total value subject to the weight capacity."}
+        self.assertEqual(classify(statement, [], "")["family"], "unknown")
+        for more in ({"output_schema": "The list of selected items."},
+                     {"input_schema": '{"items": [{"weight": "integer", "value": "integer"}], "capacity": "integer"}'}):
+            self.assertEqual(classify(statement | more, [], "")["family"], "knapsack", more)
+        self.assertEqual(classify(statement, [{"items": [{"size": 3, "profit": 4}]}], "")["family"], "knapsack")
+        # Parallel arrays also occur in scheduling data. A weight and a value of different records say nothing.
+        for data in ({"weights": [3], "values": [4]}, {"items": [{"weight": 3}], "orders": [{"value": 4}]},
+                     {"item": {"weight": 3, "value": 4}}, {"jobs": [{"size": 3, "value": 4}]}):
+            self.assertEqual(classify(statement, [data], "")["family"], "unknown", data)
+
+    def test_neighbouring_problems_keep_their_family(self):
+        for statement, family, absent in (
+                ("General lot sizing and scheduling problem. Several products are made on parallel machines with setup "
+                 "times and holding costs of inventory. Demand must be met.", "inventory", "timed batch processing"),
+                ("Cut lots from stock rolls on a slitting machine. The start of each roll is trimmed.", "unknown",
+                 "timed batch processing"),
+                ("Multistage stochastic inventory: a policy orders stock. Demand scenarios with the same observed "
+                 "history must agree on the next decision after each observation. Holding costs and backorders apply.",
+                 "inventory", "decisions conditioned on observations"),
+                ("Find a shortest tour over all cities. Subtours are vertex disjoint cycles and not allowed. Arcs form "
+                 "a path with travel distances.", "routing", "disjoint cycles and chains"),
+                ("Decide the size of each production lot for every week. Stock left over costs money, machines offer "
+                 "limited processing time and demand must be met from inventory.", "inventory", "timed batch processing"),
+                ("Distribute each mini batch of training samples over several machines. The processing times differ.",
+                 "unknown", "timed batch processing"),
+                ("Each job on the single press has a size and a value lost per hour of delay. The buffer has a limited "
+                 "capacity. Decide in which order the products are made.", "unknown", "value under weight limit"),
+                ("Every shipment has a weight and a value. The van has a capacity. Deliver the shipments in whatever "
+                 "order you choose.", "unknown", "value under weight limit"),
+                ("Choose which forest roads to construct. Trucks haul freight and may only traverse constructed roads.",
+                 "unknown", "freight movements on roads"),
+                ("A treasurer links accounts so that cash flows keep each balance nonnegative.", "unknown",
+                 "commodities on arcs")):
+            with self.subTest(statement=statement):
+                profile = classify({"statement": statement}, [], "")
+                self.assertEqual(profile["family"], family, profile["evidence"])
+                self.assertNotIn(absent, {row["signal"] for row in profile["evidence"]})
+
+    def test_other_item_decisions_and_singular_batch(self):
+        for phrase in ("Pick items", "Decide which items to pack", "Take some items"):
+            task = {"statement": phrase + " with maximum total profit within the weight limit."}
+            self.assertEqual(classify(task, [], "")["family"], "knapsack")
+        task = {"statement": "Schedule each batch with its own start time on a reactor."}
+        self.assertEqual(classify(task, [], "")["family"], "scheduling")
+
+    def test_freight_with_transfer_hubs_and_half_open_road_intervals(self):
+        profile = classify({"statement": "Deliver shipments by truck over directed roads. Each truck "
+                                         "departure reserves a half-open traversal interval. Some roads "
+                                         "have closures. Cargo can change trucks at a transfer hub."}, [], "")
+        self.assertEqual(profile["family"], "routing")
+        self.assertNotIn("facility_location", profile["scores"])
+        self.assertIn("time_dependent_travel", profile["features"])
+
+    def test_scheduled_activities_with_data_storage(self):
+        profile = classify({"statement": "Sort each spacecraft's activities by start time. Transmit some "
+                                         "buffered data at contact completion. Data produced by each "
+                                         "image must fit available storage."}, [], "")
+        self.assertEqual(profile["family"], "scheduling")
+        self.assertIn("buffered_activities", profile["features"])
+
     def test_additional_inventory_facility_and_scheduling_language(self):
         cases = {
             "Set an order-up-to level for the retail store for every product.": "inventory",
@@ -121,6 +238,7 @@ class ClassifierTests(unittest.TestCase):
             "Install refueling stations at candidate sites for the freight corridor.": "facility_location",
             "Match technicians to work periods to meet demand while respecting availability.": "scheduling",
             "Choose among the supplied driver duties to staff the service.": "scheduling",
+            "Schedule lots in furnaces of limited capacity.": "scheduling",
         }
         for statement, family in cases.items():
             with self.subTest(statement=statement):

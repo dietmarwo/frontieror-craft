@@ -178,7 +178,7 @@ class PortfolioTests(unittest.TestCase):
         data = [{'weights': [3, 2], 'values': [5, 8], 'capacity': 4}]
         packages = ['numpy', 'highspy==1.15.1', 'lp-ip-craft==0.44.0']
         for statement, marked in (
-                ('Schedule wafer lots with weights in furnaces of limited capacity and minimize the value lost.', True),
+                ('Schedule wafer lots with weights in furnaces of limited capacity and minimize the value lost.', False),
                 ('Select items with weights and values within the capacity.', True),
                 ('0-1 knapsack with weights, values and a capacity.', False),
                 ('Fit all pieces into the fewest bins of equal capacity.', False)):
@@ -190,17 +190,80 @@ class PortfolioTests(unittest.TestCase):
             bare = select({key: value for key, value in profile.items() if key != 'evidence'}, packages, 60)
             self.assertEqual({**plan, 'risks': [risk for risk in plan['risks'] if risk not in notes]}, bare)
 
-        # Weaker evidence for another family changes nothing. A family with low confidence has its own risk.
-        for statement, confidence, marked in (
+        for statement, family, confidence, marked in (
                 ('Select items with weights and values within the capacity. Customers have demand from a warehouse with '
-                 'fixed costs.', 'high', 1),
+                 'fixed costs.', 'knapsack', 'high', 1),
                 ('Network design: decide which arcs to open and route commodity flows within arc capacity; weights and values.',
-                 'low', 0)):
+                 'network_design', 'medium', 0)):
             profile = classify({'statement': statement}, data, '')
-            self.assertEqual((profile['family'], profile['confidence']), ('knapsack', confidence))
+            self.assertEqual((profile['family'], profile['confidence']), (family, confidence))
             self.assertGreater(len(profile['scores']), 1)
+            self.assertEqual('knapsack' in profile['scores'], family == 'knapsack')
             risks = select(profile, packages, 60)['risks']
             self.assertEqual(sum('label knapsack rests' in risk for risk in risks), marked)
+
+        # A cached classification can still contain the original vocabulary-only evidence.
+        legacy = {'family': 'knapsack', 'confidence': 'medium',
+                  'evidence': [{'family': 'knapsack', 'signal': 'value under weight limit'}]}
+        risks = select(legacy, packages, 60)['risks']
+        self.assertEqual(sum('label knapsack rests' in risk for risk in risks), 1)
+        risks = select(dict(legacy, confidence='low'), packages, 60)['risks']
+        self.assertEqual(sum('label knapsack rests' in risk for risk in risks), 0)
+
+    def test_constrained_constructive_guidance(self):
+        for text, family, advice in (
+                ('Plan trips for electric vehicles with departure times, charging and deadheads.',
+                 'scheduling', 'charger capacity'),
+                ('Jobs have stages with checkpoints, start slots, release dates and shared capacity.',
+                 'scheduling', 'transfer windows'),
+                ('Pick vertex-disjoint cycles and chains from directed arcs.', 'graph', 'disjointness'),
+                ('Build a policy for scenarios. Given the same observed history of tests, '
+                 'require the same next action.', 'adaptive_policy', 'observed history')):
+            with self.subTest(text=text):
+                profile = classify({'statement': text}, [], '')
+                self.assertEqual(profile['family'], family)
+                plan = select(profile, ['highspy==1.16.1', 'ortools'], 60)
+                self.assertEqual(plan['primary']['id'], 'construct-and-improve')
+                self.assertIn(advice, plan['floor'])
+        profile = classify({'statement': 'Score a policy across scenarios using observed data.'}, [], '')
+        self.assertNotEqual(profile['family'], 'adaptive_policy')
+
+    def test_reentrant_jobs_keep_their_specialists(self):
+        packages = ['ortools==9.15.6755', 'scheduling-craft==0.5.0']
+        for text, specialist in (
+                ('Flexible job shop{}. Each operation may run on any of its eligible machines. Processing times are '
+                 'integers. Minimize the makespan.', 'flexible-job-shop'),
+                ('Job shop scheduling{} with integer processing times in a fixed order. Minimize total weighted '
+                 'tardiness.', 'fixed-job-shop')):
+            plans = []
+            for words in ('', ' with re-entrant routes'):
+                profile = classify({'statement': text.format(words)}, [], '')
+                self.assertEqual('reentrant_processing' in profile['features'], bool(words))
+                plans.append([strategy['id'] for strategy in ranked(select(profile, packages, 60))])
+            self.assertIn(specialist, plans[0])
+            self.assertEqual(plans[0], plans[1])
+
+    def test_batches_on_machines_block_job_shop_models(self):
+        profile = classify({'statement': 'Job shop scheduling with integer processing times. Machines process jobs in '
+                                         'batches up to their batch capacity. Minimize total weighted tardiness.'}, [], '')
+        self.assertIn('batch_processing', profile['features'])
+        self.assertNotIn('timed batch processing', {row['signal'] for row in profile['evidence']})
+        plan = select(profile, ['ortools==9.15.6755', 'scheduling-craft==0.5.0'], 60)
+        self.assertNotIn('fixed-job-shop', [strategy['id'] for strategy in ranked(plan)])
+
+    def test_policy_with_tests_chosen_by_results(self):
+        profile = classify({'statement': 'A policy chooses which test to perform next, depending on the results seen '
+                                         'so far. Each scenario is a possible fault.'}, [], '')
+        self.assertEqual(profile['family'], 'adaptive_policy')
+
+    def test_batch_and_reentrant_scheduling_stays_on_generic_construction(self):
+        task = {'statement': 'Reentrant job-shop scheduling with integer variables. Schedule batches in '
+                             'furnaces with start times. Minimize weighted tardiness.'}
+        profile = classify(task, [{'batches': [{'start': 0, 'furnace': 1}]}], '')
+        self.assertEqual(profile['family'], 'scheduling')
+        self.assertTrue({'batch_processing', 'reentrant_processing'}.issubset(profile['features']))
+        plan = select(profile, ['ortools', 'scheduling-craft==0.5.0', 'highspy==1.16.1'], 60)
+        self.assertEqual(plan['primary']['id'], 'construct-and-improve')
 
     def test_dispatch_near_misses(self):
         statements = (

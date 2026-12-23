@@ -157,7 +157,7 @@ STRATEGIES = (
     SchedulingStrategy(
         "flexible-job-shop", "scheduling", "Flexible operation scheduling on eligible machines",
         ("job_shop", "machine_eligibility", "makespan"),
-        ("precedence", "nonidentical_machines", "preemption"),
+        ("precedence", "nonidentical_machines", "preemption", "reentrant_processing"),
         "Use scheduling_craft.shop.Flexible with operations nested in job order and zero-based machine alternatives. "
         "Set preemption_allowed from the modeled constraint and decode by job and operation, keeping all fragments "
         "on the selected machine. Check processing totals, fragment disjointness, precedence and machine occupancy. "
@@ -194,7 +194,7 @@ STRATEGIES = (
     SchedulingStrategy(
         "batch-machines", "scheduling", "Parallel capacitated batches with sum of completion times",
         ("batch_machines", "simultaneous_batch", "total_completion"),
-        ("parallel_machines", "identical_job_machines", "release_dates", "voluntary_idle"),
+        ("parallel_machines", "identical_job_machines", "release_dates", "voluntary_idle", "batch_processing"),
         "Use scheduling_craft.parallel.Batch with identical capacities and one ordered batch sequence per machine. "
         "Preserve batch starts and zero-based job positions. Check that each job runs once, batch sizes fit and "
         "starts respect all releases and earlier batches. Recompute each job's completion from its batch's "
