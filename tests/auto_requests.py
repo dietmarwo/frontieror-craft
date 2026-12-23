@@ -74,12 +74,15 @@ def generation_guidance():
     candidate = {"stage": "candidate", "floor": FLOOR}
     current_floor = instruction(portfolio=CURRENT_PORTFOLIO)
     current_candidate = instruction(portfolio=CURRENT_PORTFOLIO, **candidate)
-    assert "first feasible witness" in current_floor
-    assert "including process startup and validation" in current_floor
-    assert "same monotonic search budget" in current_candidate
-    assert "immediately before every native call" in current_candidate
-    assert "fixed caps such as 3 seconds" in current_candidate
+    assert "a first feasible answer before any expensive optimization" in current_floor
+    assert "time left after its model is built" in current_candidate
+    # floor keeps searching without an answer, and improve starts from a good plan, not from a trivial floor.
+    assert "Start improve from the checked floor" not in current_candidate
+    assert "floor's actual wall-clock budget" not in current_floor
+    assert "fixed cap such as 3 seconds" in current_candidate
     assert "CP-SAT" not in current_candidate
+    pyjobshop = instruction(portfolio=CURRENT_PORTFOLIO, **candidate, packages=["pyjobshop==0.0.9"])
+    assert "one search worker" in pyjobshop
     ortools = {"packages": ["ortools==9.15.6755"]}
     cp_sat = instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **ortools)
     assert "one search worker" in cp_sat and "UNKNOWN proves nothing" in cp_sat
@@ -107,10 +110,19 @@ def generation_guidance():
                               "scenarios and cancellation recourse.")
     assert "after recourse in every scenario" in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **surgery)
     assert "after recourse in every scenario" not in line_candidate
+    assert "same available time at every station" in line_candidate
+    # The surgery text needs scenarios and a scheduling label, the line texts need the idle objective.
+    calm = scheduling_case("Schedule surgeries for patients in operating rooms with start times and durations.")
+    assert "after recourse in every scenario" not in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **calm)
+    other = surgery | {"profile": surgery["profile"] | {"family": "assignment"}}
+    assert "after recourse in every scenario" not in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **other)
+    cycle = scheduling_case("Assign tasks with precedence to a fixed number of ordered stations on an assembly line. "
+                            "Minimize the cycle time.")
+    assert "topological order" not in instruction(portfolio=CURRENT_PORTFOLIO, **cycle)
 
     for historical in (PORTFOLIO, PORTFOLIO | {"match_audit": []}):
         recorded = instruction(portfolio=historical, **candidate, **line_balance, **ortools)
-        assert "first feasible witness" not in recorded and "same monotonic search budget" not in recorded
+        assert "a first feasible answer before" not in recorded and "time left after its model" not in recorded
         assert "one search worker" not in recorded and "upper bound on minimum load" not in recorded
 
 

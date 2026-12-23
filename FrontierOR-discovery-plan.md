@@ -113,18 +113,23 @@ two repeats per case and limit. At least one input must have a digest outside
 the committed panels and differ from the normalized inputs observed during
 discovery. This catches simple reformatting of observed inputs. It cannot
 establish statistical independence. Never supply reserved tasks or sealed
-data. The audit rejects reserved slugs and registered holdout paths and hashes.
+data. The audit rejects reserved slugs, registered holdout paths and hashes,
+and the registered inputs of every panel that has not run yet.
 Keep the original campaign and bank available. Choose a new report path
 outside the campaign.
 
 Each trial uses a fresh process in a separate directory. Trials run serially
-with the failure screen CPU allocation (including a `failure:1` override)
-and native thread pools set to one. The
+with the CPU allocation and thread setting of the failure screen (including a
+`failure:1` override), so one CPU means one native thread. The
 solver must also set its own explicit worker options. Every trial needs a
 clean exit, a finite independently checked objective and the race worker's
 hard exit reserve. An exit between the soft and hard cutoffs is a warning.
-One failed trial blocks the audit even if a retry passes. Exit codes are 0
-for a pass, 1 for a failed audit and 2 for invalid inputs or evidence.
+One failed trial blocks the audit even if a retry passes. A trial that the
+machine could not start, for example for lack of memory, is listed under
+`not_started`. It says nothing about the solver, but the audit does not pass.
+Exit codes are 0 for a pass, 1 for an audit that did not pass and 2 for invalid
+inputs or evidence. The gate sees only the report you name. Keep the reports
+of earlier runs, and do not repeat a failed audit until it passes.
 
 Verification replays decisions and checks pins and the complete schedule
 from trusted local worker records without running the solver. Keep the report

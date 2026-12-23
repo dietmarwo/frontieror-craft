@@ -89,7 +89,7 @@ FAMILIES = {
         ("ordered tasks", 2, r"precedence|non overlap|nonoverlap|finish before|overlapping shifts", r"jobs?|operations?|tasks?|shifts?"),
         ("named line balancing model", 3, r"assembly line balanc(?:e|ing)"),
         ("serial station workloads", 5, SERIAL_STATIONS, r"tasks?|operations?|work elements?",
-         r"cycle times?|takt time", r"precedence|predecessors?|idle (?:time|capacity)|(?:station|workstation) loads?"),
+         r"cycle times?|takt time", r"precedence|predecessors?"),
         ("surgical scheduling recourse", 6, OPERATING_ROOMS, r"surgeries|surgery|surgical cases?|patients?|procedures?",
          r"scenarios?|stochastic|uncertain (?:surgery |surgical |case |procedure )?durations?",
          r"recourse|cancel\w*|postpone\w*"),
@@ -607,10 +607,11 @@ RECORD_WEIGHT, RECORD_VALUE = {"weight", "size"}, {"value", "profit", "reward"}
 FEATURE_RULES = {name: (patterns(terms),) for name, terms in FEATURES.items()}
 FEATURE_RULES["time_windows"] += (patterns((r"earliest (?:time|start|arrival)", r"latest (?:time|start|arrival)")),)
 FEATURE_RULES["stochastic"] += (patterns((r"scenarios?", r"probabilit(?:y|ies)|expected (?:cost|profit|objective)")),)
+# Any sign that times or station capacities are not plain data keeps the caution. Too many signs only cost advice.
 STATION_UNCERTAINTY = patterns((
-    EXPLICIT_ROBUST + r"|uncertain\w*|scenarios?|stochastic|random\w*|(?:probability|duration) distributions?"
-    r"|(?:duration|processing time) (?:ranges?|deviations?|variability)"
-    r"|robust (?:schedule|scheduling|precedence|cycle time)",
+    EXPLICIT_ROBUST + r"|robust\w*|uncertain\w*|scenarios?|stochastic|random\w*|distributions?|realizations?"
+    r"|intervals?|ranges?|nominal|gamma|deviat\w*|variab\w*|var(?:y|ies|ying)|fluctuat\w*|increases?|longer"
+    r"|longest|lower and (?:an )?upper|maximal|disturbances?|delays?|calendars?|maintenance|available times?",
 ))[0]
 FEATURE_RULES.update({
     name: tuple(patterns(terms) for terms in alternatives)

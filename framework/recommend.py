@@ -130,12 +130,15 @@ def _cold_audit(record, base, slug, current, inputs_root):
             f"{slug}: cold audit needs work, plan and report paths")
     work, plan, report = (_path(base, record[key]) for key in ("work", "plan", "report"))
     hashes = {"plan_sha256": flow.sha(plan), "report_sha256": flow.sha(report)}
-    audit = discovery_audit.verify(work, plan, report)
+    try:
+        audit = discovery_audit.verify(work, plan, report)
+    except (ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"{slug}: cold audit cannot be verified: {error}") from error
     require(isinstance(audit, dict) and audit.get("ok") is True, f"{slug}: cold audit failed")
     require(audit.get("slug") == slug and audit.get("selected_sha256") == current["solver_sha256"],
             f"{slug}: cold audit problem or solver differs from the archive")
     limits = audit.get("limits")
-    require(isinstance(limits, list) and limits and all(type(limit) is int and limit > 0 for limit in limits),
+    require(isinstance(limits, list) and limits and all(map(discovery_audit.positive_limit, limits)),
             f"{slug}: cold audit has invalid limits")
     task_path = inputs_root / slug / "task.json"
     if task_path.is_file():
@@ -143,6 +146,7 @@ def _cold_audit(record, base, slug, current, inputs_root):
         require(isinstance(task, dict) and task.get("objective") in ("minimize", "maximize")
                 and task["objective"] == audit.get("sense"),
                 f"{slug}: cold audit objective differs from the task")
+        require("instances" in task and "seconds" in task, f"{slug}: the cold audit needs instances and seconds in task.json")
         official = {task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"]}
         require(official <= set(limits), f"{slug}: cold audit is missing required official limits")
     require(hashes == {"plan_sha256": flow.sha(plan), "report_sha256": flow.sha(report)},

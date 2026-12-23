@@ -87,6 +87,8 @@ class ClassifierTests(unittest.TestCase):
                  "times are integers. {}", "parallel-completion")):
             for addition in ("", "Machines are grouped at stations in order to shorten transport.",
                              "All jobs visit the stations in order.", "Jobs pass the stations in sequence.",
+                             "Jobs visit the stations in order. The plant repeats its plan with a given cycle time.",
+                             "Jobs visit the stations in order. Report the machine idle time.",
                              "The plant repeats its plan with a given cycle time."):
                 with self.subTest(model=model, addition=addition):
                     profile = classify({"statement": statement.format(addition)}, [], "")
@@ -98,6 +100,8 @@ class ClassifierTests(unittest.TestCase):
             "Find a one-to-one assignment of workers to workstations arranged in series. Minimize travel costs.",
             "Find a one-to-one assignment of staff to operating rooms across hospitals. "
             "Staff availability is given for different scenarios. There are no cancellations.",
+            "Assign one worker to each of the stations of an assembly line. Every worker takes all tasks of the "
+            "station. The cycle time is given. Minimize the total cost of the one-to-one assignment, ignoring idle time.",
         )
         for statement in statements:
             with self.subTest(statement=statement):
@@ -126,6 +130,14 @@ class ClassifierTests(unittest.TestCase):
         uncertain = line_profile(statement + " Task processing times vary across scenarios.")
         self.assertIn("robust", uncertain["features"])
         self.assertIn("robust", line_audit(uncertain)["unsupported_constraints"])
+        for addition in ("Task times lie in intervals, and at most three tasks take their longest duration.",
+                         "Each task time may increase by up to 20 percent.",
+                         "Only a lower and an upper value are given for each task.",
+                         "Task times deviate from their nominal values under a budget of Gamma.",
+                         "Task times vary between two values.",
+                         "Maintenance calendars reduce the available time of some stations."):
+            with self.subTest(addition=addition):
+                self.assertIn("robust", line_audit(line_profile(f"{statement} {addition}"))["unsupported_constraints"])
         explicit = line_profile(statement + " A robust model accounts for uncertain task times.")
         self.assertIn("robust", explicit["features"])
 

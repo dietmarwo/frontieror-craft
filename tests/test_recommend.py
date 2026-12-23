@@ -138,7 +138,8 @@ class Recommend(unittest.TestCase):
         audit = {"ok": True, "slug": "new", "selected_sha256": new["solver_sha256"],
                  "limits": [10, 60], "sense": "minimize"}
         verifier = Mock(return_value=audit)
-        with patch.dict(sys.modules, {"discovery_audit": SimpleNamespace(verify=verifier)}):
+        with patch.dict(sys.modules, {"discovery_audit": SimpleNamespace(
+                verify=verifier, positive_limit=lambda value: value > 0)}):
             receipt = recommend.review(self.candidate, self.plan)
             verifier.assert_called_once_with(work, plan, report)
             self.assertEqual(receipt["evidence"]["new"]["cold_audit"],
@@ -160,6 +161,18 @@ class Recommend(unittest.TestCase):
                     verifier.return_value = audit | fields
                     with self.assertRaisesRegex(ValueError, reason):
                         recommend.review(self.candidate, self.plan)
+            verifier.return_value = audit
+            verifier.side_effect = KeyError("runs")
+            with self.assertRaisesRegex(ValueError, "new: cold audit cannot be verified"):
+                recommend.review(self.candidate, self.plan)
+
+            def moved(*_):
+                flow.save(report, {"report": "changed while it was read"})
+                return audit
+            verifier.side_effect = moved
+            with self.assertRaisesRegex(ValueError, "changed during verification"):
+                recommend.review(self.candidate, self.plan)
+            verifier.side_effect = None
             del new["first_upload"]
             flow.save(self.plan, self.selected)
             with self.assertRaisesRegex(ValueError, "supply first-upload evidence"):

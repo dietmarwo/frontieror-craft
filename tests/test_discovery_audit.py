@@ -124,6 +124,76 @@ class Audit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside"):
             cold.audit(self.work, self.plan, self.work / "report.json")
 
+    def refused(self, reason, *cases):
+        self.plan.write_bytes(discovery.encode(self.spec | {"cases": [*cases, self.cases[1]]}))
+        with self.assertRaisesRegex(ValueError, reason):
+            cold._prepare(self.work, self.plan)
+
+    def test_sealed_and_unopened_inputs_are_refused(self):
+        copy = self.case("copy", {"values": [31, 32]})
+        self.refused("sealed input digest", dict(copy, input_sha256=self.sealed["input_sha256"]))
+        # A file at the path of the sealed input, whatever it holds.
+        path = self.root / self.sealed["path"]
+        path.write_bytes((self.root / copy["path"]).read_bytes())
+        self.addCleanup(path.unlink)
+        self.refused("sealed or checker path", dict(copy, path=self.sealed["path"]))
+        # The content of a sealed input in another format, once the campaign has used it.
+        prepared = discovery.verified_session
+
+        def opened(root):
+            session, result = prepared(root)
+            session.input_content[discovery.digest(discovery.encode({"values": [31, 32]}))] = ("holdout:0", "0" * 64)
+            return session, result
+        with patch.object(discovery, "verified_session", opened):
+            self.refused("sealed input content", copy)
+        # The screen has not run these panels, so a campaign still needs them unseen.
+        for panel in ("development:1", "challenge:1"):
+            [row] = self.registry["panels"][panel]
+            self.refused("panel that has not run", dict(case=panel, path=row["path"], input_sha256=row["input_sha256"]))
+
+    def test_the_report_folder_is_checked_before_any_trial(self):
+        with patch.object(cold.race_workers, "run_jobs", side_effect=AssertionError("started")), \
+                self.assertRaisesRegex(ValueError, "report folder must exist"):
+            cold.audit(self.work, self.plan, self.root / "missing" / "report.json")
+
+    def test_trials_that_never_started_are_not_blamed_on_the_solver(self):
+        replies = [result(), dict(ok=False, error="insufficient available memory for a trial"),
+                   dict(ok=False, error="trial setup failed: no space"), dict(ok=False, error="trial worker exit code 1")]
+        with patch.object(cold.race_workers, "run_jobs", lambda jobs, **kw: list(zip(jobs, replies))):
+            report = cold.audit(self.work, self.plan, self.report)
+        self.assertEqual((report["ok"], report["passed"], len(report["failures"]), len(report["not_started"])),
+                         (False, 1, 1, 2))
+        self.assertEqual(cold.verify(self.work, self.plan, self.report), report)
+        report = cold._assess({}, [dict(limit=4)], [dict(trial=dict(limit=4), result=replies[1])])
+        self.assertFalse(report["ok"])
+
+    def test_trials_run_as_in_the_screen(self):
+        self.cases[0] = dict(self.cases[0], path="task.json")
+        (self.root / "task.json").write_bytes((self.root / "small.json").read_bytes())
+        self.spec = dict(self.spec, cases=self.cases, limits=[4.5])
+        self.plan.write_bytes(discovery.encode(self.spec))
+        seen = []
+
+        def run(jobs, **options):
+            seen.append((sorted({Path(job["instance"]).name for job in jobs}), options))
+            return [(job, result()) for job in jobs]
+        binding, *rest = cold._prepare(self.work, self.plan)
+        with patch.object(cold.race_workers, "run_jobs", run):
+            self.assertTrue(cold.audit(self.work, self.plan, self.report)["ok"])
+            with patch.object(cold, "_prepare", return_value=(dict(binding, cpus=2), *rest)):
+                cold.audit(self.work, self.plan, self.root / "two.json")
+        self.assertEqual([names for names, _ in seen], [["instance.json", "large.json"]] * 2)
+        self.assertEqual([(o["threads"], o["cpus_per_job"], o["single_search_thread"]) for _, o in seen],
+                         [(1, 1, True), (2, 2, False)])
+
+    def test_inputs_changed_during_the_replay_block_the_report(self):
+        def run(jobs, **options):
+            self.case("large", {"values": [5, 5]})
+            return [(job, result()) for job in jobs]
+        with patch.object(cold.race_workers, "run_jobs", run), self.assertRaisesRegex(ValueError, "differs from pin"):
+            cold.audit(self.work, self.plan, self.report)
+        self.assertFalse(self.report.exists())
+
     def test_staged_file_drift_blocks_report(self):
         def changed(jobs, **options):
             Path(jobs[0]["solver"]).write_text("pass")

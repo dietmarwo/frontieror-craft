@@ -260,23 +260,18 @@ FIRST_SUBMISSION_CHECKS = [
 ]
 
 _FEASIBLE_FIRST = (
-    " Construct and check a first feasible witness before expensive optimization. Keep that witness available"
-    " through repairs, model-building failures and solver timeouts. Bound construction and recovery against the"
-    " floor's actual wall-clock budget, including process startup and validation. If a greedy path can strand work,"
-    " try bounded repair or alternative constructions while there is time."
+    " Find and check a first feasible answer before any expensive optimization, and keep it through repairs,"
+    " model-building failures and solver timeouts."
 )
 _NATIVE_SEARCH_BUDGET = (
-    " Start improve from the checked floor. Charge imports, model construction and native startup to the same"
-    " monotonic search budget. Recheck remaining_time() after setup and immediately before every native call."
-    " Publish checked gains as they arrive. Size each call from the time actually left, allowing for setup, extraction and"
-    " validation. Avoid arbitrary fixed caps such as 3 seconds. If the call can overrun its own timer, use an"
-    " interruptible step, a permitted subprocess with termination and cleanup time, or skip it."
+    " Size each solver call from the time left after its model is built, never by a fixed cap such as 3 seconds. If a"
+    " call can overrun its own time limit, split it into smaller steps, run it in a child process which improve stops in"
+    " time, or skip it."
 )
 _CP_SAT_SEARCH = (
-    " If using CP-SAT, configure one search worker. When a feasible start is needed, try a bounded feasibility"
-    " search or seed the model with the checked incumbent before spending the budget on proof. Extract values only"
-    " from a FEASIBLE or OPTIMAL result and validate the original witness. UNKNOWN proves nothing about feasibility"
-    " or optimality. Treat INFEASIBLE as a proof only for the exact model and threshold that were solved."
+    " With CP-SAT set one search worker and pass the checked incumbent as a hint. Read values only from a FEASIBLE or"
+    " OPTIMAL result. UNKNOWN proves nothing, and INFEASIBLE rules out only the exact model and threshold that were"
+    " solved."
 )
 _SURGERY_SCENARIOS = (
     " Separate decisions made before durations are known from actions allowed after each scenario is observed."
@@ -294,8 +289,8 @@ _LINE_BALANCE_CONSTRUCTION = (
     " Recompute worst idle over every specified station, including empty stations when allowed."
 )
 _LINE_BALANCE_BOUNDS = (
-    " With a common fixed cycle time and additive task durations, minimizing worst idle is equivalent to maximizing"
-    " the minimum load across the fixed station count. The average task load across those stations is an upper"
+    " With a common fixed cycle time, the same available time at every station and additive task durations, minimizing"
+    " worst idle is equivalent to maximizing the minimum load across the fixed station count. The average task load across those stations is an upper"
     " bound on minimum load. Round down only for integral load units. Test a target minimum load by requiring it"
     " at every station, using the checked incumbent to seed the search. Keep precedence, calendar, windows and"
     " capacity in any model whose solved threshold is used for proof. Only proven infeasibility can rule out a"
