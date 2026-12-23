@@ -1,5 +1,9 @@
 """Exercise the bounded benchmark sampler entirely with original synthetic data."""
+from contextlib import redirect_stderr, redirect_stdout
 import gzip
+from hashlib import sha256
+import io
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -8,12 +12,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 import sample
+import verify_holdout
 from supervisor09 import CHECKER
 
 
 class SampleTests(unittest.TestCase):
     def test_holdout(self):
-        from hashlib import sha256
         key = "reservedexample"
         reserved = sha256(key.encode()).hexdigest()
         self.assertEqual(len(sample.RESERVED), 30)
@@ -29,6 +33,138 @@ class SampleTests(unittest.TestCase):
             for ids in ([key, key], ["../invalid"]):
                 with self.assertRaises(ValueError):
                     sample.explicit_tasks(ids, meta, files, True)
+
+    def test_validate_holdout_membership_and_completeness(self):
+        ids = [f"syntheticHoldout{index}" for index in range(30)]
+        hashes = frozenset(sha256(slug.casefold().encode()).hexdigest() for slug in ids)
+        with patch.object(sample, "RESERVED", hashes):
+            sample.validate_ids(ids[:1], holdout=True)
+            sample.validate_ids(ids, holdout=True, complete=True)
+            for entries, options in [
+                (ids[:1], {}),
+                (["syntheticOrdinary"], {"holdout": True}),
+                ([ids[0], "syntheticOrdinary"], {"holdout": True}),
+                (ids[:-1], {"holdout": True, "complete": True}),
+                ([ids[0], ids[0].upper()], {"holdout": True}),
+                (["invalid/path"], {}),
+                (["Unicodeé"], {}),
+                ([next(iter(sample.PRACTICE)).upper()], {}),
+            ]:
+                with self.subTest(entries=entries, options=options), self.assertRaises(ValueError):
+                    sample.validate_ids(entries, **options)
+
+    def test_frozen_manifest_requires_exact_bytes_and_reserved_identity(self):
+        ids = [f"syntheticholdout{index}" for index in range(30)]
+        raw = json.dumps(ids).encode()
+        hashes = frozenset(sha256(slug.encode()).hexdigest() for slug in ids)
+        with TemporaryDirectory() as directory, patch.object(sample, "RESERVED", hashes):
+            manifest = Path(directory) / "manifest.json"
+            manifest.write_bytes(raw)
+            with patch.object(sample, "HOLDOUT_SHA256", sha256(raw).hexdigest()):
+                self.assertEqual(sample.read_manifest(manifest, holdout=True), ids)
+                with self.assertRaises(ValueError):
+                    sample.read_manifest(manifest)
+                manifest.write_bytes(raw + b"\n")
+                with self.assertRaises(ValueError):
+                    sample.read_manifest(manifest, holdout=True)
+
+            ordinary = [f"syntheticordinary{index}" for index in range(30)]
+            wrong_identity = json.dumps(ordinary).encode()
+            manifest.write_bytes(wrong_identity)
+            self.assertEqual(sample.read_manifest(manifest), ordinary)
+            with patch.object(sample, "HOLDOUT_SHA256", sha256(wrong_identity).hexdigest()):
+                with self.assertRaises(ValueError):
+                    sample.read_manifest(manifest, holdout=True)
+
+    def test_invalid_holdout_arguments_fail_before_index_and_fetch(self):
+        with TemporaryDirectory() as directory, patch.object(sample, "fetch") as fetch:
+            root = Path(directory)
+            manifest = root / "ordinary.json"
+            manifest.write_text(json.dumps(["syntheticordinary"]), encoding="utf-8")
+            output = root / "output"
+            for source, value in [("--manifest", str(manifest)), ("--task", "syntheticordinary")]:
+                argv = ["sample.py", str(root / "absent-index.json"), str(output),
+                        "--holdout", source, value]
+                with self.subTest(source=source), patch.object(sys, "argv", argv):
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                        sample.main()
+                    self.assertEqual(error.exception.code, 2)
+            fetch.assert_not_called()
+            self.assertFalse(output.exists())
+
+    def test_explicit_reserved_subset_passes_cli_validation(self):
+        slug = "syntheticholdout"
+        hashes = frozenset({sha256(slug.encode()).hexdigest()})
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            index = root / "absent-index.json"
+            argv = ["sample.py", str(index), str(root / "output"), "--holdout", "--task", slug]
+            with patch.object(sample, "RESERVED", hashes), patch.object(sys, "argv", argv):
+                with patch.object(sample, "fetch") as fetch, self.assertRaises(FileNotFoundError) as error:
+                    sample.main()
+                self.assertEqual(error.exception.filename, str(index))
+                fetch.assert_not_called()
+
+    def test_holdout_audit_reports_aggregate_exclusions(self):
+        ids = [f"syntheticholdout{index}" for index in range(30)]
+        raw = json.dumps(ids).encode()
+        hashes = frozenset(sha256(slug.encode()).hexdigest() for slug in ids)
+        with TemporaryDirectory() as directory, patch.object(sample, "RESERVED", hashes), \
+                patch.object(sample, "HOLDOUT_SHA256", sha256(raw).hexdigest()):
+            root = Path(directory)
+            manifest = root / "manifest.json"
+            manifest.write_bytes(raw)
+            exclusions = root / "exclusions.json"
+            prior = json.dumps(["syntheticprior", next(iter(sample.PRACTICE))]).encode()
+            exclusions.write_bytes(prior)
+            report = sample.verify_holdout(manifest, [exclusions])
+            self.assertEqual(report["reserved_count"], 30)
+            self.assertEqual(len(report["exclusions"]), 1)
+            self.assertEqual(report["exclusions"][0]["count"], 2)
+            self.assertEqual(report["exclusions"][0]["sha256"], sha256(prior).hexdigest())
+            self.assertNotIn("synthetic", json.dumps(report))
+
+            for invalid in [{"id": "syntheticprior"}, ["syntheticprior", "SYNTHETICPRIOR"],
+                            [ids[0].upper()]]:
+                with self.subTest(invalid=invalid):
+                    exclusions.write_text(json.dumps(invalid), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        sample.verify_holdout(manifest, [exclusions])
+
+    def test_offline_cli_does_not_expose_names_or_fetch(self):
+        ids = [f"private{index}" for index in range(30)]
+        with TemporaryDirectory() as directory, patch.object(sample, "fetch") as fetch:
+            manifest = Path(directory) / "private-list.json"
+            sample.dump(manifest, ids)
+            argv = ["verify_holdout.py", str(manifest)]
+            with patch.object(sample, "RESERVED", set(map(sample.id_digest, ids))), \
+                    patch.object(sample, "HOLDOUT_SHA256", sha256(manifest.read_bytes()).hexdigest()), \
+                    patch.object(sys, "argv", argv):
+                with redirect_stdout(io.StringIO()) as success:
+                    verify_holdout.main()
+                self.assertEqual(json.loads(success.getvalue())["reserved_count"], 30)
+                self.assertNotIn("private", success.getvalue())
+                argv.extend(["--exclude", str(manifest)])
+                with redirect_stderr(io.StringIO()) as failure, self.assertRaises(SystemExit):
+                    verify_holdout.main()
+                self.assertNotIn("private", failure.getvalue())
+            fetch.assert_not_called()
+
+    def test_holdout_missing_reference_stops_before_task_fetch(self):
+        slug = "syntheticreserved"
+        files = [sample.PAPER_META, sample.REFERENCE_CSV, *[f"tasks/{slug}/{f}" for f in sample.FILES]]
+        data = {sample.PAPER_META: json.dumps([dict(paper_id=slug, direction="min")]).encode(),
+                sample.REFERENCE_CSV: gzip.compress(b"task_id,instance,objective_value,feasible")}
+        with TemporaryDirectory() as directory, patch.object(sample, "RESERVED", {sample.id_digest(slug)}):
+            root = Path(directory)
+            sample.dump(root / "index", dict(id=sample.DATASET, sha=sample.REVISION, private=False,
+                                             gated=False, siblings=[dict(rfilename=f) for f in files]))
+            argv = ["sample.py", str(root / "index"), str(root / "output"), "--holdout", "--task", slug]
+            with patch.object(sys, "argv", argv), patch.object(sample, "fetch", side_effect=data.__getitem__):
+                with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+                    sample.main()
+                self.assertIn("all reference values", errors.getvalue())
+                self.assertFalse((root / "output").exists())
 
     def test_selection_and_normalization_without_downloads(self):
         metadata = []

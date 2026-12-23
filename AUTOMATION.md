@@ -347,6 +347,27 @@ evaluation. Its file must match the recorded byte digest. A partial test uses
 `--holdout --task ID`. The flag alone never selects the reserved set.
 Tasks with extra validation contracts require an adapter before import.
 
+Before the one-use evaluation, check the frozen list offline from the repository root.
+
+```bash
+python -B framework/verify_holdout.py "$RESERVED_MANIFEST" \
+  --exclude "$REHEARSAL_IDS" --exclude "$DEVELOPMENT_IDS"
+```
+
+Each optional exclusion file contains a nonempty JSON list of distinct task IDs.
+Lists may overlap each other. The verifier checks the original manifest bytes,
+all 30 distinct reserved identities and separation from practice and every
+supplied list. It prints only counts, hashes and the pinned dataset identity.
+It reads no task files and makes no network requests. This check cannot
+establish whether a task has been used outside the supplied records.
+
+The sampler rejects mixed or ordinary IDs in holdout mode. Even a whitespace
+change to the frozen manifest invalidates its digest. Explicit partial checks
+with `--holdout --task` fetch task data and can expose the final test.
+The sampler checks reference coverage before fetching reserved task files.
+The holdout rehearsal requires the pinned revision, the exact 30 identities
+and all six published instance filenames per task.
+
 For an approved frozen evaluation, sample into a fresh private workspace, then
 use the normal offline plan, record, candidate and verified replay stages.
 Run `framework/rehearse.py WORK CATALOG REPORT --slate holdout` on the

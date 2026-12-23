@@ -65,19 +65,65 @@ RESERVED = frozenset((
 ))
 
 
+def id_digest(slug):
+    return sha256(slug.casefold().encode()).hexdigest()
+
+
 def reserved(slug):
-    return sha256(slug.casefold().encode()).hexdigest() in RESERVED
+    return id_digest(slug) in RESERVED
+
+
+def distinct_ids(slugs):
+    if not isinstance(slugs, list) or not slugs or not all(
+            isinstance(s, str) and s.isascii() and s.isalnum() for s in slugs):
+        raise ValueError("Expected a nonempty list of ASCII alphanumeric task IDs")
+    if len({s.casefold() for s in slugs}) != len(slugs):
+        raise ValueError("Expected distinct task IDs")
+
+
+def validate_ids(slugs, *, holdout=False, complete=False):
+    distinct_ids(slugs)
+    if any(s.casefold() in PRACTICE for s in slugs):
+        raise ValueError("Excluded practice task")
+    digests = {id_digest(s) for s in slugs}
+    if not holdout and digests & RESERVED:
+        raise ValueError("Reserved task requires --holdout")
+    if holdout and not digests <= RESERVED:
+        raise ValueError("--holdout accepts only reserved tasks")
+    if complete and (not holdout or len(slugs) != 30 or digests != RESERVED):
+        raise ValueError("Expected the complete frozen set of 30 reserved tasks")
+
+
+def read_manifest(path, *, holdout=False):
+    raw = path.read_bytes()
+    if holdout and sha256(raw).hexdigest() != HOLDOUT_SHA256:
+        raise ValueError("Private hold-out manifest hash mismatch")
+    ids = json.loads(raw)
+    validate_ids(ids, holdout=holdout, complete=holdout)
+    return ids
+
+
+def verify_holdout(manifest_path, exclusions):
+    """Check only private ID lists. Return no IDs, task paths or payloads."""
+    ids = read_manifest(manifest_path, holdout=True)
+    records = []
+    for path in exclusions:
+        raw = path.read_bytes()
+        previous = json.loads(raw)
+        distinct_ids(previous)
+        if any(map(reserved, previous)):
+            raise ValueError("Exclusion list overlaps the reserved set")
+        records.append(dict(count=len(previous), sha256=sha256(raw).hexdigest()))
+    return dict(dataset=DATASET, revision=REVISION, manifest_sha256=HOLDOUT_SHA256,
+                reserved_count=len(ids), practice_count=len(PRACTICE), exclusions=records)
 
 
 def explicit_tasks(slugs, metadata, indexed, holdout=False):
-    if len(set(slugs)) != len(slugs) or not slugs:
-        raise ValueError("Expected distinct task IDs")
+    validate_ids(slugs, holdout=holdout)
     lookup = {p["paper_id"]: p for p in metadata}
     tasks = []
     for slug in slugs:
-        if reserved(slug) and not holdout:
-            raise ValueError("Reserved task requires --holdout")
-        if not slug.isascii() or not slug.isalnum() or slug in PRACTICE or slug not in lookup:
+        if slug not in lookup:
             raise ValueError("Unknown or excluded task ID")
         if any(f"tasks/{slug}/{name}" not in indexed for name in FILES):
             raise ValueError(f"Missing task files for {slug}")
@@ -183,8 +229,7 @@ def choose(metadata, indexed, objectives):
 
 def prepare_task(paper, target, *, holdout=False):
     slug = paper["paper_id"]
-    if not slug.isascii() or not slug.isalnum() or (reserved(slug) and not holdout):
-        raise ValueError("Invalid ID or reserved task without --holdout")
+    validate_ids([slug], holdout=holdout)
     contents = {}
     hashes = {}
     for relative in FILES:
@@ -229,17 +274,15 @@ def main():
     parser.add_argument("--holdout", action="store_true", help="Permit explicit reserved tasks after freeze")
     args = parser.parse_args()
     ids = args.task
-    if args.manifest:
-        raw = args.manifest.read_bytes()
-        ids = json.loads(raw)
-        if not isinstance(ids, list) or not ids or not all(isinstance(x, str) for x in ids):
-            parser.error("A manifest must contain a nonempty list of task IDs")
-        if any(map(reserved, ids)) and sha256(raw).hexdigest() != HOLDOUT_SHA256:
-            parser.error("Private hold-out manifest hash mismatch")
-    if ids and any(map(reserved, ids)) and not args.holdout:
-        parser.error("Reserved task requires --holdout")
-    if args.holdout and not ids:
-        parser.error("--holdout requires --manifest or --task")
+    try:
+        if args.manifest:
+            ids = read_manifest(args.manifest, holdout=args.holdout)
+        elif ids:
+            validate_ids(ids, holdout=args.holdout)
+        elif args.holdout:
+            parser.error("--holdout requires --manifest or --task")
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
     if not 1 <= args.jobs <= 8:
         parser.error("--jobs must be between 1 and 8")
     index = json.loads(args.index.read_bytes())
@@ -248,14 +291,18 @@ def main():
     indexed = {entry["rfilename"] for entry in index["siblings"]}
     if not {PAPER_META, REFERENCE_CSV} <= indexed:
         parser.error("Pinned index lacks required metadata")
-    args.output.mkdir(exist_ok=args.resume, parents=True)
     raw_metadata = fetch(PAPER_META)
     raw_objectives = fetch(REFERENCE_CSV)
     objectives = references(raw_objectives)
     if ids:
         tasks = explicit_tasks(ids, json.loads(raw_metadata), indexed, args.holdout)
+        if args.holdout and any(p.get("direction") not in ("min", "max")
+                                or set(objectives.get(p["paper_id"], {})) != set(INSTANCES.values())
+                                for p in tasks):
+            parser.error("Reserved tasks need an objective direction and all reference values")
     else:
         tasks = choose(json.loads(raw_metadata), indexed, objectives)
+    args.output.mkdir(exist_ok=args.resume, parents=True)
     catalog = dict(dataset=DATASET, revision=REVISION, license="CC BY 4.0", tasks={})
     provenance = dict(source=BASE, metadata_sha256=sha256(raw_metadata).hexdigest(),
                       references_csv_gz_sha256=sha256(raw_objectives).hexdigest(),

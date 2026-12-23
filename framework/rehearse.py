@@ -34,9 +34,12 @@ def selection(work, catalog, task_count=24, per_category=4, class_count=5, insta
         import sample
         expected = 30 if slate == "holdout" else 15
         workflow.require(task_count == expected and len(tasks) == expected, "Incorrect slate size")
-        workflow.require(all(item["benchmark_id"] == slug and slug not in sample.PRACTICE
-                             and sample.reserved(slug) == (slate == "holdout")
-                             for slug, item in tasks.items()), "Slate contains an ineligible benchmark ID")
+        held = slate == "holdout"
+        if held:
+            workflow.require(catalog["revision"] == sample.REVISION, "Holdout requires the pinned benchmark revision")
+        sample.validate_ids(list(tasks), holdout=held, complete=held)
+        workflow.require(all(item["benchmark_id"] == slug for slug, item in tasks.items()),
+                         "Slate benchmark IDs must match their workspace slugs")
     categories = Counter(item["category"] for item in tasks.values())
     formulations = Counter(item["formulation"] for item in tasks.values())
     workflow.require(all(key for key in categories | formulations),
@@ -56,6 +59,9 @@ def selection(work, catalog, task_count=24, per_category=4, class_count=5, insta
         assets = item.get("checker_assets", [])
         workflow.require(len(names) == len(set(names)) == instance_count and set(names) == set(references),
                          f"{slug}: incomplete instance/reference coverage")
+        if slate == "holdout":
+            workflow.require(set(names) == set(sample.INSTANCES.values()),
+                             f"{slug}: holdout requires all six published instance filenames")
         workflow.require(checker and task["objective"] in ("minimize", "maximize"),
                          f"{slug}: published checker and objective sense required")
         for asset in assets:
