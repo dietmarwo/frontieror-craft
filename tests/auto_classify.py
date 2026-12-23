@@ -75,6 +75,24 @@ class ClassifierTests(unittest.TestCase):
                 self.assertTrue(any(row["signal"] == signal for row in profile["evidence"]))
                 self.assertTrue(specialist_only.isdisjoint(profile["features"]))
 
+    def test_station_and_cycle_wording_keeps_other_scheduling_models(self):
+        for statement, model in (
+                ("Flexible job shop. Each operation may run on any of its eligible machines. Processing times are "
+                 "integers. Minimize the makespan. {}", "flexible-job-shop"),
+                ("Job shop scheduling with integer processing times in a fixed order. Minimize total weighted "
+                 "tardiness. {}", "fixed-job-shop"),
+                ("Permutation flow shop. Processing times are integers. Minimize the makespan. {}",
+                 "permutation-flow-shop"),
+                ("Schedule jobs on identical parallel machines to minimize total weighted completion time. Processing "
+                 "times are integers. {}", "parallel-completion")):
+            for addition in ("", "Machines are grouped at stations in order to shorten transport.",
+                             "All jobs visit the stations in order.", "Jobs pass the stations in sequence.",
+                             "The plant repeats its plan with a given cycle time."):
+                with self.subTest(model=model, addition=addition):
+                    profile = classify({"statement": statement.format(addition)}, [], "")
+                    plan = select(profile, ["ortools==9.15.6755", "scheduling-craft==0.5.0"], 60)
+                    self.assertIn(model, {row["id"] for row in (plan["primary"], *plan["alternatives"])})
+
     def test_station_and_hospital_assignment_without_scheduling_structure(self):
         statements = (
             "Find a one-to-one assignment of workers to workstations arranged in series. Minimize travel costs.",

@@ -2,7 +2,9 @@
 
 ORDERED_STATIONS = (r"ordered (?:assembly )?(?:work ?)?stations?|assembly line (?:work ?)?stations?"
                     r"|(?:work ?)?stations? (?:are )?(?:arranged |placed |numbered )?"
-                    r"(?:in (?:a )?(?:series|sequence|line(?: order)?)|in order)")
+                    r"(?:in (?:a )?(?:series|sequence|line(?: order)?)|in order(?! (?:to|that)\b))")
+# Jobs of a flow shop also visit stations in sequence. Only a line balance limits the load of each station.
+STATION_LOADS = r"assembly line|cycle times?|takt times?|idle (?:times?|capacity)|(?:station|workstation) loads?"
 FIXED_CYCLE_TIME = r"(?:fixed|common|given|specified) (?:line )?cycle times?"
 WORST_CASE_STATION_IDLE = r"worst case (?:(?:work ?)?station )?idle times?"
 
@@ -73,9 +75,13 @@ SCHEDULING_FEATURES = {
     "peak_demand_cost": ((r"(?:cost|charge|pay(?:ing)?) (?:for|per) (?:the )?peak (?:concurrent |resource )?(?:loads?|demand|use)|peak concurrent load costs?|peak resource costs?",),),
     "signed_start_lags": ((r"signed (?:start |time )?lags?|negative (?:start |time )?lags?|minimum and maximum (?:start |time )?lags?",),),
     "period_bins": ((r"capacitated bins? (?:in|by|per) (?:each |a )?period|bin period pairs?|bin packing by period",),),
-    "ordered_stations": ((ORDERED_STATIONS + r"|stations? by line order",),),
+    "ordered_stations": (
+        (r"ordered (?:assembly )?(?:work ?)?stations?|(?:work ?)?stations? (?:in|by) line order"
+         r"|assembly line (?:work ?)?stations?",),
+        (ORDERED_STATIONS, STATION_LOADS),
+    ),
     "fixed_station_count": ((r"(?:fixed|specified) (?:(?:work ?)?station count|number of (?:ordered )?(?:work ?)?stations)",),),
-    "fixed_cycle_time": ((FIXED_CYCLE_TIME,),),
+    "fixed_cycle_time": ((FIXED_CYCLE_TIME, r"(?:work ?)?stations?|assembly line"),),
     "station_idle_objective": (
         (r"(?:largest|max(?:imum)?|worst) (?:(?:work ?)?station )?idle time|smallest station load",),
         (WORST_CASE_STATION_IDLE, FIXED_CYCLE_TIME),
