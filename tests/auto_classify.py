@@ -103,6 +103,7 @@ class ClassifierTests(unittest.TestCase):
                 "It is neither a monotone nor a submodular function.",
                 "Unlike a submodular function, the value has complements.",
                 "Compared with a submodular function, the value is simple.",
+                "As opposed to a submodular function, the value is a plain sum.",
             )),
             ("inventory", "maritime_inventory_routing", voyages, (
                 "Choose the quantities for the given voyage plans that are loaded or discharged.",
@@ -117,6 +118,9 @@ class ClassifierTests(unittest.TestCase):
             ("scheduling", "resource_provisioning", project, (
                 "In contrast to the resource investment problem, capacities are not decisions.",
                 "Unlike the well-known resource investment problem, capacities are given.",
+                "Unlike in the resource investment problem, capacities are given.",
+                "The model differs from the well-known classical related resource investment problem.",
+                "The resource investment problem is not considered here.",
                 "The resource investment problem is a different model.",
                 "This is not a resource availability cost problem.",
             )),
@@ -163,6 +167,7 @@ class ClassifierTests(unittest.TestCase):
             ("Maximize a monotone non-decreasing submodular function." + choice, "submodular_selection"),
             ("Maximize a not necessarily monotone submodular function." + choice, "submodular_selection"),
             ("The submodular function is not necessarily monotone." + choice, "submodular_selection"),
+            ("This model is a special case of submodular maximization." + choice, "submodular_selection"),
             ("Rather than additive, the submodular function rewards diversity." + choice, "submodular_selection"),
             ("Unlike RCPSP, the resource investment problem treats capacities as decisions." + project, "resource_provisioning"),
             ("The resource investment problem is not easy." + project, "resource_provisioning"),

@@ -421,14 +421,15 @@ NEGATION = re.compile(
     r"\b(?:no(?! longer| more than| limit)|without|ignore[sd]?|(?:is|are|do|does|will|must|need) not) "
     r"(?:any |the )?(?:(?!and |or |but |instead |with )[a-z]+ ){0,3}$"
 )
-# These names occur in texts that only set a problem apart from them. Only articles and
-# a few adjectives may follow the contrast, so "non-negative submodular" stays a submodular task.
+# These names occur in texts that only set a problem apart from them. Besides the general
+# negation, only articles and a few adjectives may stand between the contrast and the name,
+# so "non-negative submodular" stays a submodular task.
 CONTRASTED = re.compile(
-    NEGATION.pattern + r"|\bnon $|\b(?:not|unlike|contrast (?:to|with)|compared (?:to|with)|instead of|(?:rather|other) than|neither|nor"
-    r"|(?:differs?|different) from|special case of) (?:(?:a|an|the|be|necessarily|well|known|classical?|standard|usual|related) ){0,4}$"
+    NEGATION.pattern + r"|\bnon $|\b(?:not|unlike|contrast (?:to|with)|compared (?:to|with)|instead of|opposed to|(?:rather|other) than|neither|nor"
+    r"|(?:differs?|different) from) (?:(?:in|a|an|the|be|necessarily|well|known|classical?|standard|usual|related) ){0,5}$|\bspecial case of an? $"
 )
 CONTRASTED_TERMS = {NAMED_PROVISIONING[0], SUBMODULAR_SELECTION[0], NAMED_MARITIME[0]}
-POST_CONTRAST = re.compile(r"^ (?:is|are) (?:a |an )?(?:different|another|separate)\b")
+POST_CONTRAST = re.compile(r"^ (?:is|are) (?:a |an )?(?:different|another|separate|not (?:considered|addressed|modell?ed|studied|solved))\b")
 POST_NEGATION = re.compile(r"^ (?:is |are )?(?:not (?:required|allowed|present|used|supported)|excluded|ignored)\b")
 
 
@@ -776,7 +777,7 @@ def present(pattern, content):
     contrasted = pattern.pattern in CONTRASTED_PATTERNS
     before = CONTRASTED if contrasted else NEGATION
     for match in pattern.finditer(content):
-        prefix = content[max(0, match.start() - 40):match.start()]
+        prefix = content[max(0, match.start() - (80 if contrasted else 40)):match.start()]
         rest = content[match.end():]
         if (not before.search(prefix) and not POST_NEGATION.match(rest)
                 and not (contrasted and POST_CONTRAST.match(rest))):
@@ -1000,7 +1001,7 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     arc_witness = re.search(r"\b(?:arc flows?|flows? on|edge flows?|flow by|selected paths?|paths? used)\b",
                             content["output_schema"])
     # Submodularity describes the value of a set. Where the text also gives the structure of
-    # a schedule or a location model, that structure decides. One clue is not enough,
+    # another family, such as a schedule or a location model, that structure decides. One clue is not enough,
     # because it can be the setting of the choice or one kind of value.
     submodular = [row for row in evidence if row["signal"] == "submodular cardinality selection"]
     if submodular and any(score >= 16 and family not in GENERIC | {"knapsack"} for family, score in scores.items()):
