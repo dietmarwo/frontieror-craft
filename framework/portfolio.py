@@ -89,6 +89,11 @@ PYTHON = {
     'integer': ('Constraint propagation and bounded feasibility search',
                 'Propagate bounds, branch on constrained choices and repair violated rows. Verify integrality '
                 'and every row before publishing a complete assignment.'),
+    'adaptive_policy': ('Observation tree construction and subtree repair',
+                        'Group scenarios by observed history. Each group must agree on the next action, '
+                        'including a decision to stop. Start with a common feasible action if one exists. '
+                        'Split only on observed outcomes. Check path budgets, resources shared across '
+                        'branches and the complete risk objective after every subtree change.'),
     'unknown': ('Schema-driven construction and bounded repair',
                 'Derive decisions and feasibility rules from the statement, schemas and checker. Build a complete '
                 'witness before designing local moves or choosing a specialized model.'),
@@ -719,6 +724,19 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
     short = seconds <= SHORT_LIMIT
 
     method, floor = PYTHON['unknown' if uncertain else family]
+    if not uncertain:
+        if family == 'graph' and 'cycle_chain_packing' in features:
+            floor += (' Build directed cycles and chains from eligible starts. Enforce global vertex '
+                      'disjointness, length limits and quotas when exchanging whole paths.')
+        if family == 'scheduling' and 'checkpointed_jobs' in features:
+            floor += (' Map both sides of each checkpoint. Reserve transfer windows separately and '
+                      'check concurrent loads, release times and deadlines after reinsertion.')
+        if family == 'scheduling' and 'charging_duties' in features:
+            floor += (' Link trips using feasible deadheads. Replay energy chronologically and reserve '
+                      'charger capacity across all duties before accepting a move.')
+        if family == 'scheduling' and 'batch_processing' in features:
+            floor += (' Track each batch membership, resource occupation and capacity. For repeated visits '
+                      'preserve the visit order and check eligibility anew on every pass.')
     dispatch = next((feature for feature, guide in DISPATCH_GUIDANCE.items()
                      if not uncertain and family == guide[0] and feature in features), None)
     if dispatch:

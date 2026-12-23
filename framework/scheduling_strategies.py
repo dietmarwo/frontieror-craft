@@ -194,7 +194,7 @@ STRATEGIES = (
     SchedulingStrategy(
         "batch-machines", "scheduling", "Parallel capacitated batches with sum of completion times",
         ("batch_machines", "simultaneous_batch", "total_completion"),
-        ("parallel_machines", "identical_job_machines", "release_dates", "voluntary_idle"),
+        ("parallel_machines", "identical_job_machines", "release_dates", "voluntary_idle", "batch_processing"),
         "Use scheduling_craft.parallel.Batch with identical capacities and one ordered batch sequence per machine. "
         "Preserve batch starts and zero-based job positions. Check that each job runs once, batch sizes fit and "
         "starts respect all releases and earlier batches. Recompute each job's completion from its batch's "

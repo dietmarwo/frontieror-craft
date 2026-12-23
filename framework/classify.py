@@ -28,6 +28,24 @@ COLOUR_COUNT = (r"(?:minimi[sz]e|minimi[sz]ing|fewest|smallest|minimum|least|as 
                 r"|num colou?rs|colou?r count|(?:determine|compute|find|minimi[sz]e) (?:the )?chromatic number"
                 r"|minimum (?:vertex |graph |node )?colou?ring|optimal (?:proper )?(?:vertex |graph |node )?colou?ring")
 
+ITEM_SELECTION = (r"(?:choos(?:e|ing)|select(?:ed|ing)?) (?:the |a |which )?(?:(?:subset|set) of )?items?"
+                  r"|(?:chosen|selected) items?|subset of items"
+                  r"|(?:pick|pack|take|include) (?:the |which |some |a subset of )?items?"
+                  r"|items? to (?:pack|take|include|pick|choose|select)")
+ITEM_VALUE = r"(?<!objective )(?<!expected )(?<!reference )(?<!baseline )values?|profits?|rewards?"
+TIMED_LOTS = (r"batch(?:es)?|(?<!a )lots?(?! of)", r"furnaces?|ovens?|machines?|reactors?|workcenters?|work centers?",
+              r"start(?:s| time| times)?|durations?|processing times?|schedul\w*")
+
+STAGED_JOBS = (r"jobs?|tasks?", r"stages?", r"checkpoints?|preemptions?", r"start (?:slots?|times?)",
+               r"capacity|resources?", r"deadlines?|release")
+VEHICLE_DUTIES = (r"trips?", r"deadheads?|deadheading", r"charg(?:ing|ers?)", r"buses|vehicles?|trains?",
+                  r"departure times?|slots?|timetable")
+CYCLE_CHAINS = (r"vertex disjoint cycles?", r"chains?|paths?", r"directed arcs?|directed edges?|arcs?")
+OBSERVATION_POLICY = (r"policy|decision tree", r"scenarios?", r"tests?|inspections?|observations?",
+                      r"same (?:observation |observed )?histor(?:y|ies)|indistinguishable scenarios",
+                      r"next (?:decision|action|test)|must (?:agree|coincide)")
+
+
 # Each signal has a strength and one or more required terms. A signal counts once
 # per source, regardless of the number of matching words, keys, or instances.
 FAMILIES = {
@@ -36,6 +54,8 @@ FAMILIES = {
         ("routes and transport", 3, r"routes?|tours?", r"depots?|vehicles?|fleets?|travel(?:ling)?"),
         ("depot and travel", 2, r"depots?", r"travel (?:times?|distances?)|distance matrix|route (?:length|duration)"),
         ("visit sequence", 2, r"visits?|visited|serve[sd]?", r"stops?|customers?|cities|depots?", r"travel|tours?|routes?"),
+        ("freight movements on roads", 3, r"trucks?|vehicles?", r"shipments?|cargo|freight",
+         r"roads?|road segments?", r"travers\w*|departure times?|truck (?:depart\w*|movements?)"),
     ),
     "scheduling": (
         ("named scheduling model", 3, r"job shop|flow shop|open shop|parallel machines?|project schedul\w+|rcpsp|shift roster\w*|nurse (?:rostering|scheduling|roster)|unit commitment|timetabling|crew rostering"),
@@ -48,6 +68,15 @@ FAMILIES = {
         ("workforce resource scheduling", 3, r"workforce|staff(?:ing)?|employees?|technicians?|nurses?|drivers?|workers?",
          r"shifts?|work periods?|work hours|working hours|availability|time slots?|duty periods?|work patterns?|rosters?"),
         ("pre-enumerated duties", 2, r"(?:driver|crew|staff) duties|duty (?:pool|patterns?|proposals?|columns?)", r"select\w*|choos\w*|available|enumerat\w*|supplied|candidates?|cover\w*"),
+        ("checkpointed jobs", 3, *STAGED_JOBS),
+        ("vehicle duties with charging", 3, *VEHICLE_DUTIES),
+        ("timed batch processing", 3, *TIMED_LOTS),
+        ("room and case timing", 3, r"cases?|operations?|procedures?", r"rooms?|wards?",
+         r"planned starts?|start times?|room overtime|operating durations?", r"schedul\w*|assign\w*"),
+        ("resource activity sequencing", 3, r"activities|operations?|tasks?",
+         r"sorted by (?:their )?start times?|sort (?:[a-z]+ ){0,5}activit(?:y|ies) by start times?|no overlaps?|must not overlap",
+         r"spacecraft|satellites?|equipment|machines?|processors?|workers?|resources?",
+         r"start(?:s| time| times)?|durations?"),
     ),
     "network_design": (
         ("named network design model", 4, r"network design|fixed charge (?:network|flow)|survivable network"),
@@ -56,7 +85,7 @@ FAMILIES = {
     ),
     "network_flow": (
         ("named flow model", 3, r"(?:multi ?)?commodity flow|network flow|min(?:imum)? cost flow|max(?:imum)? flow|flow conservation|transshipment"),
-        ("commodities on arcs", 3, r"commodit(?:y|ies)|shipments?|flow", r"arcs?|links?", r"capacit(?:y|ies)|paths?|balances?"),
+        ("commodities on arcs", 3, r"commodit(?:y|ies)|shipments?|flows?", r"arcs?|links?", r"capacit(?:y|ies)|capacitated|paths?|balances?"),
         ("origin and destination flow", 2, r"origins?|sources?", r"destinations?|sinks?", r"commodit(?:y|ies)|flows?|arc capacit(?:y|ies)"),
     ),
     "facility_location": (
@@ -65,7 +94,7 @@ FAMILIES = {
         ("facilities serving demand", 2, r"facilit(?:y|ies)|warehouses?|plants?", r"customers?|demand|shipments?|shipping costs?", r"open|closed|fixed costs?|locations?|assignments?"),
         ("site selection", 3, r"(?:selected|chosen|installed|built|opened|open) (?:stations?|sites?|facilities|hubs?|warehouses?|plants?)|selected to host"),
         ("hub or station siting", 3, r"hubs?|(?:service|charging|refuel(?:ing|ling)?|fuel|recharge) stations?",
-         r"candidate sites?|hub locations?|sit(?:e|es|ing)|install\w*|establish\w*|locate|locating|open\w*|build\w*|placement|decide where"),
+         r"candidate sites?|hub locations?|sit(?:e|es|ing)|install\w*|establish\w*|locate|locating|(?<!half )open\w*|build\w*|placement|decide where"),
     ),
     "exact_cover": (
         ("named cover model", 3, r"exact cover|set partitioning"),
@@ -83,10 +112,14 @@ FAMILIES = {
     ),
     "knapsack": (
         ("named knapsack model", 3, r"knapsack"),
-        ("value under weight limit", 3, r"weights?|sizes?", r"values?|profits?|rewards?", r"capacit(?:y|ies)|weight limits?|weight budgets?"),
-        ("chosen items", 2, r"choos(?:e|ing)|select(?:ed|ion)?", r"items?", r"weights?|profits?|values?"),
+        ("value under weight limit", 3, r"weights?|sizes?", ITEM_VALUE, r"capacit(?:y|ies)|weight limits?|weight budgets?"),
+        ("chosen items", 2, ITEM_SELECTION, rf"weights?|{ITEM_VALUE}"),
+    ),
+    "adaptive_policy": (
+        ("decisions conditioned on observations", 3, *OBSERVATION_POLICY),
     ),
     "graph": (
+        ("disjoint cycles and chains", 3, *CYCLE_CHAINS),
         ("named graph model", 3, r"cliques?|vertex cover|independent set|graph colou?ring|steiner tree|spanning tree|max(?:imum)? cut|shortest path|dominating set"),
         ("colouring model", 3, COLOURING_FAMILY),
         ("colour witness", 2, r"(?:vertex|node) colou?rs?|colou?rs? (?:index |indices |labels? )?(?:of|for) (?:each |every |the |all )?(?:vertex|vertices|node|nodes)"),
@@ -152,6 +185,26 @@ FEATURES = {
 
 # Alternatives describe the same decision structure in prose or data fields.
 STRUCTURAL_FEATURES = {
+    "checkpointed_jobs": (STAGED_JOBS,),
+    "charging_duties": (VEHICLE_DUTIES,),
+    "cycle_chain_packing": (CYCLE_CHAINS,),
+    "batch_processing": (
+        (r"batch processing|batch machines?|batch furnaces?|batch ovens?|batch reactors?|parallel batch",),
+        (*TIMED_LOTS, r"batch capacit(?:y|ies)|schedul\w* batches|share a recipe|lots? (?:per|in a) batch"),
+    ),
+    "reentrant_processing": (
+        (r"re ?entrant (?:processing|manufacturing|flow shop|job shop|scheduling|routes?)",),
+        (r"same (?:furnaces?|ovens?|machines?|resources?) (?:serve|process|handle|are used for) (?:both|multiple|repeated) (?:visits?|passes?|stages?)",),
+    ),
+    "buffered_activities": (
+        (r"buffer(?:ed|ing)?|storage", r"add(?:ed|s)? (?:its )?data|data (?:produced|generated)",
+         r"transmi\w*|downlinks?", r"at (?:contact |activity |operation )?completion|at the end"),
+    ),
+    "time_dependent_travel": (
+        (r"time dependent (?:travel|traversal|journey) times?",),
+        (r"(?:truck|vehicle) (?:depart\w*|departure)|departure times?", r"traversal (?:intervals?|times?)|travel times?",
+         r"road closures?|roads? (?:are closed|have closures?)|closure intervals?|slowdowns?|slowdown start"),
+    ),
     "robust_capacity": (
         (r"robust (?:vehicle |route )?(?:capacity|load)(?: constraints?)?",),
         (r"(?:worst case|maximum possible) (?:route |vehicle )?(?:demands?|loads?)", r"capacit(?:y|ies)"),
@@ -510,6 +563,7 @@ FAMILY_RULES = {
     family: [(signal, strength, patterns(terms)) for signal, strength, *terms in rules]
     for family, rules in FAMILIES.items()
 }
+KNAPSACK_CONTEXT = patterns((rf"knapsack|{ITEM_SELECTION}",))[0]
 
 # Time windows and stochastic data can each be expressed directly or by paired fields.
 FEATURE_RULES = {name: (patterns(terms),) for name, terms in FEATURES.items()}
@@ -726,12 +780,18 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
 
     evidence = []
     scores = {}
+    # Storage limits and weighted objective values are common across families.
+    # Before using generic weight and value clues, require a public item decision.
+    knapsack_context = any(present(KNAPSACK_CONTEXT, content[source])
+                           for source in ("statement", "output_schema"))
     for family, rules in FAMILY_RULES.items():
         score = 0
         for source, sample in content.items():
             if family == "scheduling" and source in structured_sources:
                 continue
             for signal, strength, terms in rules:
+                if family == "knapsack" and signal != "named knapsack model" and not knapsack_context:
+                    continue
                 if all(present(term, sample) for term in terms):
                     weight = strength * SOURCE_WEIGHTS[source]
                     evidence.append({"family": family, "source": source, "signal": signal, "weight": weight})

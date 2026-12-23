@@ -136,6 +136,18 @@ For a 60-second test with 12 cases, one paired panel costs up to 24 solver-minut
 | Validation | Which generator assumptions, scales, failures and timing patterns are missing? |
 | Skeptic | What alternative explanation would make the apparent gain disappear? |
 
+### Trace the last useful improvement
+
+When the solver stops early, record the exit reason, the number of accepted moves and the time of the last checked improvement for each phase. Record the objective entering and leaving the phase. Compare three runs on the same inputs and budget where practical.
+
+1. Run the initial construction and its cheap repairs alone.
+2. Allow the expensive phase to continue beyond its old iteration cap, subject to the same wall deadline.
+3. Restart or change neighborhoods after stagnation, retaining a checked incumbent across attempts.
+
+Count only improvements that survive the independent checker. A large number of expansions with an unchanged objective calls for an ablation. If the last improvement occurs near the old cap, test a longer run before replacing the method.
+
+For a native call that can overrun its time limit, measure the entire process through output and exit. On systems allowing a supervised child, keep the last checked solution outside the native call. Test a stalled solve, a crash after a checkpoint and a crash before any checkpoint. Verify that the supervisor reaps the child, retains the better valid solution and leaves enough time to publish. Repeat at short budgets to measure startup costs.
+
 ## 5. Design the panels before comparing
 
 Choose at least two genuinely different families. Vary scale, structural density, constraint tightness, data dependence and search regime. Include a small exact oracle, public cases where permitted, stress tests and legacy cases known to favor the incumbent. Distinguish originals from generated and matched reconstructions. Never infer private input contents from a score.
