@@ -82,7 +82,8 @@ class Recommend(unittest.TestCase):
         self.assertTrue(evidence["repeat"]["previous_upload"]["solver_unchanged"])
 
     def test_changed_solver_needs_the_audit_despite_a_previous_upload(self):
-        self.pack(self.previous, {"repeat": "print('original')"})
+        # The earlier archive holds the current bytes too, but for another problem.
+        self.pack(self.previous, {"repeat": "print('original')", "other": "pass"})
         repeat = self.selected["problems"]["repeat"]
         repeat["previous_upload"]["archive_sha256"] = flow.sha(self.previous)
         flow.save(self.plan, self.selected)
