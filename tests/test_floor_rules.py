@@ -207,6 +207,75 @@ class Failures(Temporary):
         errors = self.repair(module)
         self.assertEqual(set(errors), {"exit code 1, solver raised KeyError at module line 2"})
 
+    def test_improve_past_the_deadline(self):
+        module = ALGORITHM.replace('    prove("The only permitted answer has the input value.")', "    while True:\n        pass")
+        [error] = self.repair(module)
+        self.assertEqual(error, "improve or its process was still running at the final deadline of the 10 s run and was"
+                                " killed. floor had published an answer. Look for a loop or a library call which runs past the deadline,"
+                                " or for a thread or an executor which was left running")
+
+    def test_forced_stops_are_named(self):
+        def reason(*events):
+            log = "\n".join(json.dumps(e) for e in events)
+            return workflow.runtime_report(log, 60, 55.8)["reason"]
+        stop = dict(event="deadline", code=-9, floor_only=False, published=True, remaining_pids=[])
+        plain = "abnormal worker exit or recovery"
+        self.assertEqual(reason(stop), plain + ", stopped at the deadline")
+        self.assertEqual(reason({**stop, "event": "memory"}), plain + ", stopped at the memory limit")
+        self.assertEqual(reason({**stop, "event": "orphan", "code": 0}), plain + ", child process left running")
+        # Before a first answer, in a recovery run of floor or in the worker's own note, improve is not the cause.
+        for other in ({**stop, "published": False}, {**stop, "floor_only": True}, {**stop, "event": "reserve_floor"},
+                      {**stop, "event": "orphan", "code": -6},
+                      dict(event="deadline", objective=1, count=2)):
+            self.assertEqual(reason(other), plain, other)
+        crash = dict(event="child_exit", code=1, floor_only=False, published=True, remaining_pids=[])
+        self.assertEqual(reason(dict(event="deadline", objective=1, count=2), crash), plain)
+
+    def test_time_and_memory_messages(self):
+        for reason, message in (
+                ("abnormal worker exit or recovery", "The solver process ended with an error or needed a second floor run"),
+                ("abnormal worker exit or recovery, stopped at the deadline",
+                 "improve or its process was still running at the final deadline of the 300 s run and was killed. floor had"
+                 " published an answer. Look for a loop or a library call which runs past the deadline, or for a thread or an executor"
+                 " which was left running"),
+                ("abnormal worker exit or recovery, stopped at the memory limit",
+                 "The solver reached the memory limit of the 300 s run and was killed. floor had published an answer"),
+                ("abnormal worker exit or recovery, child process left running",
+                 "The solver ended but left a process running in the 300 s run. Kill and wait for every child."
+                 " multiprocessing with spawn or forkserver and shared_memory leave a helper process. Use subprocess"),
+                ("worker or process exceeded its safety budget",
+                 "The solver returned too late, after the deadline of the 300 s run")):
+            row = dict(phase="full", instance="b.json", error=f"toy/b.json/300s/candidate: {reason}")
+            self.assertEqual(requests_auto._diagnostics(automation.feedback([row]), ["a.json", "b.json"]),
+                             [dict(error=message, phase="full", instance_number=2)])
+
+    def test_a_child_left_running(self):
+        module = ALGORITHM.replace('    prove("The only permitted answer has the input value.")',
+                                   "    import subprocess\n    subprocess.Popen(['sleep', '60'])\n    return 'exhausted'")
+        [error] = self.repair(module)
+        self.assertIn("The solver ended but left a process running in the 10 s run. Kill and wait for every child.", error)
+        # A child which is killed and waited for passes, as the request advises.
+        self.assertEqual(self.repair(module.replace("subprocess.Popen(['sleep', '60'])",
+                                                    "child = subprocess.Popen(['sleep', '60']); child.kill(); child.wait()")), [])
+
+    def test_the_limit_comes_from_the_label_of_the_trial(self):
+        for label, expected in (("toy/b.json/2.65s/floor", " of the 2.65 s run"), ("toy/10s/60s/full", " of the 60 s run"),
+                                ("toy/b.json", "")):
+            [item] = requests_auto._diagnostics([dict(error=f"{label}: worker or process exceeded its safety budget")], [])
+            self.assertEqual(item["error"], "The solver returned too late, after the deadline" + expected)
+
+    def test_syntax_error_names_type_and_line(self):
+        for old, new, where in (("    pass\n", "    pass\n      x = 1\n", ": IndentationError at line 6"),
+                                ("    pass\n", "    x = (secret_4711\n", ": SyntaxError at line 5"),
+                                ("    pass\n", "    return '\ud800'\n", "")):
+            source = ("def floor(instance):\n    return {}\n\ndef improve(instance, start, deadline, publish):\n"
+                      "    pass\n").replace(old, new)
+            with self.assertRaises(ValueError) as caught:
+                requests_auto.validate_source(source)
+            row = dict(phase="source", error=str(caught.exception))
+            self.assertEqual(requests_auto._diagnostics([row], []),
+                             [dict(error="Invalid Python source" + where, phase="source")])
+
     def test_only_the_last_exception_of_the_module(self):
         frame = '  File "<generated solver>", line {}, in floor\n    x\n'
         head = "Traceback (most recent call last):\n"
@@ -271,7 +340,7 @@ class TryModule(Temporary):
     def test_source_rules_of_a_recorded_reply(self):
         for module, message in ((ALGORITHM.replace("publish):", "publish, extra=None):"), "Expected improve"),
                                 (ALGORITHM + "\ndef floor(instance):\n    pass\n", "Expected one top-level"),
-                                ("publish({})\n", "Expected one top-level"), ("def floor(:\n", "Invalid Python source")):
+                                ("publish({})\n", "Expected one top-level"), ("def floor(:\n", "Invalid Python source: SyntaxError at line 1")):
             self.assertIn(message, self.command(module, expected=2)[1])
         unused = ALGORITHM + "\nif not True:\n    import pytest\n"
         self.command(unused)

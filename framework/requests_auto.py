@@ -67,6 +67,15 @@ MODULE_POLICY = (
     " fails the run. Compute objective_value exactly as the checker does, in the same order of summation,"
     " because any difference costs a second checker run. No exception in improve may end the process."
 )
+# Measured on 22 December with highspy 1.15.1 and scipy 1.18.1: still in presolve after 120 s with a 20 s limit.
+# Without presolve the same model was solved in 2 s.
+HIGHS_POLICY = (
+    " A HiGHS time limit does not bound presolve, also through SciPy: with a limit of 20 s, a set-partitioning"
+    " model of 13,000 integer columns and 830,000 nonzeros was still running after 120 s. Python cannot interrupt"
+    " such a call, and an improve which returns late fails the run. Solve an integer model with thousands of"
+    " columns with presolve switched off, or in a child started with subprocess which improve kills and waits for"
+    " before deadline. Avoid multiprocessing: except with fork it leaves a helper process, which fails the run."
+)
 SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY + IMPORT_POLICY
 
 SYSTEM = """Write a complete Python 3.12 solver module. Return only raw Python source,
@@ -133,15 +142,31 @@ def _diagnostics(feedback, instances):
             r"independent checker rejected output|checker rejected candidate|"
             r"checker supplied no finite objective|late, orphaned or missing solution|"
             r"invalid objective|modified input|timeout after \d+(?:\.\d+)? s|"
-            r"Undeclared dependency|Solver must be standalone|exit code -?\d+|Invalid Python source|invalid syntax|JSONDecodeError|"
+            r"Undeclared dependency|Solver must be standalone|exit code -?\d+|"
+            r"Invalid Python source(?:: [A-Za-z]{1,40} at line \d+)?|invalid syntax|JSONDecodeError|"
             r"SyntaxError|IndentationError|Expected one top-level synchronous (?:floor|improve) function|"
-            r"abnormal worker exit or recovery|"
+            r"abnormal worker exit or recovery(?:, (?:stopped at the (?:deadline|memory limit)|child process left running))?|"
+            r"worker or process exceeded its safety budget|"
             r"Expected floor\(instance\)|Expected improve\(instance, start, deadline, publish\)",
             first,
         )
         error = recognized.group() if recognized else "Local validation failed"
+        # The label of a trial names its limit. No measured time enters the request.
+        limit = re.search(r"/(\d+(?:\.\d+)?)s/(?:floor|full|candidate)\b", first)
+        run = f" of the {limit.group(1)} s run" if limit else ""
         if error == "abnormal worker exit or recovery":
             error = "The solver process ended with an error or needed a second floor run"
+        elif error.endswith("stopped at the deadline"):
+            error = (f"improve or its process was still running at the final deadline{run} and was killed. floor had"
+                     " published an answer. Look for a loop or a library call which runs past the deadline, or for a thread or an"
+                     " executor which was left running")
+        elif error.endswith("child process left running"):
+            error = (f"The solver ended but left a process running{run.replace(' of', ' in')}. Kill and wait for every child."
+                     " multiprocessing with spawn or forkserver and shared_memory leave a helper process. Use subprocess")
+        elif error.endswith("stopped at the memory limit"):
+            error = f"The solver reached the memory limit{run} and was killed. floor had published an answer"
+        elif error == "worker or process exceeded its safety budget":
+            error = f"The solver returned too late, after the deadline{run}"
         raised = re.search(r"solver raised [A-Za-z_][A-Za-z0-9_.]{0,60} at module line \d+", first)
         if raised:
             error += ", " + raised.group()
@@ -243,6 +268,8 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         if version == guide_policy.CURRENT:
             context["first_submission_checks"] = FIRST_SUBMISSION_CHECKS
             context["instruction"] += " Apply first_submission_checks." + PUBLIC_API_POLICY + IMPORT_POLICY
+            if {"highspy", "scipy"} & set(package_declarations(packages)):
+                context["instruction"] += HIGHS_POLICY
         context["instruction"] += capabilities.POLICY
         seconds = min(context["official_limits_s"], default=task["seconds"])
         if not legacy:
@@ -361,7 +388,9 @@ def validate_source(source: str) -> None:
         tree = ast.parse(source, filename="<reply source>")
         compile(tree, "<reply source>", "exec")
     except (SyntaxError, UnicodeError, ValueError) as error:
-        raise ValueError("Invalid Python source") from error
+        line = getattr(error, "lineno", None)
+        where = f": {type(error).__name__} at line {line}" if line else ""
+        raise ValueError(f"Invalid Python source{where}") from error
     capabilities.check_solver(tree)
     for name, expected in (
         ("floor", ["instance"]),

@@ -703,6 +703,10 @@ def assess(option, family, features, objective, declared, uncertain, contradicti
                 **({'unresolved_constraints': unresolved} if unresolved else {}))
 
 
+# These signals of the classifier hold for many scheduling, flow and storage tasks too.
+KNAPSACK_VOCABULARY = {'value under weight limit', 'chosen items'}
+
+
 def select(profile: dict, packages: list[str], seconds: float) -> dict:
     """Return an ordered portfolio with a dependency-free fallback and floor."""
     if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
@@ -742,6 +746,11 @@ def select(profile: dict, packages: list[str], seconds: float) -> dict:
     ]
     if uncertain:
         risks.append('The task family is uncertain. Review the formulation before selecting a specialized backend.')
+    signals = {row['signal'] for row in profile.get('evidence', ()) if row['family'] == 'knapsack'}
+    if not uncertain and family == 'knapsack' and signals and signals <= KNAPSACK_VOCABULARY:
+        risks.append('The label knapsack rests only on words such as weight, value, capacity and item, which many other '
+                     'tasks use. If the statement describes another problem, for example a schedule or a flow, ignore '
+                     'the label, the floor advice and the strategies.')
     if contradictions:
         risks.append('Resolve conflicting fleet, depot, service or travel-cost evidence against the checker.')
     audit = []

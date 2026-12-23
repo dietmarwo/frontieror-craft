@@ -174,6 +174,34 @@ class PortfolioTests(unittest.TestCase):
         malformed = classify({'input_schema': typed(data), 'output_schema': typed(result)}, [], '')
         self.assertNotIn('fixed_route_shuttle', malformed['features'])
 
+    def test_a_knapsack_label_by_vocabulary_is_marked(self):
+        data = [{'weights': [3, 2], 'values': [5, 8], 'capacity': 4}]
+        packages = ['numpy', 'highspy==1.15.1', 'lp-ip-craft==0.44.0']
+        for statement, marked in (
+                ('Schedule wafer lots with weights in furnaces of limited capacity and minimize the value lost.', True),
+                ('Select items with weights and values within the capacity.', True),
+                ('0-1 knapsack with weights, values and a capacity.', False),
+                ('Fit all pieces into the fewest bins of equal capacity.', False)):
+            profile = classify({'statement': statement}, data, '')
+            plan = select(profile, packages, 60)
+            notes = [risk for risk in plan['risks'] if 'label knapsack rests only on words' in risk]
+            self.assertEqual(len(notes), int(marked), statement)
+            # Only a risk is added. Family, strategies and floor advice of a genuine knapsack stay.
+            bare = select({key: value for key, value in profile.items() if key != 'evidence'}, packages, 60)
+            self.assertEqual({**plan, 'risks': [risk for risk in plan['risks'] if risk not in notes]}, bare)
+
+        # Weaker evidence for another family changes nothing. A family with low confidence has its own risk.
+        for statement, confidence, marked in (
+                ('Select items with weights and values within the capacity. Customers have demand from a warehouse with '
+                 'fixed costs.', 'high', 1),
+                ('Network design: decide which arcs to open and route commodity flows within arc capacity; weights and values.',
+                 'low', 0)):
+            profile = classify({'statement': statement}, data, '')
+            self.assertEqual((profile['family'], profile['confidence']), ('knapsack', confidence))
+            self.assertGreater(len(profile['scores']), 1)
+            risks = select(profile, packages, 60)['risks']
+            self.assertEqual(sum('label knapsack rests' in risk for risk in risks), marked)
+
     def test_dispatch_near_misses(self):
         statements = (
             'Deterministic inventory planning for perishable stock. Receive regular deliveries, '
