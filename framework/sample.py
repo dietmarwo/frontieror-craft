@@ -90,7 +90,7 @@ def validate_ids(slugs, *, holdout=False, complete=False):
         raise ValueError("Reserved task requires --holdout")
     if holdout and not digests <= RESERVED:
         raise ValueError("--holdout accepts only reserved tasks")
-    if complete and (not holdout or len(slugs) != 30 or digests != RESERVED):
+    if complete and digests != RESERVED:
         raise ValueError("Expected the complete frozen set of 30 reserved tasks")
 
 
@@ -283,6 +283,8 @@ def main():
             parser.error("--holdout requires --manifest or --task")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
+    if args.output.exists() and not (args.resume and args.output.is_dir()):
+        parser.error("The output already exists. Use a fresh path, or --resume for a started sample")
     if not 1 <= args.jobs <= 8:
         parser.error("--jobs must be between 1 and 8")
     index = json.loads(args.index.read_bytes())

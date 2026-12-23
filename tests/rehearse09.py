@@ -51,6 +51,28 @@ class RehearsalTests(unittest.TestCase):
                     del tasks[wrong_slug]
                     tasks[ids[-1]] = removed
 
+                tasks[ids[0]]["benchmark_id"] = "synthetic99"
+                with self.assertRaisesRegex(ValueError, "must match their workspace slugs"):
+                    rehearse.selection(work, catalog, **options)
+                tasks[ids[0]]["benchmark_id"] = ids[0]
+                with self.assertRaisesRegex(ValueError, "complete frozen set"), \
+                        patch.object(sample, "RESERVED", reserved | {"0" * 64}):
+                    rehearse.selection(work, catalog, **options)
+                ordinary = {**options, "slate": None}
+                with self.assertRaisesRegex(ValueError, "Reserved tasks need --slate holdout"):
+                    rehearse.selection(work, catalog, **ordinary)
+                with patch.object(sample, "RESERVED", {sample.id_digest(ids[0])}):
+                    tasks[ids[0]]["benchmark_id"] = "synthetic99"
+                    with self.assertRaisesRegex(ValueError, "Reserved tasks need --slate holdout"):
+                        rehearse.selection(work, catalog, **ordinary)
+                    tasks[ids[0]]["benchmark_id"] = ids[0]
+                with patch.object(sample, "RESERVED", {sample.id_digest("other")}):
+                    self.assertEqual(len(rehearse.selection(work, catalog, **ordinary)[1]), 360)
+                    tasks[ids[0]]["benchmark_id"] = "OTHER"
+                    with self.assertRaisesRegex(ValueError, "Reserved tasks need --slate holdout"):
+                        rehearse.selection(work, catalog, **ordinary)
+                    tasks[ids[0]]["benchmark_id"] = ids[0]
+
                 root = work / "inputs" / ids[-1]
                 task = json.loads((root / "task.json").read_text())
                 task["instances"] = names[:-1] + ["extra.json"]

@@ -30,8 +30,8 @@ def selection(work, catalog, task_count=24, per_category=4, class_count=5, insta
     workflow.require(len(tasks) == task_count, f"Expected {task_count} benchmark tasks")
     workflow.require(len({item["benchmark_id"] for item in tasks.values()}) == task_count,
                      "Duplicate benchmark task")
+    import sample
     if slate:
-        import sample
         expected = 30 if slate == "holdout" else 15
         workflow.require(task_count == expected and len(tasks) == expected, "Incorrect slate size")
         held = slate == "holdout"
@@ -40,6 +40,9 @@ def selection(work, catalog, task_count=24, per_category=4, class_count=5, insta
         sample.validate_ids(list(tasks), holdout=held, complete=held)
         workflow.require(all(item["benchmark_id"] == slug for slug, item in tasks.items()),
                          "Slate benchmark IDs must match their workspace slugs")
+    else:
+        workflow.require(not any(sample.reserved(name) for slug, item in tasks.items() for name in (slug, item["benchmark_id"])),
+                         "Reserved tasks need --slate holdout")
     categories = Counter(item["category"] for item in tasks.values())
     formulations = Counter(item["formulation"] for item in tasks.values())
     workflow.require(all(key for key in categories | formulations),

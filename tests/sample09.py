@@ -72,9 +72,12 @@ class SampleTests(unittest.TestCase):
             wrong_identity = json.dumps(ordinary).encode()
             manifest.write_bytes(wrong_identity)
             self.assertEqual(sample.read_manifest(manifest), ordinary)
-            with patch.object(sample, "HOLDOUT_SHA256", sha256(wrong_identity).hexdigest()):
-                with self.assertRaises(ValueError):
-                    sample.read_manifest(manifest, holdout=True)
+            incomplete = json.dumps(ids[:-1]).encode()
+            for content in (wrong_identity, incomplete):
+                manifest.write_bytes(content)
+                with patch.object(sample, "HOLDOUT_SHA256", sha256(content).hexdigest()):
+                    with self.assertRaises(ValueError):
+                        sample.read_manifest(manifest, holdout=True)
 
     def test_invalid_holdout_arguments_fail_before_index_and_fetch(self):
         with TemporaryDirectory() as directory, patch.object(sample, "fetch") as fetch:
@@ -91,6 +94,32 @@ class SampleTests(unittest.TestCase):
                     self.assertEqual(error.exception.code, 2)
             fetch.assert_not_called()
             self.assertFalse(output.exists())
+
+    def test_unreadable_manifest_and_used_output_fail_before_index_and_fetch(self):
+        with TemporaryDirectory() as directory, patch.object(sample, "fetch") as fetch:
+            root = Path(directory)
+            used = root / "used"
+            used.mkdir()
+            plain = root / "plain"
+            plain.write_text("x")
+            (root / "broken.json").write_text("{")
+            index = str(root / "absent-index.json")
+            for argv, message in (
+                ([index, str(root / "new"), "--manifest", str(root / "missing.json")], "missing.json"),
+                ([index, str(root / "new"), "--manifest", str(root / "broken.json")], "Expecting"),
+                ([index, str(used)], "already exists"),
+                ([index, str(plain)], "already exists"),
+                ([index, str(plain), "--resume"], "already exists"),
+            ):
+                with self.subTest(argv=argv), patch.object(sys, "argv", ["sample.py", *argv]):
+                    with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as error:
+                        sample.main()
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertIn(message, errors.getvalue())
+            with patch.object(sys, "argv", ["sample.py", index, str(used), "--resume"]):
+                with self.assertRaises(FileNotFoundError):
+                    sample.main()
+            fetch.assert_not_called()
 
     def test_explicit_reserved_subset_passes_cli_validation(self):
         slug = "syntheticholdout"
@@ -144,27 +173,39 @@ class SampleTests(unittest.TestCase):
                     verify_holdout.main()
                 self.assertEqual(json.loads(success.getvalue())["reserved_count"], 30)
                 self.assertNotIn("private", success.getvalue())
-                argv.extend(["--exclude", str(manifest)])
-                with redirect_stderr(io.StringIO()) as failure, self.assertRaises(SystemExit):
-                    verify_holdout.main()
-                self.assertNotIn("private", failure.getvalue())
+                nested = Path(directory) / "private-nested.json"
+                nested.write_text("[" * 200_000)
+                for exclusion in (manifest, nested, Path(directory) / "private-missing.json"):
+                    with self.subTest(exclusion=exclusion.name), patch.object(sys, "argv", [*argv, "--exclude", str(exclusion)]):
+                        with redirect_stderr(io.StringIO()) as failure, self.assertRaises(SystemExit) as error:
+                            verify_holdout.main()
+                        self.assertEqual(error.exception.code, 2)
+                        self.assertNotIn("private", failure.getvalue())
             fetch.assert_not_called()
 
     def test_holdout_missing_reference_stops_before_task_fetch(self):
         slug = "syntheticreserved"
         files = [sample.PAPER_META, sample.REFERENCE_CSV, *[f"tasks/{slug}/{f}" for f in sample.FILES]]
-        data = {sample.PAPER_META: json.dumps([dict(paper_id=slug, direction="min")]).encode(),
-                sample.REFERENCE_CSV: gzip.compress(b"task_id,instance,objective_value,feasible")}
-        with TemporaryDirectory() as directory, patch.object(sample, "RESERVED", {sample.id_digest(slug)}):
-            root = Path(directory)
-            sample.dump(root / "index", dict(id=sample.DATASET, sha=sample.REVISION, private=False,
-                                             gated=False, siblings=[dict(rfilename=f) for f in files]))
-            argv = ["sample.py", str(root / "index"), str(root / "output"), "--holdout", "--task", slug]
-            with patch.object(sys, "argv", argv), patch.object(sample, "fetch", side_effect=data.__getitem__):
-                with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+        rows = [f"{slug},{name},1,true" for name in sample.INSTANCES]
+        for direction, references in (("min", []), ("min", rows[:-1]), ("", rows)):
+            table = "\n".join(["task_id,instance,objective_value,feasible", *references])
+            data = {sample.PAPER_META: json.dumps([dict(paper_id=slug, direction=direction)]).encode(),
+                    sample.REFERENCE_CSV: gzip.compress(table.encode())}
+            with self.subTest(direction=direction, references=len(references)), TemporaryDirectory() as directory, \
+                    patch.object(sample, "RESERVED", {sample.id_digest(slug)}):
+                root = Path(directory)
+                sample.dump(root / "index", dict(id=sample.DATASET, sha=sample.REVISION, private=False,
+                                                 gated=False, siblings=[dict(rfilename=f) for f in files]))
+                argv = ["sample.py", str(root / "index"), str(root / "output"), "--holdout", "--task", slug]
+                with patch.object(sys, "argv", argv), patch.object(sample, "fetch", side_effect=data.__getitem__):
+                    with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+                        sample.main()
+                    self.assertIn("all reference values", errors.getvalue())
+                    self.assertFalse((root / "output").exists())
+                # An ordinary explicit task may lack references. It gets past this check to its own missing title.
+                with patch.object(sample, "RESERVED", frozenset()), patch.object(sys, "argv", [a for a in argv if a != "--holdout"]), \
+                        patch.object(sample, "fetch", side_effect=data.__getitem__), self.assertRaises(KeyError):
                     sample.main()
-                self.assertIn("all reference values", errors.getvalue())
-                self.assertFalse((root / "output").exists())
 
     def test_selection_and_normalization_without_downloads(self):
         metadata = []
