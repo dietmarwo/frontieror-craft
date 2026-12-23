@@ -65,7 +65,57 @@ def reject(action, expected):
         raise AssertionError(f"Expected ValueError containing {expected!r}")
 
 
+def generation_guidance():
+    from classify import classify
+
+    def instruction(**kwargs):
+        return json.loads(request(**kwargs)["messages"][1]["content"])["instruction"]
+
+    candidate = {"stage": "candidate", "floor": FLOOR}
+    current_floor = instruction(portfolio=CURRENT_PORTFOLIO)
+    current_candidate = instruction(portfolio=CURRENT_PORTFOLIO, **candidate)
+    assert "first feasible witness" in current_floor
+    assert "including process startup and validation" in current_floor
+    assert "same monotonic search budget" in current_candidate
+    assert "immediately before every native call" in current_candidate
+    assert "fixed caps such as 3 seconds" in current_candidate
+    assert "CP-SAT" not in current_candidate
+    ortools = {"packages": ["ortools==9.15.6755"]}
+    cp_sat = instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **ortools)
+    assert "one search worker" in cp_sat and "UNKNOWN proves nothing" in cp_sat
+    assert "one search worker" not in instruction(portfolio=CURRENT_PORTFOLIO, **ortools)
+
+    def scheduling_case(statement):
+        task = TASK | {"statement": statement, "objective": "minimize"}
+        return {"task": task, "profile": classify(task, INSTANCES, CHECKER)}
+
+    line_balance = scheduling_case("Assign tasks to a fixed number of stations in an assembly line with ordered "
+                             "stations and minimize the largest station idle time.")
+    line_floor = instruction(portfolio=CURRENT_PORTFOLIO, **line_balance)
+    assert "topological order" in line_floor and "calendar availability" in line_floor
+    assert "including empty stations" in line_floor and "upper bound on minimum load" not in line_floor
+    line_candidate = instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **line_balance)
+    assert "upper bound on minimum load" in line_candidate and "station-count bound" in line_candidate
+    assert "upper bound on minimum load" not in current_candidate
+    min_stations = scheduling_case("Assign tasks to ordered stations and minimize the number of stations needed.")
+    assert "upper bound on minimum load" not in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **min_stations)
+
+    serial = scheduling_case("Assign tasks with precedence to a fixed number of workstations arranged in series "
+                             "with a fixed cycle time. Minimize worst-case idle time.")
+    assert "upper bound on minimum load" in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **serial)
+    surgery = scheduling_case("Schedule surgeries for patients in operating rooms with stochastic duration "
+                              "scenarios and cancellation recourse.")
+    assert "after recourse in every scenario" in instruction(portfolio=CURRENT_PORTFOLIO, **candidate, **surgery)
+    assert "after recourse in every scenario" not in line_candidate
+
+    for historical in (PORTFOLIO, PORTFOLIO | {"match_audit": []}):
+        recorded = instruction(portfolio=historical, **candidate, **line_balance, **ortools)
+        assert "first feasible witness" not in recorded and "same monotonic search budget" not in recorded
+        assert "one search worker" not in recorded and "upper bound on minimum load" not in recorded
+
+
 def run():
+    generation_guidance()
     floor = request()
     token = floor["request_id"]
     assert floor == request()

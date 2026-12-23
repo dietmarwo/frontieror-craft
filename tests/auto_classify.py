@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 from classify import classify
+from portfolio import select
 
 
 class ClassifierTests(unittest.TestCase):
@@ -52,6 +53,68 @@ class ClassifierTests(unittest.TestCase):
                 profile = classify({"statement": statement}, [data], "")
                 self.assertEqual(profile["family"], family)
                 self.assertIn(profile["confidence"], {"medium", "high"})
+
+    def test_scheduling_decisions_expressed_as_assignments(self):
+        cases = (
+            ({"statement": "Assign each task to exactly one of five workstations arranged in series. "
+                           "Respect task precedence and the common cycle time. Minimize idle time.",
+              "output_schema": "For each task, report the assigned workstation and the assignment costs."},
+             {"tasks": [{"duration": 2, "predecessors": []}], "cycle_time": 5},
+             "serial station workloads", {"station_idle_objective"}),
+            ({"statement": "Assign each patient to exactly one operating room across several hospitals. "
+                           "When durations are realized, decide which surgeries to cancel in each scenario. "
+                           "Scenarios carry unequal probabilities.",
+              "output_schema": "Report the hospital and room assignment costs and the cancellations by scenario."},
+             {"hospitals": [{"operating_rooms": [{}]}], "scenarios": [{"probability": 0.6}]},
+             "surgical scheduling recourse", {"shared_room_openings"}),
+        )
+        for task, instance, signal, specialist_only in cases:
+            with self.subTest(signal=signal):
+                profile = classify(task, [instance], "")
+                self.assertEqual(profile["family"], "scheduling")
+                self.assertTrue(any(row["signal"] == signal for row in profile["evidence"]))
+                self.assertTrue(specialist_only.isdisjoint(profile["features"]))
+
+    def test_station_and_hospital_assignment_without_scheduling_structure(self):
+        statements = (
+            "Find a one-to-one assignment of workers to workstations arranged in series. Minimize travel costs.",
+            "Find a one-to-one assignment of staff to operating rooms across hospitals. "
+            "Staff availability is given for different scenarios. There are no cancellations.",
+        )
+        for statement in statements:
+            with self.subTest(statement=statement):
+                profile = classify({"statement": statement}, [{"cost_matrix": [[2, 4], [4, 2]]}], "")
+                self.assertEqual(profile["family"], "assignment")
+
+    def test_fixed_line_idle_objective_and_specialist_guards(self):
+        statement = ("Assign each task to a fixed number of workstations arranged in series. "
+                     "The fixed cycle time caps each station's workload. Respect precedence and minimize "
+                     "the worst-case station idle time.")
+        data = {"workstations": [{"capacity": 10}], "tasks": [{"duration": 2}], "cycle_time": 10}
+
+        def line_profile(text):
+            return classify({"statement": text, "objective": "minimize"}, [data], "")
+
+        def line_audit(profile):
+            plan = select(profile, ["scheduling-craft==0.2.0"], 10)
+            return next(row for row in plan["match_audit"] if row["id"] == "line-balance")
+
+        profile = line_profile(statement)
+        self.assertTrue({"ordered_stations", "fixed_station_count", "fixed_cycle_time", "precedence",
+                         "station_idle_objective"}.issubset(profile["features"]))
+        self.assertNotIn("robust", profile["features"])
+        self.assertEqual(line_audit(profile)["blockers"], [])
+
+        uncertain = line_profile(statement + " Task processing times vary across scenarios.")
+        self.assertIn("robust", uncertain["features"])
+        self.assertIn("robust", line_audit(uncertain)["unsupported_constraints"])
+        explicit = line_profile(statement + " A robust model accounts for uncertain task times.")
+        self.assertIn("robust", explicit["features"])
+
+        changeovers = line_profile(statement + " Include sequence-dependent setup times.")
+        self.assertIn("setup_times", line_audit(changeovers)["unsupported_constraints"])
+        variable = line_profile(statement.replace("The fixed cycle time", "A decision-dependent cycle time"))
+        self.assertIn("station_idle_objective", line_audit(variable)["missing_features"])
 
     def test_renaming_ignores_provenance_and_reference_data(self):
         original = {

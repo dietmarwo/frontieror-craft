@@ -79,6 +79,59 @@ Malformed, contradictory or changed evidence aborts. When too few witnesses qual
 
 Keep a single external registry of content hashes across campaigns. The standard adapter checks bank paths and declared input hashes against the failure panel without opening sealed files. The standard bank requires `input_sha256` on every reserved panel entry to detect copied inputs early. The registry owner computes these hashes when sealing the inputs. A custom adapter must enforce equivalent separation. The session also checks actual hashes when each panel runs. Guard against semantic duplicates and related seed blocks externally. Verification replays decisions from captured evidence without running solvers. Preserve the manifest independently.
 
+### Repeat the frozen selection from cold starts
+
+A tie or a stopped search can still leave an unreliable solver. Run this optional
+Linux check after a calibrated screen or campaign, including when no challenger
+advanced. It tests the exact selected program with the committed checker. It
+cannot change the selection, promote a challenger or replace the quality gate.
+
+Save a private plan beside its inputs. Replace the sample digests with SHA-256
+of the raw files. Pick an easy control and a demanding fresh case before looking
+at the results. Include each target time limit and increase repeats for a flaky
+solver.
+
+```json
+{
+  "slug": "synthetic",
+  "cases": [
+    {"case": "control", "path": "small.json", "input_sha256": "<64 hex digits>"},
+    {"case": "stress", "path": "large.json", "input_sha256": "<64 hex digits>"}
+  ],
+  "limits": [10, 60],
+  "repeats": 3
+}
+```
+
+```sh
+python -B framework/discovery_audit.py private/work private/cold/plan.json private/cold/report.json
+python -B framework/discovery_audit.py private/work private/cold/plan.json private/cold/report.json --verify
+```
+
+Use at least two distinct JSON objects below the plan directory and at least
+two repeats per case and limit. At least one input must have a digest outside
+the committed panels and differ from the normalized inputs observed during
+discovery. This catches simple reformatting of observed inputs. It cannot
+establish statistical independence. Never supply reserved tasks or sealed
+data. The audit rejects reserved slugs and registered holdout paths and hashes.
+Keep the original campaign and bank available. Choose a new report path
+outside the campaign.
+
+Each trial uses a fresh process in a separate directory. Trials run serially
+with the failure screen CPU allocation (including a `failure:1` override)
+and native thread pools set to one. The
+solver must also set its own explicit worker options. Every trial needs a
+clean exit, a finite independently checked objective and the race worker's
+hard exit reserve. An exit between the soft and hard cutoffs is a warning.
+One failed trial blocks the audit even if a retry passes. Exit codes are 0
+for a pass, 1 for a failed audit and 2 for invalid inputs or evidence.
+
+Verification replays decisions and checks pins and the complete schedule
+from trusted local worker records without running the solver. Keep the report
+private and bind it to a [recommendation](AUTOMATION.md) for change detection.
+The report alone does not authenticate its author or prove performance on the
+portal.
+
 ## 2. Choose resources explicitly
 
 | Setting | Travel (smaller host) | Home workstation |

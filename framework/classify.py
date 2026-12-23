@@ -5,7 +5,7 @@ import json
 import re
 from collections import deque
 
-from scheduling_features import SCHEDULING_FEATURES
+from scheduling_features import ORDERED_STATIONS, SCHEDULING_FEATURES
 from scheduling_strategies import STRATEGIES as SCHEDULING_STRATEGIES
 
 SET_COVERING = r"set covering|cover(?:s|ed|ing)? (?:each|every|all) (?:[a-z]+ ){1,3}at least once"
@@ -65,6 +65,10 @@ OBSERVATION_POLICY = (r"policy|decision tree", r"scenarios?|faults?|diseases?|hy
                       r"|depend(?:s|ing)? on (?:[a-z]+ ){0,3}(?:results?|outcomes?|findings)",
                       r"next (?:decision|action|test)|(?:test|action) to (?:perform|take|run|do|apply) next|must (?:agree|coincide)")
 
+# These family signals do not imply the stronger contracts of the corresponding
+# scheduling specialists.
+SERIAL_STATIONS = r"assembly line|" + ORDERED_STATIONS
+OPERATING_ROOMS = r"operating (?:rooms?|theatres?|theaters?)|surgical (?:rooms?|suites?)"
 
 # Each signal has a strength and one or more required terms. A signal counts once
 # per source, regardless of the number of matching words, keys, or instances.
@@ -83,6 +87,12 @@ FAMILIES = {
          r"durations?|processing times?|start times?|makespan|schedule[sd]?"),
         ("schedule timing", 2, r"makespan|sequence dependent setup|shift scheduling|machine schedule|machine of"),
         ("ordered tasks", 2, r"precedence|non overlap|nonoverlap|finish before|overlapping shifts", r"jobs?|operations?|tasks?|shifts?"),
+        ("named line balancing model", 3, r"assembly line balanc(?:e|ing)"),
+        ("serial station workloads", 5, SERIAL_STATIONS, r"tasks?|operations?|work elements?",
+         r"cycle times?|takt time", r"precedence|predecessors?|idle (?:time|capacity)|(?:station|workstation) loads?"),
+        ("surgical scheduling recourse", 6, OPERATING_ROOMS, r"surgeries|surgery|surgical cases?|patients?|procedures?",
+         r"scenarios?|stochastic|uncertain (?:surgery |surgical |case |procedure )?durations?",
+         r"recourse|cancel\w*|postpone\w*"),
         ("order scheduling", 3, r"jobs?|orders?|tasks?|workloads?", r"release dates?|due dates?|completion periods?|tardiness",
          r"schedul\w*|overtime|workforce|processing times?|work content|start and finish"),
         ("workforce resource scheduling", 3, r"workforce|staff(?:ing)?|employees?|technicians?|nurses?|drivers?|workers?",
@@ -166,12 +176,14 @@ FAMILIES = {
     ),
 }
 
+EXPLICIT_ROBUST = r"robust optimization|robust (?:model|solution|feasibility|constraints?)|uncertainty sets?"
+
 FEATURES = {
     "time_windows": (r"time windows?|windows? at (?:all )?stops",),
     "pickup_delivery": (r"pick\s?ups?|collect (?:goods|parcels|passengers|loads)", r"deliver(?:y|ies)|drop(?:s| offs?)?"),
     "heterogeneous_fleet": (r"heterogeneous (?:vehicle )?fleet|(?:multiple|different) vehicle types?|different vehicle capacit(?:y|ies)|vehicle (?:specific|dependent) (?:costs?|capacit(?:y|ies))",),
     "required_edges": (r"required (?:edges?|arcs?|links?)|(?:capacitated )?arc routing|serve (?:each|all) (?:edges?|arcs?)|edge demands?",),
-    "robust": (r"robust optimization|robust (?:model|solution|feasibility|constraints?)|worst case|uncertainty sets?",),
+    "robust": (EXPLICIT_ROBUST + r"|worst case",),
     "stochastic": (r"stochastic|scenario probabilit(?:y|ies)|probability weighted",),
     "scenarios": (r"scenarios?",),
     "set_covering": (SET_COVERING,),
@@ -595,6 +607,11 @@ RECORD_WEIGHT, RECORD_VALUE = {"weight", "size"}, {"value", "profit", "reward"}
 FEATURE_RULES = {name: (patterns(terms),) for name, terms in FEATURES.items()}
 FEATURE_RULES["time_windows"] += (patterns((r"earliest (?:time|start|arrival)", r"latest (?:time|start|arrival)")),)
 FEATURE_RULES["stochastic"] += (patterns((r"scenarios?", r"probabilit(?:y|ies)|expected (?:cost|profit|objective)")),)
+STATION_UNCERTAINTY = patterns((
+    EXPLICIT_ROBUST + r"|uncertain\w*|scenarios?|stochastic|random\w*|(?:probability|duration) distributions?"
+    r"|(?:duration|processing time) (?:ranges?|deviations?|variability)"
+    r"|robust (?:schedule|scheduling|precedence|cycle time)",
+))[0]
 FEATURE_RULES.update({
     name: tuple(patterns(terms) for terms in alternatives)
     for name, alternatives in (STRUCTURAL_FEATURES | SCHEDULING_FEATURES).items()
@@ -840,6 +857,11 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     # do not establish constraints on their own.
     feature_text = " | ".join(sample for source, sample in content.items() if source != "checker")
     features = sorted(detected_features(FEATURE_RULES, feature_text))
+    # A worst-case idle objective on a fixed line maximizes over stations, so
+    # the phrase "worst case" alone does not establish a robust model.
+    fixed_line_idle = {"ordered_stations", "fixed_station_count", "fixed_cycle_time", "station_idle_objective"}
+    if "robust" in features and fixed_line_idle.issubset(features) and not present(STATION_UNCERTAINTY, feature_text):
+        features.remove("robust")
     for feature, family, signal, supports in dispatch_signals(content, field_paths):
         features.append(feature)
         for source in sorted(supports):

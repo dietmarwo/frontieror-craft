@@ -4,7 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 FRAMEWORK = Path(__file__).resolve().parents[1] / "framework"
@@ -122,6 +124,46 @@ class Recommend(unittest.TestCase):
         flow.save(self.manifest, self.panel)
         with self.assertRaisesRegex(ValueError, "first-upload audit failed"):
             recommend.review(self.candidate, self.plan)
+
+    def test_cold_audit_supplements_primary_evidence_and_binds_its_files(self):
+        work, plan, report = (self.root / name for name in ("work", "cold-plan.json", "cold-report.json"))
+        work.mkdir()
+        flow.save(plan, {"plan": True})
+        flow.save(report, {"report": True})
+        new = self.selected["problems"]["new"]
+        new["cold_audit"] = {"work": work.name, "plan": plan.name, "report": report.name}
+        (self.inputs / "new" / "short.json").write_text("{}")
+        events = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.bind_task({"instances": ["public.json", "short.json"], "limits": {"short.json": 10}}, events, 60)
+        audit = {"ok": True, "slug": "new", "selected_sha256": new["solver_sha256"],
+                 "limits": [10, 60], "sense": "minimize"}
+        verifier = Mock(return_value=audit)
+        with patch.dict(sys.modules, {"discovery_audit": SimpleNamespace(verify=verifier)}):
+            receipt = recommend.review(self.candidate, self.plan)
+            verifier.assert_called_once_with(work, plan, report)
+            self.assertEqual(receipt["evidence"]["new"]["cold_audit"],
+                             {"plan_sha256": flow.sha(plan), "report_sha256": flow.sha(report)})
+            self.assertTrue(receipt["evidence"]["new"]["first_upload"]["audit"]["ok"])
+            flow.save(self.receipt, receipt)
+            self.assertEqual(recommend.verify(self.candidate, self.plan, self.receipt), receipt)
+            flow.save(report, {"report": "changed"})
+            with self.assertRaisesRegex(ValueError, "stale or modified"):
+                recommend.verify(self.candidate, self.plan, self.receipt)
+            for fields, reason in [
+                ({"ok": False}, "cold audit failed"),
+                ({"slug": "repeat"}, "cold audit problem or solver differs"),
+                ({"selected_sha256": "wrong"}, "cold audit problem or solver differs"),
+                ({"limits": [60]}, "cold audit is missing required official limits"),
+                ({"sense": "maximize"}, "cold audit objective differs"),
+            ]:
+                with self.subTest(fields=fields):
+                    verifier.return_value = audit | fields
+                    with self.assertRaisesRegex(ValueError, reason):
+                        recommend.review(self.candidate, self.plan)
+            del new["first_upload"]
+            flow.save(self.plan, self.selected)
+            with self.assertRaisesRegex(ValueError, "supply first-upload evidence"):
+                recommend.review(self.candidate, self.plan)
 
     def test_evidence_bytes_must_match(self):
         flow.save(self.receipt, recommend.review(self.candidate, self.plan))
