@@ -2,6 +2,7 @@
 
 import shutil
 import unittest
+from unittest.mock import patch
 
 import test_discovery
 from discovery import Session, digest, encode, read, verify
@@ -373,6 +374,23 @@ class CalibratedCampaignTests(unittest.TestCase):
             Session(work).run(cfg)
         self.assertEqual(self.evaluations(), [])
         self.assertFalse((work / "r1-failure.json").exists())
+
+    def test_runs_of_a_calibration_profile_are_no_record_of_a_solver(self):
+        seen = []
+        original = Session.record_safety
+
+        def record(session, key, evidence, reference_limit=None):
+            seen.append(key)
+            return original(session, key, evidence, reference_limit)
+
+        with patch.object(Session, "record_safety", record):
+            Session(self.root / "work").run(self.calibrated_config("historical-match"))
+        phases = [phase for phase, _, _ in self.evaluations()]
+        self.assertIn("calibration", phases)
+        self.assertIn("calibration_holdout", phases)
+        self.assertEqual(len(seen), 1 + sum(not phase.startswith("calibration") for phase in phases))
+        self.assertIn("r1-failure", seen)
+        self.assertFalse([key for key in seen if "calib" in key])
 
     def test_numeric_holdout_response_can_reject_a_high_scoring_finalist(self):
         for scenario in ("historical-match", "historical-holdout-mismatch"):

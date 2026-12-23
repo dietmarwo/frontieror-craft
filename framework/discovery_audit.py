@@ -17,10 +17,6 @@ import sample
 from supervisor import elapsed_targets
 
 
-# The machine refused these trials. They say nothing about the solver, and the audit does not pass either.
-NOT_STARTED = ("insufficient available memory", "assigned CPUs are unavailable", "trial setup failed")
-
-
 def positive_limit(value):
     return type(value) in (int, float) and math.isfinite(value) and value > 0
 
@@ -91,6 +87,10 @@ def _prepare(work, plan):
                    campaign_sha256=session.files["manifest.json"], plan_sha256=plan_sha,
                    bank_sha256=bank_sha, cpus=cpus, limits=limits, repeats=repeats,
                    job_mib=config.get("job_mib", 1024))
+    # Preserve the report format for campaigns without a known failure.
+    prior = session.unsafe_runs.get(result["selected_sha256"])
+    if prior:
+        binding["campaign_failures"] = prior
     schedule = [dict(case=item["case"], input_sha256=item["input_sha256"], limit=t, repeat=i)
                 for i in range(1, repeats + 1) for t in limits for item in cases]
     return binding, schedule, source, checker, paths
@@ -107,14 +107,15 @@ def _assess(binding, schedule, runs):
         limit = expected["limit"]
         verdict = replay._verdict(result, limit)
         reason = result.get("error") or result.get("checker_warning") or race_workers.runtime_error(result, limit)
-        if str(result.get("error", "")).startswith(NOT_STARTED):
+        if race_workers.not_started(result):
             not_started.append(dict(**expected, reason=reason))
         elif reason or not verdict["valid"] or verdict["wall"] <= 0:
             reason = reason or "unsafe or unchecked result"
             failures.append(dict(**expected, reason=reason))
         elif verdict["wall"] >= elapsed_targets(limit)[0]:
             warnings.append(dict(**expected, margin_s=limit - verdict["wall"]))
-    return dict(**binding, ok=not failures and not not_started, planned=len(schedule),
+    ok = not (failures or not_started or binding.get("campaign_failures"))
+    return dict(**binding, ok=ok, planned=len(schedule),
                 passed=len(schedule) - len(failures) - len(not_started), failures=failures, not_started=not_started,
                 late_exit_warnings=warnings, runs=runs)
 

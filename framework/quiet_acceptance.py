@@ -157,6 +157,8 @@ def run_panel(request, batches, hashes, profile, journal_dir, normalize, check_s
                         journal.write("worker_launch", job=trial["job"], command=command, cpus=cpus)
 
                     result = race_workers.run_quiet_job(job, cpus, request.get("job_mib", 1024), lock, on_launch)
+                    _require(not race_workers.not_started(result),
+                             f"the machine could not start a trial: {result.get('error')}")
                     row[arm] = normalize(result, row["limit"])
                     trial.update(result=result, finished=_stamp(),
                                  status="passed" if row[arm]["valid"] else "failed")

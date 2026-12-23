@@ -221,7 +221,7 @@ STRATEGIES = (
     SchedulingStrategy(
         "peak-resource-cost", "scheduling", "Project completion under paid peak resource provision",
         ("resource_provision", "peak_demand_cost", "project_scheduling"),
-        ("precedence", "renewable_resources", "signed_start_lags", "time_windows"),
+        ("precedence", "renewable_resources", "signed_start_lags", "time_windows", "resource_provisioning"),
         "Use scheduling_craft.project.PeakCost with zero-based activities and a zero-duration source and sink. "
         "Encode signed start lags and preserve both start times and resource provisions. Check the deadline and "
         "all lags, sweep starts and finishes to find each resource peak, and price the submitted provision.",

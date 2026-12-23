@@ -11,6 +11,220 @@ from portfolio import select
 
 
 class ClassifierTests(unittest.TestCase):
+    def test_provisioning_tariff_in_schema(self):
+        statement = ("Choose start times for activities subject to precedence. "
+                     "Select the capacities to install for renewable resources.")
+        tariff = "Resource investment costs are given per resource."
+        result = classify({"statement": statement, "input_schema": tariff}, [], "")
+        self.assertEqual(result["family"], "scheduling")
+        self.assertEqual(result["confidence"], "medium")
+        self.assertEqual(result["confidence_explanation"]["supporting_sources"], ["statement"])
+        self.assertIn("resource_provisioning", result["features"])
+        for task in (
+            {"statement": statement},
+            {"statement": "Choose start times subject to precedence under fixed renewable resources.",
+             "input_schema": tariff},
+        ):
+            self.assertNotIn("resource_provisioning", classify(task, [], "")["features"])
+
+    def test_explicit_peak_cost_remains_compatible(self):
+        statement = ("Project scheduling with renewable resources. Choose the activity start times that respect "
+                     "precedence and the deadline. Choose provision levels and minimize the resource provision costs. "
+                     "Pay for peak concurrent demand.")
+        result = classify({"statement": statement, "objective": "minimize"}, [], "")
+        self.assertIn("resource_provisioning", result["features"])
+        plan = select(result, ["scheduling-craft==0.5.0"], 10)
+        self.assertIn("peak-resource-cost", [option["id"] for option in plan["alternatives"]])
+
+    def test_combined_maritime_model_guidance_across_rankings(self):
+        statement = ("Choose a sequence of ports for each vessel and how much is loaded or discharged on each visit. "
+                     "Port inventory must remain within limits.")
+        packages = ["highspy==1.16.1", "pyvrp==0.13.4"]
+        for prefix, family in (
+            ("", "inventory"),
+            ("This maritime inventory routing model minimizes sailing cost. ", "inventory"),
+            ("This vehicle routing problem for a fleet of ships has routes from a depot with known travel times. ", "routing"),
+        ):
+            with self.subTest(family=family):
+                result = classify({"statement": prefix + statement}, [], "")
+                self.assertEqual(result["family"], family)
+                self.assertEqual(result["confidence"], "medium")
+                self.assertIn("maritime_inventory_routing", result["features"])
+                plan = select(result, packages, 10)
+                self.assertIn("Replay vessel cargo and port stock over time", plan["floor"])
+                offered = [option["id"] for option in (plan["primary"], *plan["alternatives"])]
+                # The usual model is a mixed-integer program. A plain routing backend knows no port stock.
+                self.assertEqual("highs-linear-model" in offered, family == "inventory")
+                self.assertFalse([name for name in offered if "routing" in name])
+        independent = statement.replace("Choose a sequence of ports for each vessel and how much",
+                                        "For fixed vessel routes, choose how much")
+        result = classify({"statement": independent}, [], "")
+        self.assertNotIn("maritime_inventory_routing", result["features"])
+        self.assertNotIn("Replay vessel cargo and port stock over time", select(result, packages, 10)["floor"])
+
+    def test_domain_specific_decisions_and_objectives(self):
+        examples = (
+            ("scheduling", "resource_provisioning", "project-calendar",
+             "Choose activity start times that respect precedence and the deadline. "
+             "Choose provision levels for renewable resources and minimize resource provision costs.",
+             "Choose activity start times that respect precedence and minimize makespan given fixed renewable resources.",
+             ["scheduling-craft==0.5.0"]),
+            ("knapsack", "submodular_selection", "binary-selection",
+             "Select a subset of at most k items by binary selection to maximize a submodular set function. "
+             "One oracle mode is facility location and another is weighted coverage.",
+             "Select at most k items by binary selection to maximize their total additive value.",
+             ["lp-ip-craft==0.44.0"]),
+        )
+        for family, feature, specialist, positive, negative, packages in examples:
+            with self.subTest(feature=feature):
+                result = classify({"statement": positive}, [], "")
+                self.assertEqual(result["family"], family)
+                self.assertIn(feature, result["features"])
+                self.assertNotIn(feature, classify({"statement": negative}, [], "")["features"])
+                plan = select(result, packages, 10)
+                self.assertNotIn("descending-capacity", plan["floor"])
+                match = next(row for row in plan["match_audit"] if row["id"] == specialist)
+                self.assertIn(feature, match["unsupported_constraints"])
+                self.assertEqual(match["status"], "blocked")
+
+    def test_mentions_do_not_replace_the_named_problem(self):
+        packages = ["highspy==1.16.1", "lp-ip-craft==0.44.0"]
+        knapsack = "Knapsack problem: select a subset of at most k items with weights within the capacity. "
+        voyages = "Inventory at each port must meet demand in every period for all vessels. Minimize holding costs. "
+        project = ("Project scheduling with renewable resources of fixed capacity. Choose start times under precedence and "
+                   "minimize the makespan. ")
+        for family, feature, context, mentions in (
+            ("knapsack", "submodular_selection", knapsack, (
+                "Maximize the total value, a special case of a submodular function.",
+                "Pairwise synergies give a non-submodular utility.",
+                "The value is linear, not a submodular function.",
+                "The value may not be a submodular function.",
+                "It is a general, not necessarily submodular, objective.",
+                "It is neither a monotone nor a submodular function.",
+                "Unlike a submodular function, the value has complements.",
+                "Compared with a submodular function, the value is simple.",
+                "As opposed to a submodular function, the value is a plain sum.",
+            )),
+            ("inventory", "maritime_inventory_routing", voyages, (
+                "Choose the quantities for the given voyage plans that are loaded or discharged.",
+                "Select quantities shipped on the existing vessel routes, with loading or discharging at each port.",
+                "Determine the load along each vessel route, to be loaded or discharged.",
+                "Determine for each vessel route the cargo loaded and discharged.",
+                "Determine the speed of each published vessel route. Cargo is loaded or discharged.",
+                "Select berths along the sailing route where cargo is loaded or unloaded.",
+                "All vessels sail planned voyage routes. Choose how much cargo is loaded and unloaded.",
+                "Unlike maritime inventory routing, all routes are fixed.",
+            )),
+            ("scheduling", "resource_provisioning", project, (
+                "In contrast to the resource investment problem, capacities are not decisions.",
+                "Unlike the well-known resource investment problem, capacities are given.",
+                "Unlike in the resource investment problem, capacities are given.",
+                "The model differs from the well-known classical related resource investment problem.",
+                "The resource investment problem is not considered here.",
+                "The resource investment problem is a different model.",
+                "This is not a resource availability cost problem.",
+            )),
+        ):
+            for mention in mentions:
+                with self.subTest(mention=mention):
+                    result = classify({"statement": context + mention}, [], "")
+                    self.assertEqual((result["family"], result["confidence"]), (family, "medium"))
+                    self.assertNotIn(feature, result["features"])
+                    plan = select(result, packages, 10)
+                    offered = [option["id"] for option in (plan["primary"], *plan["alternatives"])]
+                    self.assertEqual("highs-linear-model" in offered, family != "scheduling")
+
+    def test_submodular_value_leaves_other_structures_in_place(self):
+        value = " Choose a subset of at most k {}. Its value is a submodular set function."
+        for statement, family in (
+            ("Schedule jobs on identical machines so that the makespan stays within the horizon." + value.format("jobs"), "scheduling"),
+            ("Uncapacitated facility location: open facilities at candidate sites and assign customers to them. "
+             "Each open facility has a fixed cost." + value.format("sites"), "facility_location"),
+            ("Uncapacitated facility location: open at most k facilities. Costs are given. Choose a subset of the sites. "
+             "The objective is a submodular set function of the open sites.", "facility_location"),
+            ("One mode is facility location and another is weighted coverage." + value.format("items"), "knapsack"),
+        ):
+            with self.subTest(statement=statement):
+                task = {"statement": statement, "objective": "maximize"}
+                result = classify(task, [], "")
+                self.assertEqual((result["family"], result["confidence"]), (family, "medium"))
+                self.assertIn("submodular_selection", result["features"])
+                minimized = classify(task | {"objective": "minimize"}, [], "")
+                self.assertNotIn("submodular_selection", minimized["features"])
+                self.assertNotIn("submodular", json.dumps(minimized["evidence"]))
+        single_clue = ("Select a subset of at most k sensors to maximize a submodular function. Each sensor covers parts of "
+                       "the routes used by vehicles.")
+        result = classify({"statement": single_clue}, [], "")
+        self.assertEqual((result["family"], result["confidence"]), ("knapsack", "medium"))
+
+    def test_qualified_names_still_count(self):
+        choice = " Select a subset of at most k items."
+        project = " Schedule the project activities under precedence."
+        ports = " Ports hold stocks."
+        for text, feature in (
+            ("Maximize a non-monotone submodular set function." + choice, "submodular_selection"),
+            ("Maximize a non-negative submodular function." + choice, "submodular_selection"),
+            ("Maximize a monotone non-decreasing submodular function." + choice, "submodular_selection"),
+            ("Maximize a not necessarily monotone submodular function." + choice, "submodular_selection"),
+            ("The submodular function is not necessarily monotone." + choice, "submodular_selection"),
+            ("This model is a special case of submodular maximization." + choice, "submodular_selection"),
+            ("Rather than additive, the submodular function rewards diversity." + choice, "submodular_selection"),
+            ("Unlike RCPSP, the resource investment problem treats capacities as decisions." + project, "resource_provisioning"),
+            ("The resource investment problem is not easy." + project, "resource_provisioning"),
+            ("We study the case of maritime inventory routing with one product." + ports, "maritime_inventory_routing"),
+            ("Determine optimal vessel routes. Inventory at each port is limited. Cargo is loaded and discharged.",
+             "maritime_inventory_routing"),
+            ("Choose the best sequence of ports for each ship. Port stocks are limited. Cargo is loaded and discharged.",
+             "maritime_inventory_routing"),
+        ):
+            with self.subTest(text=text):
+                self.assertIn(feature, classify({"statement": text}, [], "")["features"])
+
+    def test_each_new_structure_needs_all_of_its_parts(self):
+        complete = {
+            "resource_provisioning": ("Activities use renewable resources. ", "Precedence relations hold. ", "Choose start times. ",
+                                      "Minimize resource provision costs. ", "Choose provision levels. "),
+            "submodular_selection": ("Maximize a submodular set function. ", "Choose a subset. ", "There is a cardinality limit. "),
+            "maritime_inventory_routing": ("Vessels sail between terminals. ", "Port inventory stays within bounds. ",
+                                           "Determine the sequence of ports. ", "Cargo is loaded and discharged. "),
+        }
+        for feature, parts in complete.items():
+            self.assertIn(feature, classify({"statement": "".join(parts)}, [], "")["features"])
+            for part in parts:
+                with self.subTest(feature=feature, missing=part):
+                    rest = "".join(text for text in parts if text != part)
+                    self.assertNotIn(feature, classify({"statement": rest}, [], "")["features"])
+
+    def test_provisioning_tariff_counts_once(self):
+        statement = ("Choose start times for activities subject to precedence. Select the capacities to install for "
+                     "renewable resources. Minimize resource investment costs.")
+        result = classify({"statement": statement, "input_schema": "Resource investment costs per resource."}, [], "")
+        self.assertEqual([row["signal"] for row in result["evidence"] if "provisioning" in row["signal"] or "tariff" in row["signal"]],
+                         ["priced renewable resource provisioning"])
+
+    def test_named_problems(self):
+        for text, family, feature in (
+            ("Resource investment problem. Activities have durations and precedence relations. Every unit of a resource has "
+             "a price. Minimize the total resource cost within the deadline.", "scheduling", "resource_provisioning"),
+            ("Resource availability cost problem: schedule the activities under precedence constraints before the due date.",
+             "scheduling", "resource_provisioning"),
+            ("Maritime inventory routing: tankers move a product between supply terminals and demand terminals.",
+             "inventory", "maritime_inventory_routing"),
+            ("Maritime inventory routing: decide which ships sail between which ports and how much they load. Stock levels at "
+             "each port stay within bounds in every period.", "inventory", "maritime_inventory_routing"),
+            ("Maximize a monotone submodular function over subsets of sensors, choosing at most k sensors.",
+             "knapsack", "submodular_selection"),
+        ):
+            with self.subTest(text=text):
+                result = classify({"statement": text}, [], "")
+                self.assertEqual((result["family"], result["confidence"]), (family, "medium"))
+                self.assertIn(feature, result["features"])
+
+    def test_cardinality_oracle_paraphrase(self):
+        task = {"statement": "Choose a subset of up to k elements of a ground set to maximize "
+                             "a monotone submodular objective."}
+        self.assertIn("submodular_selection", classify(task, [], "")["features"])
+
     def test_decision_variable_vs_network_data(self):
         task = {"statement": "Origins, destinations and commodity flows on capacitated arcs. "
                              "Precomputed shortest paths. Open charging stations at candidate sites.",

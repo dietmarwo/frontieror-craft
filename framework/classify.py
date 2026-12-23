@@ -70,11 +70,38 @@ OBSERVATION_POLICY = (r"policy|decision tree", r"scenarios?|faults?|diseases?|hy
 SERIAL_STATIONS = r"assembly line|" + ORDERED_STATIONS
 OPERATING_ROOMS = r"operating (?:rooms?|theatres?|theaters?)|surgical (?:rooms?|suites?)"
 
+RESOURCE_PROVISIONING = (
+    r"renewable resources?",
+    r"precedence|predecessors?",
+    r"start times?",
+    r"resource (?:provision(?:ing)?|investment) costs?|per unit costs? of provision",
+    r"provision levels?|amounts? (?:of (?:each |a |the )?resources? )?provid(?:ed|ing)|capacities to (?:install|purchase|provide)",
+)
+NAMED_PROVISIONING = (r"resource (?:investment|availability cost) problems?",
+                      r"precedence|predecessors?|successors?|projects?")
+SUBMODULAR_SELECTION = (
+    r"submodular (?:(?:set|set value|value|reward|utility) )?(?:functions?|objective|utility)|submodular (?:function )?maximi[sz]ation",
+    r"(?:select|choos|pick|find)\w* (?:a |the )?subset|(?:over|among) (?:all )?subsets|ground set",
+    r"cardinality (?:bound|limit|constraint)|(?:at most|up to|no more than|exactly) (?:[0-9]+|k) [a-z]+",
+)
+MARITIME_INVENTORY_ROUTING = (
+    r"vessels?|ships?|tankers?",
+    r"port (?:inventor(?:y|ies)|stocks?)"
+    r"|(?:inventor(?:y|ies)|stocks?)(?: levels?)? (?:at|of|in) (?:each |every |any |the |all )?(?:ports?|terminals?)",
+    # The route itself must be the decision. Words such as "load on each vessel route" name another one.
+    r"(?:(?:determin|decid|choos)(?:es?|ing)|select(?:s|ing)?|plan(?:s|ning)?) (?:(?:the|a|an|its|their|optimal|best|cheapest|feasible|complete|for (?:each|every|all) (?:vessels?|ships?|tankers?)) )*"
+    r"(?:(?:sequence|order) of ports|(?:vessel|ship|voyage|sailing) routes?|routes? of (?:the |each |every |all )?(?:vessels?|ships?|tankers?)"
+    r"|(?:voyage|sailing) plans?|voyages|which ports (?:the |each |every )?(?:vessels?|ships?|tankers?) (?:visits?|calls?))",
+    r"load(?:ed|ing|s)? (?:or|and) (?:discharg|unload)(?:ed|es|e|ing|s)?|cargo transfers?",
+)
+NAMED_MARITIME = (r"maritime inventory routing|inventory ship routing|ship inventory routing", r"ports?|terminals?")
+
 # Each signal has a strength and one or more required terms. A signal counts once
 # per source, regardless of the number of matching words, keys, or instances.
 FAMILIES = {
     "routing": (
         ("named routing model", 3, r"vehicle routing|inventory routing|production routing|travel(?:l)?ing salesm[ae]n|orienteering|dial a ride|arc routing"),
+        ("voyages with port inventory and cargo transfers", 3, *MARITIME_INVENTORY_ROUTING),
         ("routes and transport", 3, r"routes?|tours?", r"depots?|vehicles?|fleets?|travel(?:ling)?"),
         ("depot and travel", 2, r"depots?", r"travel (?:times?|distances?)|distance matrix|route (?:length|duration)"),
         ("visit sequence", 2, r"visits?|visited|serve[sd]?", r"stops?|customers?|cities|depots?", r"travel|tours?|routes?"),
@@ -83,6 +110,8 @@ FAMILIES = {
     ),
     "scheduling": (
         ("named scheduling model", 3, r"job shop|flow shop|open shop|parallel machines?|project schedul\w+|rcpsp|shift roster\w*|nurse (?:rostering|scheduling|roster)|unit commitment|timetabling|crew rostering"),
+        ("priced renewable resource provisioning", 5, *RESOURCE_PROVISIONING),
+        ("named resource investment model", 5, *NAMED_PROVISIONING),
         ("jobs on resources", 3, r"jobs?|operations?|tasks?|shifts?", r"machines?|processors?|workers?|resources?",
          r"durations?|processing times?|start times?|makespan|schedule[sd]?"),
         ("schedule timing", 2, r"makespan|sequence dependent setup|shift scheduling|machine schedule|machine of"),
@@ -142,6 +171,7 @@ FAMILIES = {
     ),
     "knapsack": (
         ("named knapsack model", 3, r"knapsack"),
+        ("submodular cardinality selection", 5, *SUBMODULAR_SELECTION),
         ("value under weight limit", 3, r"weights?|sizes?", ITEM_VALUE, r"capacit(?:y|ies)|weight limits?|weight budgets?"),
         ("chosen items", 2, selection("items?"), rf"weights?|{ITEM_VALUE}"),
     ),
@@ -157,6 +187,8 @@ FAMILIES = {
     ),
     "inventory": (
         ("named inventory model", 3, r"inventory (?:control|planning|balance)|lot siz(?:e|ing)|economic order quantity|order up to|base stock|reorder point"),
+        ("port stocks coupled to sailing and transfer choices", 4, *MARITIME_INVENTORY_ROUTING),
+        ("named maritime inventory model", 4, *NAMED_MARITIME),
         ("stock across periods", 3, r"inventor(?:y|ies)|stocks?", r"periods?|days?|weeks?|months?", r"replenish\w*|demand|production|orders?"),
         ("holding and shortages", 2, r"holding costs?|backlogs?|back orders?|backorders?|safety stocks?", r"inventor(?:y|ies)|stocks?|demand"),
         ("retail stock decisions", 2, r"retail(?:ers?| stores?)|stores?|products?", r"stocks?|inventor(?:y|ies)|replenish\w*",
@@ -217,6 +249,9 @@ FEATURES = {
 
 # Alternatives describe the same decision structure in prose or data fields.
 STRUCTURAL_FEATURES = {
+    "resource_provisioning": (RESOURCE_PROVISIONING, NAMED_PROVISIONING),
+    "submodular_selection": (SUBMODULAR_SELECTION,),
+    "maritime_inventory_routing": (MARITIME_INVENTORY_ROUTING, NAMED_MARITIME),
     "checkpointed_jobs": (STAGED_JOBS,),
     "charging_duties": (VEHICLE_DUTIES,),
     "cycle_chain_packing": (CYCLE_CHAINS,),
@@ -386,6 +421,15 @@ NEGATION = re.compile(
     r"\b(?:no(?! longer| more than| limit)|without|ignore[sd]?|(?:is|are|do|does|will|must|need) not) "
     r"(?:any |the )?(?:(?!and |or |but |instead |with )[a-z]+ ){0,3}$"
 )
+# These names occur in texts that only set a problem apart from them. Besides the general
+# negation, only articles and a few adjectives may stand between the contrast and the name,
+# so "non-negative submodular" stays a submodular task.
+CONTRASTED = re.compile(
+    NEGATION.pattern + r"|\bnon $|\b(?:not|unlike|contrast (?:to|with)|compared (?:to|with)|instead of|opposed to|(?:rather|other) than|neither|nor"
+    r"|(?:differs?|different) from) (?:(?:in|a|an|the|be|necessarily|well|known|classical?|standard|usual|related) ){0,5}$|\bspecial case of an? $"
+)
+CONTRASTED_TERMS = {NAMED_PROVISIONING[0], SUBMODULAR_SELECTION[0], NAMED_MARITIME[0]}
+POST_CONTRAST = re.compile(r"^ (?:is|are) (?:a |an )?(?:different|another|separate|not (?:considered|addressed|modell?ed|studied|solved))\b")
 POST_NEGATION = re.compile(r"^ (?:is |are )?(?:not (?:required|allowed|present|used|supported)|excluded|ignored)\b")
 
 
@@ -591,6 +635,9 @@ def patterns(terms):
     return tuple(re.compile(r"\b(?:" + term + r")\b") for term in terms)
 
 
+CONTRASTED_PATTERNS = {pattern.pattern for pattern in patterns(CONTRASTED_TERMS)}
+
+
 FAMILY_RULES = {
     family: [(signal, strength, patterns(terms)) for signal, strength, *terms in rules]
     for family, rules in FAMILIES.items()
@@ -727,9 +774,13 @@ DISPATCH_CONFLICTS = {
 
 
 def present(pattern, content):
+    contrasted = pattern.pattern in CONTRASTED_PATTERNS
+    before = CONTRASTED if contrasted else NEGATION
     for match in pattern.finditer(content):
-        prefix = content[max(0, match.start() - 40):match.start()]
-        if not NEGATION.search(prefix) and not POST_NEGATION.match(content[match.end():]):
+        prefix = content[max(0, match.start() - (80 if contrasted else 40)):match.start()]
+        rest = content[match.end():]
+        if (not before.search(prefix) and not POST_NEGATION.match(rest)
+                and not (contrasted and POST_CONTRAST.match(rest))):
             return True
     return False
 
@@ -852,8 +903,10 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
             if family == "scheduling" and source in structured_sources:
                 continue
             for signal, strength, terms in rules:
-                if family == "knapsack" and signal != "named knapsack model" and not knapsack_context:
+                if family == "knapsack" and signal in {"value under weight limit", "chosen items"} and not knapsack_context:
                     continue
+                if signal == "submodular cardinality selection" and task.get("objective") == "minimize":
+                    continue  # Marginal gains build a maximum, not a minimum.
                 if all(present(term, sample) for term in terms):
                     weight = strength * SOURCE_WEIGHTS[source]
                     evidence.append({"family": family, "source": source, "signal": signal, "weight": weight})
@@ -865,6 +918,19 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     # do not establish constraints on their own.
     feature_text = " | ".join(sample for source, sample in content.items() if source != "checker")
     features = sorted(detected_features(FEATURE_RULES, feature_text))
+    # A schema can supply the tariff for explicit provisioning decisions in
+    # the statement. Count the joint signal once without extra corroboration.
+    provisioning_rules = FEATURE_RULES["resource_provisioning"][0]
+    decision_rules = provisioning_rules[:3] + provisioning_rules[4:]
+    if ("resource_provisioning" in features
+            and all(present(rule, content["statement"]) for rule in decision_rules)
+            and present(provisioning_rules[3], content["input_schema"])
+            and not any(row["signal"] == "priced renewable resource provisioning" for row in evidence)):
+        evidence.append({"family": "scheduling", "source": "statement",
+                         "signal": "renewable resource decisions with an input tariff", "weight": 12})
+        scores["scheduling"] = scores.get("scheduling", 0) + 12
+    if "submodular_selection" in features and task.get("objective") == "minimize":
+        features.remove("submodular_selection")
     if present(SHOPS, feature_text):
         # Stations of a shop hold machines. Its own models apply, not those of a line.
         features = [name for name in features if name not in LINE_FEATURES]
@@ -934,6 +1000,15 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
                        for e in evidence)
     arc_witness = re.search(r"\b(?:arc flows?|flows? on|edge flows?|flow by|selected paths?|paths? used)\b",
                             content["output_schema"])
+    # Submodularity describes the value of a set. Where the text also gives the structure of
+    # another family, such as a schedule or a location model, that structure decides. One clue is not enough,
+    # because it can be the setting of the choice or one kind of value.
+    submodular = [row for row in evidence if row["signal"] == "submodular cardinality selection"]
+    if submodular and any(score >= 16 and family not in GENERIC | {"knapsack"} for family, score in scores.items()):
+        evidence = [row for row in evidence if row not in submodular]
+        scores["knapsack"] -= sum(row["weight"] for row in submodular)
+        if not scores["knapsack"]:
+            del scores["knapsack"]
     ranked = sorted(scores, key=lambda family: (-scores[family], family))
     # Matrix and integer clues are common in structured models. They are useful
     # for a fallback, while the domain's own structure guides the primary choice.
@@ -969,6 +1044,7 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     score = scores.get(family, 0)
     runner = next((other for other in contenders[1:]
                    if (family not in GENERIC or other not in GENERIC)
+                   and not ("maritime_inventory_routing" in features and {family, other} == {"inventory", "routing"})
                    and other not in SUBSUMED.get(family, ())), None)
     runner_score = scores[runner] if runner else 0
     support = sorted({row["source"] for row in evidence if row["family"] == family})

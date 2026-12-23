@@ -24,8 +24,14 @@ from supervisor import elapsed_targets
 MIB = 1024 * 1024
 MEMORY_RESERVE = 256 * MIB
 WORKER_SCRIPT = Path(__file__).resolve()
+# The machine refused a trial with one of these errors. It says nothing about the solver.
+NOT_STARTED = ("insufficient available memory", "assigned CPUs are unavailable", "trial setup failed")
 THREAD_POOLS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
                 "BLIS_NUM_THREADS", "GOTO_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "RAYON_NUM_THREADS")
+
+
+def not_started(result):
+    return str(result.get("error", "")).startswith(NOT_STARTED)
 
 
 def runtime_error(result, limit):
@@ -79,6 +85,7 @@ def _failure(cpus, error, elapsed_s=None, peak_process_kib=None, independent_che
 
 def _launch(job, cpus, search_threads=None, *, acceptance_lock=None, on_launch=None):
     provenance = {}
+    ran = False
     try:
         slug, limit = job["slug"], job["limit"]
         flow.check(flow.plain_name(slug), "invalid job slug")
@@ -111,6 +118,7 @@ def _launch(job, cpus, search_threads=None, *, acceptance_lock=None, on_launch=N
             run = subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
                                  capture_output=True, text=True, errors="replace",
                                  pass_fds=() if acceptance_lock is None else (acceptance_lock,))
+            ran = True
             if acceptance_lock is not None:
                 provenance["worker_returncode"] = run.returncode
             if run.returncode:
@@ -125,8 +133,9 @@ def _launch(job, cpus, search_threads=None, *, acceptance_lock=None, on_launch=N
                                 log=run.stderr.strip()[-flow.DIAGNOSTIC_CHARS:]) | provenance
             result["cpus"] = list(cpus)
             return result | provenance
-    except (KeyError, OSError, ValueError, TypeError, OverflowError) as error:
-        return _failure(cpus, f"trial setup failed: {error}") | provenance
+    except (KeyError, OSError, ValueError, TypeError, OverflowError, RecursionError) as error:
+        # A solver can break the cleanup of its folder. Such a trial ran, so it must not get another chance.
+        return _failure(cpus, f"trial {'cleanup' if ran else 'setup'} failed: {error}") | provenance
 
 
 def run_quiet_job(job, cpus, job_mib, acceptance_lock, on_launch):

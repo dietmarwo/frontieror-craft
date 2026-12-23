@@ -131,6 +131,29 @@ Exit codes are 0 for a pass, 1 for an audit that did not pass and 2 for invalid
 inputs or evidence. The gate sees only the report you name. Keep the reports
 of earlier runs, and do not repeat a failed audit until it passes.
 
+A passed repeat cannot clear a recorded unsafe run of the same selected
+source in the campaign. The audit lists these observations under
+`campaign_failures` with the panel record, arm, case, seed, limit and issues.
+This blocks a selection even when every cold repeat passed. The same campaign
+cannot pass later. Reproduce the failure on the listed case, fix the program
+and run a new campaign with the fixed source, which has another digest. The
+campaign keeps only cost, validity and time of a run, not the worker's log.
+
+Runs of other sources, runs of a calibration profile and runs of the failure
+reference with a longer `reference_limit` do not count. A trial that the
+machine could not start is no run at all. `discovery_replay.py` repeats it
+after a pause of 10 seconds and once more after 30 seconds. A repeat can run
+after the other arm of its pair. If the trial still cannot start, the
+evaluation aborts without evidence. Quiet acceptance aborts without a repeat.
+A trial that ran and left a folder that cannot be removed counts as a failure. Campaigns recorded before
+this rule may hold such a trial as a failure. Reports for affected campaigns
+made without `campaign_failures` no longer verify, and a new report does not
+pass. Reports for clean campaigns keep their format.
+
+If the statement and checker may disagree about the objective, use the
+[second objective adapter](framework/rehearsal_adapter.txt) in offline
+rehearsal before relying on gains. Check more than one instance type.
+
 Verification replays decisions and checks pins and the complete schedule
 from trusted local worker records without running the solver. Keep the report
 private and bind it to a [recommendation](AUTOMATION.md) for change detection.

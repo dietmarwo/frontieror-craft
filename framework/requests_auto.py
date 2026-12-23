@@ -299,6 +299,31 @@ _LINE_BALANCE_BOUNDS = (
 )
 
 
+# These texts depend on a label from the wording of the task. They state conditions
+# instead of facts, and the checker always decides.
+_FEATURE_GUIDANCE = {
+    "resource_provisioning": (
+        " If the amount of a renewable resource is a decision, the smallest allowed amount that covers its peak"
+        " concurrent use is enough for a given schedule, unless a larger amount lowers the cost. Take from the checker whether an activity still occupies"
+        " the resource at its finish time. Compute start windows from precedence and any stated deadline, respect"
+        " any stated bounds of the amounts, and price them as the checker does."
+    ),
+    "submodular_selection": (
+        " Implement the set function as the checker computes it, for every kind of value that the task defines. If"
+        " the statement defines it differently, follow the checker, because it decides the score, and say so in a"
+        " source comment. Test the empty set, single elements and overlapping elements. Rank additions by their"
+        " gain for the current set, not by a sum of single values. Only some set functions, for example weighted"
+        " coverage, have a compact mixed-integer linear model. Use one only if it reproduces the checker's value."
+    ),
+    "maritime_inventory_routing": (
+        " Build complete timed voyages and replay every vessel load and port stock over time before"
+        " publication, for each product and with the transfers of all vessels. Check whatever the task limits, for example start and end"
+        " positions, sailing and waiting times, draft and transfer amounts. Recompute each cost and revenue term"
+        " of the checker from the original decisions."
+    ),
+}
+
+
 def build(task: dict, checker: str, instances: list[dict], profile: dict, portfolio: dict,
           packages: list[str], files: dict[str, str], framework: dict[str, str],
           stage: str, attempt: int, floor: str | None = None,
@@ -358,6 +383,9 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         )
     if version == guide_policy.CURRENT:
         context["instruction"] += MODULE_POLICY + _FEASIBLE_FIRST
+        if classification.get("confidence") in ("high", "medium"):
+            for feature in classification.get("features", ()):
+                context["instruction"] += _FEATURE_GUIDANCE.get(feature, "")
         line_balance = {"ordered_stations", "fixed_station_count", "station_idle_objective"}.issubset(
             classification.get("features", ())
         )
