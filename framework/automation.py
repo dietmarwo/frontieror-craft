@@ -163,17 +163,23 @@ def repeated(root, slug, number, cases, folders, readonly):
     return record
 
 
-def compare(root, slug, task, alternatives, folders, *, resources, sizes, readonly, repeats):
-    """Compare a passing candidate with the floor. A close decision gets up to repeats further rounds of runs."""
-    path = folders["candidate"] / "comparison.json"
+def compare(root, slug, task, alternatives, folders, *, resources, sizes, readonly, repeats, earlier):
+    """Compare a passing candidate with the floor. A close decision gets up to repeats further rounds of runs.
+
+    earlier holds the repeated floor runs of the comparisons with previous candidates.
+    """
+    folder = folders["candidate"]
+    path = folder / "comparison.json"
     # The allowance of the first complete comparison stays, so a later run or replay decides the same.
     allowed = flow.read(path)["allowed_rounds"] if path.exists() else repeats
+    while (folder / f"repeat-{allowed + 1}.json").exists():  # An interrupted run left this round.
+        allowed += 1
     if local_checker.enabled(task):  # Its audit covers single runs only.
         allowed = 0
     require(type(allowed) is int and 0 <= allowed <= choose.REPEAT_ROUNDS, "Invalid number of repeated rounds")
     rounds = []
     while True:
-        choice = choose.choose(task, alternatives, resources=resources, sizes=sizes, repeats=rounds)
+        choice = choose.choose(task, alternatives, resources=resources, sizes=sizes, repeats=[*earlier, *rounds])
         cases = choose.repeat_cases(choice) if len(rounds) < allowed else []
         if not cases:
             fixed(path, {"allowed_rounds": allowed, "rounds": len(rounds), "decision": choice}, readonly)
@@ -181,9 +187,9 @@ def compare(root, slug, task, alternatives, folders, *, resources, sizes, readon
         rounds.append(repeated(root, slug, len(rounds) + 1, cases, folders, readonly))
 
 
-def defeat(task, choice, rounds, source):
-    """What a repair request may say about a valid candidate that did not replace the floor."""
-    return {"source": source, "against_floor_percent": [
+def defeat(task, choice, rounds, attempt, source):
+    """What the next request may say about a valid candidate that did not replace the floor."""
+    return {"attempt": attempt, "source": source, "decided_by": choice["method"], "against_floor_percent": [
         {"instance_number": number, "limit_s": task.get("limits", {}).get(name, task["seconds"]),
          "runs": 1 + sum(name in record["cases"] for record in rounds),
          "percent": round(100 * (choice["case_ratios"][name] - 1), 1)}
@@ -239,6 +245,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
     sizes = flow.input_sizes(root / "inputs" / slug, task)
     floor = lost = None
     best = None
+    floor_runs = []
     observations = []
     for stage in ("floor", "candidate"):
         if stage == "candidate" and floor_only:
@@ -294,14 +301,17 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                 choice, rounds = compare(root, slug, task, alternatives,
                                          {"floor": folder / passed["floor"], "candidate": here},
                                          resources=resources, sizes=sizes, readonly=readonly or recording,
-                                         repeats=repeats)
+                                         repeats=repeats, earlier=floor_runs)
+                floor_runs.extend({"cases": record["cases"], "floor": record["floor"]} for record in rounds)
                 if best is None or choice["winner"] == stage or (
                         choice["scores"].get(stage, 0) > best[0]["scores"].get(stage, 0)):
                     best = choice, here.name
-                if choice["winner"] == stage:
+                # Equal results on every case, decided by the time used, leave nothing to learn for another attempt.
+                equal = "case_ratios" in choice and all(ratio == 1 for ratio in choice["case_ratios"].values())
+                if choice["winner"] == stage or equal:
                     break
                 # A valid candidate that does not replace the floor uses up its attempt like a failed one.
-                lost = defeat(task, choice, rounds, program)
+                lost = defeat(task, choice, rounds, attempt, program)
                 failures = feedback([row for record in rounds for row in record[stage]])
                 continue
             failures = feedback(rows)
@@ -314,6 +324,8 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
         choice = choose.choose(task, alternatives, resources=resources, sizes=sizes)
     winner = choice["winner"]
     require(winner in passed, "No complete checked alternative")
+    if winner in choice.get("failed_repeats", {}):
+        summary["warning"] = f"The selected {winner} failed a repeated run: {choice['failed_repeats'][winner]}"
     selected = passed[winner]
     source = folder / selected / "source.py"
     fixed(selection, {**binding, **choice, guide_policy.FIELD: guide_policy.CURRENT, "floor_only": floor_only, "selected": selected,

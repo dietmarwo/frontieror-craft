@@ -18,8 +18,9 @@ TRIAL_ERRORS = (OSError, ValueError, KeyError, TypeError, SyntaxError, OverflowE
 DEFAULT_MAX_NORMALIZED_LOSS = 0.02
 # One run of a time-limited search is one draw. In the practice round of 23 December a lucky floor run of
 # 347,078 hid that its next three runs gave 299,344 to 321,581, and a better candidate was rejected.
+# Such a difference on one of three cases moves the mean by about 0.04.
 REPEAT_ROUNDS = 2
-CLOSE_MARGIN = 0.03
+CLOSE_MARGIN = 0.05
 
 
 def _number(value):
@@ -168,12 +169,17 @@ def _mean(values):
 
 
 def _averages(checked, repeats, limits):
-    """Join the first full runs with the repeated ones. Also name the alternatives with a failed repeat."""
+    """Join the first full runs with the repeated ones. Also name the alternatives with a failed repeat.
+
+    A record without the candidate holds floor runs from the comparison with an earlier candidate.
+    """
     runs = {name: {key: [value] for key, value in values.items()} for name, values in checked.items()}
     failed = {}
     for record in repeats:
         expected = {("full", case, limits[case]) for case in record["cases"]}
         for name in runs:
+            if name not in record:
+                continue
             try:
                 for key, value in _review(record[name], expected).items():
                     runs[name][key].append(value)
@@ -202,7 +208,7 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
     """Choose by full-run quality after every floor and full case passes.
 
     sizes maps instance names to bytes on disk and sets the expected coverage of large inputs.
-    repeats lists further rounds of both alternatives at the official limits. Averages then decide.
+    repeats lists further runs of one or both alternatives at the official limits. Averages then decide.
     """
     if not _number(max_normalized_loss) or not 0 <= max_normalized_loss <= 1:
         raise ValueError("Maximum normalized loss must be a finite number between 0 and 1")
@@ -241,7 +247,7 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
     limits = {name: task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"]}
     if repeats:
         checked, failed = _averages(checked, repeats, limits)
-        decision["repeat_rounds"] = len(repeats)
+        decision["repeat_rounds"] = sum("candidate" in record for record in repeats)
         if failed:
             # Both passed once. An unreliable solver loses to one without a failure, else the floor stays.
             winner = "candidate" if set(failed) == {"floor"} else "floor"

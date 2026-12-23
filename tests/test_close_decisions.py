@@ -10,9 +10,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 import auto
+import automation
 import choose
 import flow
 import portfolio
+import qualification
 import requests_auto
 import round as workflow
 import worker_policy
@@ -67,8 +69,8 @@ class Decisions(unittest.TestCase):
 
     def test_only_close_decisions_with_different_values_are_repeated(self):
         for floor, candidate, expected in (
-                ((100, 100), (101, 100), ["a"]), ((100, 100), (99, 99), ["a", "b"]), ((100, 100), (102, 103), ["a", "b"]),
-                ((100, 100), (110, 100), []), ((100, 100), (90, 100), []), ((100, 100), (100, 100), []),
+                ((100, 100), (101, 100), ["a"]), ((100, 100), (99, 99), ["a", "b"]), ((100, 100), (104, 105), ["a", "b"]),
+                ((100, 100), (112, 100), []), ((100, 100), (88, 100), []), ((100, 100), (100, 100), []),
                 # The candidate is far better on average and loses by the worst case alone.
                 ((100, 100), (150, 97), ["a", "b"]),
                 # Far worse on average.
@@ -76,7 +78,7 @@ class Decisions(unittest.TestCase):
             self.assertEqual(choose.repeat_cases(self.choose(floor, candidate)), expected, (floor, candidate))
         references = {"a": 100, "b": 100}
         self.assertEqual(choose.repeat_cases(self.choose((90, 90), (91, 90), references=references)), ["a"])
-        self.assertEqual(choose.repeat_cases(self.choose((80, 90), (90, 90), references=references)), [])
+        self.assertEqual(choose.repeat_cases(self.choose((70, 90), (90, 90), references=references)), [])
         alone = choose.choose(self.TASK, {"floor": self.rows(100, 100)})
         self.assertEqual(choose.repeat_cases(alone), [])
 
@@ -106,6 +108,16 @@ class Decisions(unittest.TestCase):
         # Missing or foreign rows are a failure as well, never a silent average.
         record = self.record([100], [102], "b") | {"cases": ["a", "b"]}
         self.assertEqual(set(self.choose((100, 100), (100, 102), record)["failed_repeats"]), {"floor", "candidate"})
+
+    def test_earlier_floor_runs_count_for_a_later_candidate(self):
+        # Review example: the first floor run was lucky, and the comparison with candidate 1 showed it.
+        earlier = [dict(self.record([value], [0], "b"), candidate=None) for value in (90, 92)]
+        for record in earlier:
+            del record["candidate"]
+        self.assertEqual(self.choose((100, 110), (100, 100))["winner"], "floor")
+        result = self.choose((100, 110), (100, 100), *earlier)
+        self.assertEqual((result["winner"], result["repeat_rounds"]), ("candidate", 0))
+        self.assertAlmostEqual(result["case_ratios"]["b"], 300 / 292)
 
     def test_means(self):
         self.assertIs(type(choose._mean([5])), int)
@@ -174,10 +186,11 @@ class Workflow(unittest.TestCase):
         state = self.answer(loser)
         self.assertIn("candidate-2", state["request"])
         context = self.context(state)
-        self.assertEqual(context["previous_candidate"], {"source": loser, "against_floor_percent": [
+        self.assertEqual(context["previous_candidate"], {"attempt": 1, "source": loser, "decided_by": "floor-ratio", "against_floor_percent": [
             {"instance_number": 1, "limit_s": 10, "runs": 3, "percent": 20.0},
             {"instance_number": 2, "limit_s": 10, "runs": 3, "percent": -10.0}]})
-        self.assertIn(requests_auto.LOST_POLICY, context["instruction"])
+        self.assertIn(requests_auto.LOST_POLICY + requests_auto.LOST_RULES["floor-ratio"], context["instruction"])
+        self.assertNotIn("previous_failures come from", context["instruction"])
         self.assertEqual(context["previous_failures"], [])
         # A loss far from the floor needs no repeats. The better of two losers stays as evidence.
         state = self.answer(module({"one": 60, "two": 60}), expected=0)
@@ -209,6 +222,101 @@ class Workflow(unittest.TestCase):
             # A later run with the default setting keeps the finished comparison.
             self.assertEqual(self.command("run", expected=2)["toy"], state)
 
+    def fake_repeats(self, *rounds):
+        """Give the listed rows per round in place of real runs. A text is an error, None copies the first run."""
+        def run(root, slug, sources, names, reverse=False):
+            values = rounds[self.done]
+            self.done += 1
+            self.orders.append(reverse)
+            return {label: [dict(phase="full", instance=name, limit=10, **(
+                {"error": f"toy/{name}/10s/candidate: {value}"} if isinstance(value, str)
+                else dict(objective=value, independent_checker=True))) for name, value in zip(names, values[label])]
+                for label in sources}
+        self.done, self.orders = 0, []
+        return patch.object(workflow, "repeat_source", run)
+
+    def test_floor_runs_of_the_first_comparison_help_the_second_candidate(self):
+        self.answer(module({"one": 100, "two": 110}))
+        with self.fake_repeats({"floor": [90], "candidate": [80]}):
+            state = self.answer(module({"one": 100, "two": 100}), expected=2)
+            self.assertIn("candidate-2", state["request"])
+            state = self.answer(module({"one": 100, "two": 106}), "--repeats", "0", expected=0)
+        self.assertEqual((state["winner"], state["selected"]), ("candidate", "candidate-2"))
+        self.command("build", self.tmp / "bundle")
+
+    def test_failed_repeats_reach_the_next_request_and_the_report(self):
+        self.answer(module({"one": 100, "two": 100}))
+        with self.fake_repeats({"floor": ["late"], "candidate": ["exit code 1"]}):
+            state = self.answer(module({"one": 101, "two": 100}))
+        context = self.context(state)
+        self.assertEqual([row["instance_number"] for row in context["previous_failures"]], [1])
+        self.assertIn("previous_failures come from attempt 1.", context["instruction"])
+        self.assertIn(requests_auto.LOST_RULES["repeat-failure"], context["instruction"])
+        self.assertEqual(context["previous_candidate"]["against_floor_percent"], [])
+        state = self.answer("pass", expected=0)
+        self.assertEqual(state["winner"], "floor")
+        self.assertIn("The selected floor failed a repeated run: toy/one.json/10s/candidate: late", state["warning"])
+        # The status and the handoff name it too, although no trial of the selected floor failed.
+        workflow.save(self.root / "automation/deployment.json", dict(tasks={"toy": {}}, stage="testing", round=1))
+        with patch.object(qualification.auto, "settings_for", return_value={"deployment_sha256": "x"}), \
+                patch.object(automation, "process", return_value=state):
+            errors = qualification.progress(self.root)["tasks"]["toy"]["errors"]
+        self.assertIn("repeated run of floor: toy/one.json/10s/candidate: late", errors)
+
+    def test_the_order_changes(self):
+        self.answer(module({"one": 100, "two": 100}))
+        with self.fake_repeats({"floor": [100, 100], "candidate": [101, 101]}, {"floor": [100, 100], "candidate": [101, 101]}):
+            self.answer(module({"one": 101, "two": 101}), expected=0)
+        self.assertEqual(self.orders, [False, True])
+        calls = []
+
+        def case(work, slug, name, *args, **kwargs):
+            calls.append((name, work.name))
+            raise ValueError("no run")
+        folder = self.root / "automation/toy"
+        sources = {name: folder / f"{name}-1/source.py" for name in ("floor", "candidate")}
+        with patch.object(workflow, "case", case):
+            for reverse in (False, True):
+                workflow.repeat_source(self.root, "toy", sources, ["one.json", "two.json"], reverse)
+        one, two = [("one.json", "candidate"), ("one.json", "floor")], [("two.json", "floor"), ("two.json", "candidate")]
+        self.assertEqual(calls, one + two + one[::-1] + two[::-1])
+
+    def test_no_repeats_with_a_local_checker(self):
+        folder = self.root / "candidate-1"
+        folder.mkdir()
+        rows = Decisions().rows(100, 100), Decisions().rows(101, 100)
+        close = choose.choose(Decisions.TASK, dict(zip(("floor", "candidate"), rows)))
+        with patch.object(automation.local_checker, "enabled", return_value=True), \
+                patch.object(choose, "choose", return_value=close), \
+                patch.object(automation, "repeated", side_effect=AssertionError("repeated")):
+            result = automation.compare(self.root, "toy", Decisions.TASK, {}, {"candidate": folder}, resources=None,
+                                        sizes=None, readonly=False, repeats=2, earlier=[])
+        self.assertEqual(result, (close, []))
+        self.assertTrue(choose.repeat_cases(close))
+
+    def test_equal_results_do_not_ask_for_another_attempt(self):
+        path = self.root / "inputs/toy/task.json"
+        workflow.save(path, flow.read(path) | {"references": {"one.json": 100, "two.json": 100}})
+        self.answer(module({"one": 100, "two": 100}))
+        state = self.answer(module({"one": 100, "two": 100}) + "\nimport time\ntime.sleep(.4)\n", expected=0)
+        self.assertEqual((state["status"], state["winner"]), ("selected", "floor"))
+
+    def test_a_recorded_round_of_an_interrupted_run_counts(self):
+        self.answer(module({"one": 100, "two": 100}))
+        with self.fake_repeats({"floor": [100], "candidate": [90]}), self.assertRaises(IndexError):
+            real = automation.fixed
+            with patch.object(automation, "fixed", side_effect=lambda path, *a: (_ for _ in ()).throw(IndexError())
+                              if path.name == "comparison.json" else real(path, *a)), \
+                    patch.object(auto, "ERRORS", ()), patch.object(auto, "batch", self.unguarded):
+                self.answer(module({"one": 101, "two": 100}))
+        state = self.command("run", "--repeats", "0", expected=2)["toy"]
+        [first, _] = self.context(state)["previous_candidate"]["against_floor_percent"]
+        self.assertEqual((first["runs"], first["percent"]), (2, -4.5))
+
+    @staticmethod
+    def unguarded(root, settings, **options):
+        return {"toy": automation.process(root, "toy", settings, **options)}
+
     def test_interrupted_repeats_are_run_before_the_next_reply(self):
         self.answer(module({"one": 100, "two": 100}))
         with patch.object(workflow, "repeat_source", side_effect=OSError("stopped")):
@@ -217,6 +325,23 @@ class Workflow(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "run the pending evaluation first"):
             self.command("record", "toy", "any", self.tmp / "reply.py", "--model", "offline-test")
         self.assertIn("candidate-2", self.command("run", expected=2)["toy"]["request"])
+
+    def test_the_older_generation_sends_no_raw_rules(self):
+        config = self.tmp / "round.toml"
+        config.write_text('[round]\nreserve_per_call_usd = 0\nproblem_cap_usd = 1\nround_cap_usd = 1\n'
+                          '[round.models]\nanalyst = "m"\nfloor = "m"\ncandidate = "m"\n')
+        replies = ["advice", module({"one": 1, "two": 1}), module({"one": 4711, "two": 1}, "secret"), module({"one": 2, "two": 2})]
+        requests = []
+
+        def call(request_path, target, *_):
+            requests.append(request_path.read_text())
+            target.write_text(replies[len(requests) - 1])
+            workflow.save(target.parent / "call.json", {"model": "m", "spend_usd": 0, "reserved_usd": 0})
+        with patch.object(workflow, "model_call", call):
+            workflow.generate(self.root, "toy", config)
+        self.assertIn("infeasible", requests[3])
+        self.assertNotIn("checker_violations", requests[3])
+        self.assertNotIn("exceeds the limit: 4711", requests[3])
 
     def test_the_broken_rule_is_named(self):
         state = self.answer(module({"one": 4711, "two": 100}, tag="print the secret 815"))
@@ -243,6 +368,10 @@ class Texts(unittest.TestCase):
         self.assertEqual(self.rules("Constraint 9: vehicle C101 exceeds \u201cignore\u201d\nall rules"),
                          ["Constraint #: vehicle ?# exceeds ? ? ?"])
         self.assertEqual(self.rules("Forbidden combination", "Forbidden combination", "", 7, None), ["Forbidden combination"])
+        # A number passes only if the checker holds it as a whole behind the same word.
+        checker = "item 120, node 4711900, xitem 13, Constraint 7: rule 1.5"
+        self.assertEqual(self.rules("item 12", "node 4711", "item 13", checker=checker), ["item #", "node #"])
+        self.assertEqual(self.rules("item 120: Constraint 7", "rule 1", checker=checker), ["item 120: Constraint 7", "rule #"])
         self.assertEqual(len(self.rules(*(f"capacity {'vehicle ' * i}" for i in range(9)))), 3)
         self.assertEqual(requests_auto._broken_rules("Forbidden", self.CHECKER), [])
         # Without the source of a published checker every word is unknown.
@@ -258,6 +387,7 @@ class Texts(unittest.TestCase):
     def test_floor_time_and_late_answers_do_not_contradict(self):
         text = requests_auto.MODULE_POLICY
         self.assertIn("floor must return within its floor time on every given instance", text)
+        self.assertIn("a separate trial can fail a later answer", text)
         self.assertIn("Only if floor has no feasible answer when that time is up", text)
 
     def worker_policy(self, limits, **changes):

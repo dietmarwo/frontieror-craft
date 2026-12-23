@@ -737,7 +737,8 @@ def generate(root, slug, config, sender=openrouter):
         alternatives.append((answer, results))
         if all("error" not in row for row in results):
             break
-        feedback.append(json.dumps(results))
+        # The rules named by the checker can quote the instance. Only the automatic workflow filters them.
+        feedback.append(json.dumps([{k: v for k, v in row.items() if k != "checker_violations"} for row in results]))
     eligible = [(path, results) for path, results in alternatives if all("error" not in row for row in results)]
     require(eligible, f"{slug}: no candidate passed")
     source, results = eligible[0] if flow.stage1_floor_only(task) else max(

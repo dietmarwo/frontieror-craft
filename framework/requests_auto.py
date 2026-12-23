@@ -64,9 +64,9 @@ IMPORT_POLICY = (
 MODULE_POLICY = (
     " start is a time and never the floor's answer. floor and improve run in one process, so keep that answer"
     " in a module variable if improve needs it. floor must return within its floor time on every given instance: a"
-    " separate trial fails a later answer. A hidden instance can be harder. Only if floor has no feasible answer when"
+    " separate trial can fail a later answer. A hidden instance can be harder. Only if floor has no feasible answer when"
     " that time is up, keep searching until about 80% of the first remaining_time() is used. In a full run a late"
-    " answer from floor still counts, while an infeasible or missing one fails the run. Compute objective_value"
+    " answer from floor can still count, while an infeasible or missing one fails the run. Compute objective_value"
     " exactly as the checker does, in the same order of summation, because any difference costs a second checker run."
     " No exception in improve may end the process."
 )
@@ -79,14 +79,25 @@ HIGHS_POLICY = (
     " columns with presolve switched off, or in a child started with subprocess which improve kills and waits for"
     " before deadline. Avoid multiprocessing: except with fork it leaves a helper process, which fails the run."
 )
-# Sent when a valid candidate lost against the floor and an attempt is left.
+# Sent when a valid candidate did not beat the floor and an attempt is left. The rule depends on the comparison.
 LOST_POLICY = (
-    " previous_candidate holds an earlier complete module. Every first trial of it passed, but it did not replace the"
-    " floor. against_floor_percent compares its average result with the floor module's per instance: negative means"
-    " worse, and an empty list means that a repeated run failed. A candidate replaces the floor only if it is better"
-    " on average and at most 2 percent worse on every instance. Where the floor module gave the better results, keep"
-    " its search or beat it. Find out why previous_candidate falls behind there, and return a stronger complete module."
+    " previous_candidate holds your complete module of an earlier attempt. Every first trial of it passed, but it did"
+    " not replace the floor. "
 )
+_LOST_ADVICE = (
+    " against_floor_percent compares its average result with the floor module's per instance: negative means worse."
+    " Where the floor module gave the better results, keep its search or beat it. Find out why previous_candidate"
+    " falls behind there, and return a stronger complete module."
+)
+LOST_RULES = {
+    "floor-ratio": "A candidate replaces the floor only if it is better on average and at most 2 percent worse on"
+                   " every instance." + _LOST_ADVICE,
+    "reference-ratio": "A candidate replaces the floor only if its average score against the reference values is"
+                       " higher." + _LOST_ADVICE,
+    "repeat-failure": "It failed when its trial at the official limit was repeated. Find a cause that shows only in"
+                      " some runs, for example an unchecked answer or a phase near the deadline, and return a"
+                      " complete module that passes every time.",
+}
 SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY + IMPORT_POLICY
 
 SYSTEM = """Write a complete Python 3.12 solver module. Return only raw Python source,
@@ -157,7 +168,8 @@ def _broken_rules(texts, checker):
         if word is None:
             return "#"
         if word in words:
-            return match.group() if match.group() in checker else word + gap + "#"
+            literal = r"(?<![A-Za-z_])" + re.escape(match.group()) + r"(?![\d.]*\d)"
+            return match.group() if re.search(literal, checker) else word + gap + "#"
         return "?" + gap + "#"
 
     rules = []
@@ -418,7 +430,9 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         context["previous_floor_source"] = floor
     if lost is not None:
         context["previous_candidate"] = lost
-        context["instruction"] += LOST_POLICY
+        context["instruction"] += LOST_POLICY + LOST_RULES[lost["decided_by"]]
+        if feedback:
+            context["instruction"] += f" previous_failures come from attempt {attempt - 1}."
     request = {
         "version": VERSION,
         "task": deepcopy(task),
