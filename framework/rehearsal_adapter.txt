@@ -58,13 +58,23 @@ Implement the same recompute(instance, solution) interface independently
 from the statement. A different file hash is required but cannot prove
 independence. Each subprocess gets its own timeout_seconds budget. After
 the checker and primary adapter agree, the statement adapter runs in
-another isolated interpreter with the claim removed. Exact agreement adds
+another isolated interpreter. Its solution argument has no objective_value.
+Two integers must be equal. If one value is a float, the two may differ by a
+relative or absolute 1e-9, because another order of summation changes the last
+bits. The claim must still equal the primary value exactly. Agreement adds
 statement_check with the statement objective and adapter digest. Disagreement
 returns feasible false with reason statement_objective_mismatch and a nested
 objective_disagreement containing both values and adapter digests. Never
 rank such a result. Investigate units, indexing, scenario probabilities
-and conflicting definitions before resuming evaluation. If the optional
-pin is absent the existing primary check is unchanged.
+and conflicting definitions before resuming evaluation. The published checker
+decides the score, so a solver must follow it, not the statement.
+
+If the claim differs from the primary value, the reason stays
+independent_objective_mismatch. The report then shows the statement value too,
+as statement_check if both adapters agree against the claim or as
+objective_disagreement if they do not. A statement adapter that fails here is
+named in statement_error. If the optional pin is absent the existing primary
+check is unchanged.
 
 Successful reports bind both checked snapshots by SHA-256 in checked_sha256.
 Compare them with the predeclared instance and captured solution digests. A

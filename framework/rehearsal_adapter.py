@@ -235,6 +235,13 @@ def _recompute(adapter, expected, instance_path, solution_path, result_path):
     _write_report(result_path, report)
 
 
+def _agree(first, second):
+    """Compare two implementations. Another order of summation changes the last bits of a float."""
+    if type(first) is int and type(second) is int:
+        return first == second
+    return math.isclose(first, second, rel_tol=1e-9, abs_tol=1e-9)
+
+
 def _objective_report(adapter, expected, instance, solution, claim):
     if not _finite(claim):
         return {"feasible": False, "reason": "invalid_claim"}
@@ -257,7 +264,7 @@ def _objective_report(adapter, expected, instance, solution, claim):
 
 def _evaluate(config_path, instance_path, solution_path):
     native = None
-    disagreement = None
+    corroboration = {}
     try:
         pins, seconds = _config(config_path)
         _verify(pins)
@@ -293,10 +300,35 @@ def _evaluate(config_path, instance_path, solution_path):
                 _verify(inputs)
                 if status != 0:
                     raise Rejected(f"{stage}_failed")
-                return _read_report(path, stage)
+                report = _read_report(path, stage)
+                path.unlink()  # The second implementation must not find the first result.
+                return report
+
+            def compare(objective):
+                """Report the objective of the statement beside the primary one."""
+                stated = calculate("statement_adapter")
+                # A difference from the claim is expected here. Only the two implementations are compared.
+                if not stated["feasible"] and stated.get("reason") != "independent_objective_mismatch":
+                    raise Rejected("statement_recomputation_failed")
+                value = stated.get("computed_objective_value" if stated["feasible"] else "recomputed_value")
+                if not _finite(value):
+                    raise Rejected("statement_recomputation_failed")
+                digest = pins["statement_adapter"][1]
+                if _agree(objective, value):
+                    return {"statement_check": {"objective": value, "sha256": digest}}
+                return {"objective_disagreement": {"primary": objective, "statement": value,
+                                                   "adapter_sha256": pins["adapter"][1],
+                                                   "statement_adapter_sha256": digest}}
 
             independent = calculate("adapter")
             if not independent["feasible"]:
+                recomputed = independent.get("recomputed_value")
+                if "statement_adapter" in pins and _finite(recomputed):
+                    # The solver may have followed the statement, so show both definitions.
+                    try:
+                        corroboration = compare(recomputed)
+                    except Rejected as error:
+                        corroboration = {"statement_error": str(error)}
                 raise Rejected(independent["reason"])
             objective = independent.get("computed_objective_value")
             if not _finite(objective):
@@ -305,28 +337,16 @@ def _evaluate(config_path, instance_path, solution_path):
                 published = native["computed_objective_value"]
                 if not _finite(published) or published != objective:
                     raise Rejected("checker_objective_mismatch")
-            corroboration = {}
             if "statement_adapter" in pins:
-                stated = calculate("statement_adapter")
-                if not stated["feasible"]:
-                    if stated.get("reason") == "independent_objective_mismatch":
-                        disagreement = {"primary": objective, "statement": stated.get("recomputed_value"),
-                                        "adapter_sha256": pins["adapter"][1],
-                                        "statement_adapter_sha256": pins["statement_adapter"][1]}
-                        raise Rejected("statement_objective_mismatch")
-                    raise Rejected("statement_recomputation_failed")
-                value = stated.get("computed_objective_value")
-                if not _finite(value) or value != objective:
+                corroboration = compare(objective)
+                if "objective_disagreement" in corroboration:
                     raise Rejected("statement_objective_mismatch")
-                corroboration = {"statement_check": {"objective": value, "sha256": pins["statement_adapter"][1]}}
             return {**native, **corroboration, "computed_objective_value": objective, "rehearsal_only": True,
                     "checked_sha256": {name: pin[1] for name, pin in inputs.items()},
                     "native_report": native}
     except (Rejected, OSError) as error:
         reason = str(error) if isinstance(error, Rejected) else "evaluation_io_error"
-        report = {"feasible": False, "reason": reason, "rehearsal_only": True}
-        if disagreement is not None:
-            report["objective_disagreement"] = disagreement
+        report = {"feasible": False, "reason": reason, "rehearsal_only": True, **corroboration}
         if native is not None:
             report["native_report"] = native
         return report

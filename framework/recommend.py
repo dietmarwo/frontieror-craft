@@ -134,7 +134,9 @@ def _cold_audit(record, base, slug, current, inputs_root):
         audit = discovery_audit.verify(work, plan, report)
     except (ValueError, KeyError, TypeError) as error:
         raise ValueError(f"{slug}: cold audit cannot be verified: {error}") from error
-    require(isinstance(audit, dict) and audit.get("ok") is True, f"{slug}: cold audit failed")
+    require(isinstance(audit, dict), f"{slug}: cold audit failed")
+    counts = [f"{len(audit[key])} {key}" for key in ("failures", "not_started", "campaign_failures") if audit.get(key)]
+    require(audit.get("ok") is True, f"{slug}: cold audit failed ({', '.join(counts) or 'no reason recorded'})")
     require(audit.get("slug") == slug and audit.get("selected_sha256") == current["solver_sha256"],
             f"{slug}: cold audit problem or solver differs from the archive")
     limits = audit.get("limits")

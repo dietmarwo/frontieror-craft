@@ -108,12 +108,13 @@ class Session:
         """Keep failed observations by exact source, independently of paired ranking."""
         for row in evidence["rows"]:
             for arm in ("base", "trial"):
-                limit = reference_limit if arm == "trial" and reference_limit else row["limit"]
-                issues = _safety_issues(row[arm], limit)
+                if arm == "trial" and reference_limit not in (None, row["limit"]):
+                    continue  # No official run has the longer time of a failure reference.
+                issues = _safety_issues(row[arm], row["limit"])
                 if issues:
                     source = evidence[arm + "_sha256"]
                     self.unsafe_runs.setdefault(source, []).append(dict(
-                        record=key, arm=arm, case=row["case"], seed=row["seed"], limit=limit, issues=issues))
+                        record=key, arm=arm, case=row["case"], seed=row["seed"], limit=row["limit"], issues=issues))
 
     def evaluate(self, key, phase, number, base, trial, *, profile=None):
         cfg = self.cfg

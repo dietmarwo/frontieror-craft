@@ -73,6 +73,40 @@ class Audit(unittest.TestCase):
         self.assertEqual(report["campaign_failures"], [dict(record="development", arm="trial", case="stress",
                                                             seed=1, limit=4, issues=["late"])])
 
+    def test_campaign_with_a_failed_run_cannot_pass_the_audit(self):
+        fixture = paired.PairedReplay()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        bank = fixture.calibrated_bank()
+        witness = fixture.root / "witness.json"
+        witness.write_text(json.dumps({"values": [24, 19], "action": "wrong-cost"}))
+        for item in bank["panels"]["failure:1"]:
+            item["input_sha256"] = replay._sha(witness)
+        fixture.bank_path.write_text(json.dumps(bank))
+        pins = replay.commitment(fixture.bank_path)
+        base = str(fixture.root / "trial.py")
+        config = discovery.read(self.work / "config.json") | dict(
+            base=base, checker_sha256=pins["checker_sha256"],
+            distribution_calibration=replay.distribution_commitment(fixture.bank_path),
+            failure_discovery={"reference": base, "min_gain": .01, "panel_sha256": pins["panel_sha256"],
+                               "reference_limit": 9},
+            evaluate_command=[sys.executable, "-B", replay.__file__, str(fixture.bank_path)])
+        work = self.root / "unsafe-screen"
+        discovery.Session(work).run(config, screen_only=True)
+        report = cold.audit(work, self.plan, self.report)
+        self.assertEqual((report["passed"], report["planned"], report["failures"]), (4, 4, []))
+        self.assertFalse(report["ok"])
+        # The reference arm is the same file, but its runs had the longer time.
+        self.assertEqual([(row["record"], row["arm"], row["case"], row["seed"], row["limit"])
+                          for row in report["campaign_failures"]],
+                         [("r1-failure", "base", "witness", seed, 4) for seed in (13, 14)])
+        self.assertEqual(cold.verify(work, self.plan, self.report), report)
+        for changed in ({k: v for k, v in report.items() if k != "campaign_failures"},
+                        report | dict(campaign_failures=report["campaign_failures"][:1]), report | dict(ok=True)):
+            self.report.write_bytes(discovery.encode(changed))
+            with self.assertRaises(ValueError):
+                cold.verify(work, self.plan, self.report)
+
     def test_tied_screen_does_not_clear_new_checker_failure(self):
         self.assertFalse(self.screen["failure_discovery"]["allow"])
         self.cases[0] = self.case("bad", {"values": [24, 19], "action": "wrong-cost"})

@@ -17,10 +17,6 @@ import sample
 from supervisor import elapsed_targets
 
 
-# The machine refused these trials. They say nothing about the solver, and the audit does not pass either.
-NOT_STARTED = ("insufficient available memory", "assigned CPUs are unavailable", "trial setup failed")
-
-
 def positive_limit(value):
     return type(value) in (int, float) and math.isfinite(value) and value > 0
 
@@ -111,7 +107,7 @@ def _assess(binding, schedule, runs):
         limit = expected["limit"]
         verdict = replay._verdict(result, limit)
         reason = result.get("error") or result.get("checker_warning") or race_workers.runtime_error(result, limit)
-        if str(result.get("error", "")).startswith(NOT_STARTED):
+        if race_workers.not_started(result):
             not_started.append(dict(**expected, reason=reason))
         elif reason or not verdict["valid"] or verdict["wall"] <= 0:
             reason = reason or "unsafe or unchecked result"

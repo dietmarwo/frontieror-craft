@@ -77,17 +77,23 @@ RESOURCE_PROVISIONING = (
     r"resource (?:provision(?:ing)?|investment) costs?|per unit costs? of provision",
     r"provision levels?|amounts? (?:of (?:each |a |the )?resources? )?provid(?:ed|ing)|capacities to (?:install|purchase|provide)",
 )
+NAMED_PROVISIONING = (r"resource (?:investment|availability cost) problems?", r"precedence|predecessors?")
+# A text can also mention the property to deny it or to describe a linear value.
 SUBMODULAR_SELECTION = (
-    r"(?:approximately )?submodular (?:set )?(?:function|objective|utility)|submodular maximization",
-    r"select\w* (?:a |the )?subset|choos\w* (?:a |the )?subset|ground set",
-    r"cardinality (?:bound|limit|constraint)|(?:at most|up to|no more than) (?:[0-9]+|k) (?:elements?|items?|members?)",
+    r"(?<!non )(?<!not )(?<!not a )(?<!not be )(?<!not be a )(?<!case of )(?<!case of a )"
+    r"submodular (?:(?:set|set value|value|reward) )?(?:functions?|objective|utility)|submodular (?:function )?maximi[sz]ation",
+    r"(?:select|choos|pick|find)\w* (?:a |the )?subset|(?:over|among) (?:all )?subsets|ground set",
+    r"cardinality (?:bound|limit|constraint)|(?:at most|up to|no more than|exactly) (?:[0-9]+|k) [a-z]+",
 )
 MARITIME_INVENTORY_ROUTING = (
     r"vessels?|ships?",
-    r"port inventor(?:y|ies)|inventory (?:at|of) (?:each|every|any|the) ports?",
-    r"(?:determin\w*|choos\w*|select\w*|plan) (?:[a-z]+ ){0,6}(?:sequence of ports|(?:vessel|voyage|sailing) routes?|voyage plans?)",
-    r"loaded or discharged|load(?:ing)? or discharg(?:e|ing)|cargo transfers?",
+    r"port (?:inventor(?:y|ies)|stocks?)|(?:inventor(?:y|ies)|stocks?|stock levels?) (?:at|of|in) (?:each |every |any |the |all )?ports?",
+    # The route itself must be a decision, not the setting of another decision.
+    r"(?:determin\w*|choos\w*|select\w*|plan) (?:(?!(?:for|on|with|given|fixed|existing|planned) )[a-z]+ ){0,6}"
+    r"(?:sequence of ports|(?:vessel|voyage|sailing) routes?|voyage plans?)",
+    r"load(?:ed|ing)? (?:or|and) (?:discharg|unload)(?:ed|e|ing)?|cargo transfers?",
 )
+NAMED_MARITIME = (r"maritime inventory routing|inventory ship routing|ship inventory routing", r"ports?")
 
 # Each signal has a strength and one or more required terms. A signal counts once
 # per source, regardless of the number of matching words, keys, or instances.
@@ -104,6 +110,7 @@ FAMILIES = {
     "scheduling": (
         ("named scheduling model", 3, r"job shop|flow shop|open shop|parallel machines?|project schedul\w+|rcpsp|shift roster\w*|nurse (?:rostering|scheduling|roster)|unit commitment|timetabling|crew rostering"),
         ("priced renewable resource provisioning", 5, *RESOURCE_PROVISIONING),
+        ("named resource investment model", 5, *NAMED_PROVISIONING),
         ("jobs on resources", 3, r"jobs?|operations?|tasks?|shifts?", r"machines?|processors?|workers?|resources?",
          r"durations?|processing times?|start times?|makespan|schedule[sd]?"),
         ("schedule timing", 2, r"makespan|sequence dependent setup|shift scheduling|machine schedule|machine of"),
@@ -163,7 +170,7 @@ FAMILIES = {
     ),
     "knapsack": (
         ("named knapsack model", 3, r"knapsack"),
-        ("submodular cardinality selection", 9, *SUBMODULAR_SELECTION),
+        ("submodular cardinality selection", 5, *SUBMODULAR_SELECTION),
         ("value under weight limit", 3, r"weights?|sizes?", ITEM_VALUE, r"capacit(?:y|ies)|weight limits?|weight budgets?"),
         ("chosen items", 2, selection("items?"), rf"weights?|{ITEM_VALUE}"),
     ),
@@ -180,6 +187,7 @@ FAMILIES = {
     "inventory": (
         ("named inventory model", 3, r"inventory (?:control|planning|balance)|lot siz(?:e|ing)|economic order quantity|order up to|base stock|reorder point"),
         ("port stocks coupled to sailing and transfer choices", 4, *MARITIME_INVENTORY_ROUTING),
+        ("named maritime inventory model", 4, *NAMED_MARITIME),
         ("stock across periods", 3, r"inventor(?:y|ies)|stocks?", r"periods?|days?|weeks?|months?", r"replenish\w*|demand|production|orders?"),
         ("holding and shortages", 2, r"holding costs?|backlogs?|back orders?|backorders?|safety stocks?", r"inventor(?:y|ies)|stocks?|demand"),
         ("retail stock decisions", 2, r"retail(?:ers?| stores?)|stores?|products?", r"stocks?|inventor(?:y|ies)|replenish\w*",
@@ -240,9 +248,9 @@ FEATURES = {
 
 # Alternatives describe the same decision structure in prose or data fields.
 STRUCTURAL_FEATURES = {
-    "resource_provisioning": (RESOURCE_PROVISIONING,),
+    "resource_provisioning": (RESOURCE_PROVISIONING, NAMED_PROVISIONING),
     "submodular_selection": (SUBMODULAR_SELECTION,),
-    "maritime_inventory_routing": (MARITIME_INVENTORY_ROUTING,),
+    "maritime_inventory_routing": (MARITIME_INVENTORY_ROUTING, NAMED_MARITIME),
     "checkpointed_jobs": (STAGED_JOBS,),
     "charging_duties": (VEHICLE_DUTIES,),
     "cycle_chain_packing": (CYCLE_CHAINS,),
@@ -1007,6 +1015,8 @@ def classify(task: dict, instances: list[dict], checker: str) -> dict:
     runner = next((other for other in contenders[1:]
                    if (family not in GENERIC or other not in GENERIC)
                    and not ("maritime_inventory_routing" in features and {family, other} == {"inventory", "routing"})
+                   # Submodularity describes the value of a set. The structure that a text names comes first.
+                   and not ("submodular_selection" in features and other == "knapsack")
                    and other not in SUBSUMED.get(family, ())), None)
     runner_score = scores[runner] if runner else 0
     support = sorted({row["source"] for row in evidence if row["family"] == family})

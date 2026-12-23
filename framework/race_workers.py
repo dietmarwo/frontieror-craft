@@ -24,8 +24,14 @@ from supervisor import elapsed_targets
 MIB = 1024 * 1024
 MEMORY_RESERVE = 256 * MIB
 WORKER_SCRIPT = Path(__file__).resolve()
+# The machine refused a trial with one of these errors. It says nothing about the solver.
+NOT_STARTED = ("insufficient available memory", "assigned CPUs are unavailable", "trial setup failed")
 THREAD_POOLS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
                 "BLIS_NUM_THREADS", "GOTO_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "RAYON_NUM_THREADS")
+
+
+def not_started(result):
+    return str(result.get("error", "")).startswith(NOT_STARTED)
 
 
 def runtime_error(result, limit):

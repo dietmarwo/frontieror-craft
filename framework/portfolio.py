@@ -196,18 +196,17 @@ RECOURSE = ('integer', 'binary', 'two_stage', 'continuous_recourse', 'stochastic
 GENERIC_EXCLUSIONS = frozenset(ROUTING_UNCERTAINTY + (
     'stochastic', 'unrecognized_uncertainty', 'travel_uncertainty', 'two_stage',
     'continuous_recourse', 'integer_recourse', 'budgeted_rows', 'nonlinear', 'quadratic', 'geometric_packing', 'clique', 'colouring_variant',
-    'submodular_selection', 'maritime_inventory_routing',
 )) | DISPATCH_FEATURES
 
 FEATURE_CONSTRUCTION = {
     ('scheduling', 'resource_provisioning'): (
         'Precedence-feasible scheduling with peak-load cost',
         'Find precedence-feasible start times within any project deadline. Replay concurrent resource use over the project '
-        'and compute provision cost from the peak demand of each resource type. Recheck all precedences '
+        'and provide the smallest allowed amount of each resource that covers its peak. Recheck all precedences '
         'and the objective when moving activities.'),
     ('knapsack', 'submodular_selection'): (
-        'Cardinality-constrained construction using oracle marginal gains',
-        'Score feasible additions by their gain for the current subset using the instance oracle. '
+        'Cardinality-constrained construction using marginal gains',
+        'Score feasible additions by their gain for the current subset, computed with the set function of the checker. '
         'Keep the best checked subset and evaluate bounded exchanges using the full set function.'),
     ('inventory', 'maritime_inventory_routing'): (
         'Joint voyage and inventory construction with bounded repair',

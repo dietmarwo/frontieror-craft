@@ -88,6 +88,9 @@ elif action == "evaluate":
             for row in evidence["rows"]:
                 if row["family"] == "dense":
                     row["trial"] = run(1000)
+        if scenario == "unsafe-base":
+            evidence["rows"][0]["base"] = run(None, valid=False)
+            evidence["rows"][1]["trial"] = run(None, valid=False)
         print(json.dumps(evidence))
         sys.exit(0)
 
@@ -129,7 +132,7 @@ elif action == "evaluate":
             if scenario == "matched-tie":
                 cost = 1000 if family == "sparse" else 980
             elif (not scenario.startswith("historical-") and
-                  scenario not in ("accept-holdout", "matched-unsafe", "holdout-stratum-drift")):
+                  scenario not in ("accept-holdout", "unsafe-base", "matched-unsafe", "holdout-stratum-drift")):
                 cost = 1020
         content = case
         if scenario == "panel-drift" and strong and family == "dense":
@@ -142,6 +145,8 @@ elif action == "evaluate":
         data = path.read_bytes() if path.is_file() else content.encode()
         rows.append(dict(item, input_sha256=digest(data),
                          base=run(1000), trial=run(cost, valid=scenario != "unsafe")))
+        if scenario == "unsafe-base" and family == "sparse":
+            rows[-1]["base"] = run(None, valid=False)
         if phase == "holdout" and family == "sparse":
             if scenario == "matched-unsafe":
                 rows[-1]["base"] = run(None, valid=False)
@@ -353,6 +358,33 @@ class DiscoveryIntegrationTests(unittest.TestCase):
                            ("checker_sha256", "e" * 64)):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "promotion needs"):
                 verify_promotion(work, **(identity | {key: wrong}))
+
+    def test_unsafe_runs_of_every_source_are_kept_for_all_panels(self):
+        for reference_limit in (None, 1, 9):
+            with self.subTest(reference_limit=reference_limit):
+                work = self.root / f"work-{reference_limit}"
+                cfg = self.config("unsafe-base", max_rounds=1)
+                if reference_limit:
+                    cfg["failure_discovery"]["reference_limit"] = reference_limit
+                session = Session(work)
+                result = session.run(cfg)
+                self.assertEqual(result["selected"], "r1-c1.py")
+                runs = {name: [(row["record"], row["arm"], row["case"], row["seed"], row["limit"])
+                               for row in session.unsafe_runs.get(digest((work / name).read_bytes()), [])]
+                        for name in ("original.py", "reference.py", "r1-c1.py")}
+                self.assertEqual(runs["r1-c1.py"], [])
+                self.assertEqual(runs["original.py"], [
+                    ("r1-failure", "base", "failure-witness-sparse", 41, 1),
+                    ("r1-c0-dev", "base", "development-1-sparse", 42, 1),
+                    ("r1-c1-dev", "base", "development-1-sparse", 42, 1),
+                    ("r1-challenge", "base", "challenge-1-sparse", 42, 1),
+                    ("holdout", "base", "holdout-0-sparse", 42, 1)])
+                # A run beyond the official limit says nothing about the solver in an official run.
+                self.assertEqual(runs["reference.py"], [] if reference_limit == 9 else [
+                    ("r1-failure", "trial", "failure-witness-sparse", 42, 1)])
+                replayed = Session(work, True)
+                self.assertEqual(replayed.run(read(work / "config.json")), result)
+                self.assertEqual(replayed.unsafe_runs, session.unsafe_runs)
 
     def test_broad_holdout_gain_cannot_replace_gain_in_the_witnessed_stratum(self):
         for scenario in ("matched-tie", "matched-unsafe"):

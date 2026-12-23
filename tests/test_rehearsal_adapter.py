@@ -110,6 +110,56 @@ class RehearsalAdapterTest(unittest.TestCase):
         self.assert_rejection("statement_adapter_pin_mismatch", statement_adapter=pin)
         self.assert_rejection("invalid_config", statement_adapter=self.config_value()["adapter"])
 
+    def test_statement_may_add_floats_in_another_order(self):
+        instance = {"weight": 5, "values": [round(0.1 * k * k + 0.37, 2) for k in range(1000)]}
+        self.instance.write_text(json.dumps(instance))
+        self.adapter.write_text("def recompute(instance, solution):\n    total = 0.0\n"
+                                "    for v in instance['values']: total += v * 0.1\n    return total\n")
+        forward = backward = 0.0
+        for v in instance["values"]:
+            forward += v * 0.1
+        for v in reversed(instance["values"]):
+            backward += v * 0.1
+        self.assertNotEqual(forward, backward)
+        self.solution.write_text(json.dumps({"objective_value": forward, "amount": 3}))
+        loop = "total = 0.0\n    for v in reversed(instance['values']): total += v * 0.1\n    return total"
+        pin = self.statement_pin(loop)
+        report = self.run_adapter(0, statement_adapter=pin)
+        self.assertEqual(report["computed_objective_value"], forward)
+        self.assertEqual(report["statement_check"], {"sha256": pin["sha256"], "objective": backward})
+        # A small difference in the definition stays visible.
+        pin = self.statement_pin(loop + " * (1 + 1e-8)")
+        self.assert_rejection("statement_objective_mismatch", statement_adapter=pin)
+        # The claim itself still needs the exact value.
+        self.solution.write_text(json.dumps({"objective_value": backward, "amount": 3}))
+        self.assert_rejection("independent_objective_mismatch")
+
+    def test_integers_need_exact_agreement(self):
+        self.solution.write_text('{"objective_value": 5000000000000, "amount": 1000000000000}')
+        pin = self.statement_pin("return instance['weight'] * solution['amount'] + 1")
+        report = self.assert_rejection("statement_objective_mismatch", statement_adapter=pin)
+        self.assertEqual(report["objective_disagreement"]["statement"], 5000000000001)
+
+    def test_claim_of_the_statement_shows_both_definitions(self):
+        self.solution.write_text('{"objective_value": 12, "amount": 3}')
+        report = self.assert_rejection("independent_objective_mismatch",
+                                       statement_adapter=self.statement_pin("return solution['amount'] * 4"))
+        self.assertEqual([report["objective_disagreement"][key] for key in ("primary", "statement")], [15, 12])
+        report = self.assert_rejection("independent_objective_mismatch",
+                                       statement_adapter=self.statement_pin("return solution['amount'] * 5"))
+        self.assertEqual(report["statement_check"]["objective"], 15)
+        self.assertNotIn("objective_disagreement", report)
+        report = self.assert_rejection("independent_objective_mismatch",
+                                       statement_adapter=self.statement_pin("raise RuntimeError"))
+        self.assertEqual(report["statement_error"], "statement_recomputation_failed")
+        report = self.assert_rejection("independent_objective_mismatch")
+        self.assertEqual(set(report), {"feasible", "reason", "rehearsal_only", "native_report"})
+
+    def test_statement_cannot_read_the_first_result(self):
+        pin = self.statement_pin("import sys, pathlib\n    folder = pathlib.Path(sys.argv[-1]).parent\n"
+                                 "    assert not list(folder.glob('adapter*'))\n    return solution['amount'] * 5")
+        self.run_adapter(0, statement_adapter=pin)
+
     def test_unusable_statement_cannot_be_ignored(self):
         for body in ("return True", "return float('nan')", "raise RuntimeError"):
             self.assert_rejection("statement_recomputation_failed", statement_adapter=self.statement_pin(body))

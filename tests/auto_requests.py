@@ -75,14 +75,16 @@ def generation_guidance():
     current_floor = instruction(portfolio=CURRENT_PORTFOLIO)
     current_candidate = instruction(portfolio=CURRENT_PORTFOLIO, **candidate)
     for feature, advice in (
-        ("resource_provisioning", "peak concurrent use on half-open activity intervals"),
-        ("submodular_selection", "Flag any conflict between the statement, schema and checker in source comments"),
-        ("maritime_inventory_routing", "period stock limits after aggregating all vessel transfers"),
+        ("resource_provisioning", "If the amount of a renewable resource is a decision"),
+        ("submodular_selection", "follow the checker, because it decides the score"),
+        ("maritime_inventory_routing", "Check whatever the task limits"),
     ):
         profile = PROFILE | {"features": [feature]}
         for stage_fields in ({}, candidate):
             assert advice in instruction(portfolio=CURRENT_PORTFOLIO, profile=profile, **stage_fields)
             assert advice not in instruction(portfolio=PORTFOLIO, profile=profile, **stage_fields)
+            unsure = profile | {"confidence": "low"}
+            assert advice not in instruction(portfolio=CURRENT_PORTFOLIO, profile=unsure, **stage_fields)
         assert advice not in current_floor
     assert "a first feasible answer before any expensive optimization" in current_floor
     assert "time left after its model is built" in current_candidate

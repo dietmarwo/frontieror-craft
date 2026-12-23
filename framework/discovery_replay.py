@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 
 import flow
 import race_workers
@@ -16,6 +17,7 @@ import race_workers
 
 _PHASES = ("development", "challenge", "holdout", "failure", "calibration", "calibration_holdout")
 _ARMS = ("base", "trial")
+_RETRY_PAUSES_S = (10, 30)
 _RESERVED_NAMES = {"checker.py", "solution.json", "check.json", "task.json", "peak-kib"}
 
 
@@ -143,6 +145,24 @@ def _verdict(result, limit):
                 wall=elapsed if measured else float(limit))
 
 
+def _finished(jobs, options):
+    """Yield trials that ran. The evidence has no place for a trial that the machine refused, so
+    repeat it after a pause and abort without evidence if it still cannot start."""
+    for pause in (*_RETRY_PAUSES_S, None):
+        refused = []
+        for job, result in race_workers.run_jobs(jobs, **options):
+            if race_workers.not_started(result):
+                refused.append((job, result["error"]))
+            else:
+                yield job, result
+        if not refused:
+            return
+        if pause is None:
+            raise RuntimeError(f"the machine could not start a trial: {refused[0][1]}")
+        time.sleep(pause)
+        jobs = [job for job, _ in refused]
+
+
 def _stage_pairs(cases, inputs, staged, slug):
     input_hashes = {}
     for index, (source, row) in enumerate(cases):
@@ -242,7 +262,7 @@ def evaluate(request, bank_path, *, calibration=None, journal_dir=None):
         for batch in batches:
             by_instance = {str(instance): row for row, instance, _ in batch}
             jobs = [job for _, _, pair in batch for job in pair]
-            for job, result in race_workers.run_jobs(jobs, **options):
+            for job, result in _finished(jobs, options):
                 row = by_instance[job["instance"]]
                 row[job["arm"]] = _verdict(result, job["limit"])
             for row, instance, _ in batch:

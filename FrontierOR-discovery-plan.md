@@ -134,10 +134,19 @@ of earlier runs, and do not repeat a failed audit until it passes.
 A passed repeat cannot clear a recorded unsafe run of the same selected
 source in the campaign. The audit lists these observations under
 `campaign_failures` with the panel record, arm, case, seed, limit and issues.
-This can block a selection even when every cold repeat passed. Inspect the
-underlying worker logs before attributing the failure to the program. Other
-source digests and calibration profiles are excluded. Old reports for affected
-campaigns must be regenerated. Reports for clean campaigns keep their format.
+This blocks a selection even when every cold repeat passed. The same campaign
+cannot pass later. Reproduce the failure on the listed case, fix the program
+and run a new campaign with the fixed source, which has another digest. The
+campaign keeps only cost, validity and time of a run, not the worker's log.
+
+Runs of other sources, runs of a calibration profile and runs of the failure
+reference with a longer `reference_limit` do not count. A trial that the
+machine could not start is no run at all. `discovery_replay.py` repeats it
+after 10 and 30 seconds. If it still cannot start, the evaluation aborts
+without evidence. Quiet acceptance aborts at once. Campaigns recorded before
+this rule may hold such a trial as a failure. Reports for affected campaigns
+made without `campaign_failures` no longer verify, and a new report does not
+pass. Reports for clean campaigns keep their format.
 
 If the statement and checker may disagree about the objective, use the
 [second objective adapter](framework/rehearsal_adapter.txt) in offline

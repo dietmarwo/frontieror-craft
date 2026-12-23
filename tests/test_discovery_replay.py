@@ -252,6 +252,43 @@ class PairedReplay(unittest.TestCase):
         self.assertEqual(sorted(set(launched)), [("base", 4), ("trial", 9)])
         self.assertEqual([(row["base"]["valid"], row["trial"]["valid"]) for row in rows], [(False, True)] * 2)
 
+    def test_refused_trials_are_repeated_and_never_recorded_as_failures(self):
+        self.bank([self.case("first"), self.case("second")])
+        workers = replay.race_workers
+        accepted = dict(ok=True, independent_checker=True, checker_status="computed", elapsed_s=0.25, objective=20)
+        for error in workers.NOT_STARTED:
+            for refusals in (0, 1, 2, 3):
+                launched = []
+
+                def run_jobs(jobs, **options):
+                    for job in jobs:
+                        launched.append((job["arm"], Path(job["instance"]).parent.name))
+                        refused = job["arm"] == "base" and launched.count(launched[-1]) <= refusals
+                        yield job, dict(ok=False, error=f"{error} now", elapsed_s=None) if refused else accepted
+
+                with (self.subTest(error=error, refusals=refusals), patch.object(replay.time, "sleep") as sleep,
+                      patch.object(workers, "run_jobs", side_effect=run_jobs)):
+                    if refusals == 3:
+                        with self.assertRaisesRegex(RuntimeError, f"could not start a trial: {error}"):
+                            replay.evaluate(self.request, self.bank_path)
+                    else:
+                        rows = replay.evaluate(self.request, self.bank_path)["rows"]
+                        self.assertTrue(all(row[arm]["valid"] for row in rows for arm in ("base", "trial")))
+                        self.assertEqual(launched.count(("trial", "0")), 1)
+                        self.assertEqual(launched.count(("base", "0")), refusals + 1)
+                    pauses = [call.args[0] for call in sleep.call_args_list]
+                    self.assertEqual(pauses, {0: [], 1: [10, 10], 2: [10, 30, 10, 30], 3: [10, 30]}[refusals])
+
+    def test_a_trial_that_ran_and_failed_is_not_repeated(self):
+        self.bank([self.case("first")])
+        failed = dict(ok=False, error="trial worker exit code 1", elapsed_s=1)
+        with (patch.object(replay.time, "sleep", side_effect=AssertionError("repeated")),
+              patch.object(replay.race_workers, "run_jobs",
+                           side_effect=lambda jobs, **options: ((job, failed) for job in jobs)) as run):
+            [row] = replay.evaluate(self.request, self.bank_path)["rows"]
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse(row["base"]["valid"] or row["trial"]["valid"])
+
     def test_parallel_replay_can_schedule_sixteen_mock_slots_in_panel_order(self):
         cases = [self.case(f"case-{i}") for i in range(8)]
         self.bank(cases)
@@ -476,6 +513,23 @@ class PairedReplay(unittest.TestCase):
         self.assertEqual(planned["event"], "planned")
         self.assertEqual(aborted["status"], "incomplete")
 
+
+    def test_quiet_attempt_aborts_when_the_machine_refuses_a_trial(self):
+        self.bank([self.case("valid")])
+        request = self.quiet_request()
+        journal = self.root / "journals"
+        with (
+            patch.object(quiet, "LOCK_PATH", self.root / "host.lock"),
+            patch.object(quiet.cpu_calibration, "load_profile", return_value={}),
+            patch.object(quiet.cpu_calibration, "calibration_id", return_value="a" * 64),
+            patch.object(quiet.cpu_calibration, "capture_probe", return_value={}),
+            patch.object(quiet, "_check_probe"),
+            patch.object(quiet.race_workers, "_available_memory", return_value=0),
+            self.assertRaisesRegex(ValueError, "could not start a trial: insufficient available memory"),
+        ):
+            replay.evaluate(request, self.bank_path, calibration="profile", journal_dir=journal)
+        [path] = list(journal.iterdir())
+        self.assertEqual(json.loads(path.read_text().splitlines()[-1])["status"], "incomplete")
 
     def test_host_lock_refuses_special_files_without_blocking(self):
         framework = Path(quiet.__file__).resolve().parent
