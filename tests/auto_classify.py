@@ -85,6 +85,11 @@ class ClassifierTests(unittest.TestCase):
         surgery = "Patients get operating rooms. The duration depends on the scenario. {}"
         self.assertIn("surgical scheduling recourse", signals(surgery.format("Cases can be cancelled later.")))
         self.assertNotIn("surgical scheduling recourse", signals(surgery.format("The plan never changes.")))
+        # A cycle time alone is no line.
+        profile = classify({"statement": "Schedule jobs on one machine with a common cycle time. Processing times are "
+                                         "given. Minimize the makespan."}, [], "")
+        self.assertEqual(profile["family"], "scheduling")
+        self.assertNotIn("fixed_cycle_time", profile["features"])
         # "In order to" gives a purpose and no order.
         profile = classify({"statement": "Schedule charging jobs with processing times on a fixed number of stations in "
                                          "order to meet all due dates."}, [], "")
