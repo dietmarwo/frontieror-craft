@@ -622,6 +622,8 @@ def reference_ratio(value, reference, sense):
     if not value or not reference or (value < 0) != (reference < 0):
         return 0.0 if worse else 2.0
     ratio = abs(value) / abs(reference)
+    if ratio == 0:  # Both operands are nonzero, but the quotient underflowed.
+        return 0.0 if worse else 2.0
     if (ratio > 1) == worse:
         ratio = 1 / ratio
     return min(2.0, ratio)

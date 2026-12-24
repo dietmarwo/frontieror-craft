@@ -334,8 +334,21 @@ class Workflow(unittest.TestCase):
     def test_equal_results_do_not_ask_for_another_attempt(self):
         path = self.root / "inputs/toy/task.json"
         workflow.save(path, flow.read(path) | {"references": {"one.json": 100, "two.json": 100}})
-        self.answer(module({"one": 100, "two": 100}))
-        state = self.answer(module({"one": 100, "two": 100}) + "\nimport time\ntime.sleep(.4)\n", expected=0)
+
+        # Keep the actual solver and checker runs. Control only the time tie-break
+        # so a busy host cannot reverse the intended ordering of the two trials.
+        evaluate = choose.evaluate
+
+        def timed(root, slug, source):
+            rows = evaluate(root, slug, source)
+            for row in rows:
+                if "elapsed_s" in row:
+                    row["elapsed_s"] = 0.1 if source.parent.name == "floor-1" else 0.5
+            return rows
+
+        with patch.object(choose, "evaluate", timed):
+            self.answer(module({"one": 100, "two": 100}))
+            state = self.answer(module({"one": 100, "two": 100}) + "\n# second trial\n", expected=0)
         self.assertEqual((state["status"], state["winner"]), ("selected", "floor"))
 
     def test_a_recorded_round_of_an_interrupted_run_counts(self):
