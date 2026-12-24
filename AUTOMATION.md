@@ -385,8 +385,9 @@ sampling and the reserve registry are unchanged.
 ### Audit a saved development replay
 
 This audit is for replays that an own script has run, for example on a roster
-which `framework/rehearse.py` does not accept. No tool in this repository writes
-its input files, and the rows of a `rehearse.py` report lack the plan fields.
+which `framework/rehearse.py` does not accept. Apart from `remaining.json`, no
+tool in this repository writes its input files. The rows of a `rehearse.py`
+report lack the plan fields.
 Freeze the task roster, collect the verified bundle decisions and record the
 replay first. Use private paths.
 
@@ -428,7 +429,7 @@ Tasks with extra validation contracts require an adapter before import.
 
 **The current reserved set is spent.** The team evaluated it on 23 December 2026.
 Results on these tasks are development results now. For a new blind test, choose
-exactly 30 tasks that nobody has opened. Replace `RESERVED` (SHA-256 of each task
+exactly 30 tasks that nobody has opened, with IDs without a hyphen. Replace `RESERVED` (SHA-256 of each task
 ID in lower case) and `HOLDOUT_SHA256` (SHA-256 of the private list file) in
 `framework/sample.py` before any work on them. Until then ordinary sampling, the
 local intake, cold audits and ordinary rehearsals still refuse the old task IDs.
@@ -452,7 +453,6 @@ supplied records. The sampler and the rehearsal do print task IDs.
 The sampler rejects mixed or ordinary IDs in holdout mode. Even a whitespace
 change to the frozen manifest invalidates its digest. Explicit partial checks
 with `--holdout --task` fetch task data and can expose the final test.
-A reserved ID cannot contain a hyphen.
 The sampler checks reference coverage before fetching reserved task files.
 It accepts files up to 10 MB, and `framework/local_intake.py` refuses reserved
 tasks. Choose a reserve whose files fit, or prepare an import for larger ones

@@ -58,6 +58,8 @@ def select(index, used, expected):
                             sha256=sha256(raw).hexdigest()))
         seen.update(previous)
     remaining = sorted(set(ids) - practice - reserved - seen)
+    if not records:
+        raise ValueError("Supply at least one usage list")
     if not remaining or len(remaining) != expected:
         raise CountError(f"Found {len(remaining)} remaining IDs, expected {expected}. A roster needs at least one")
     sample.validate_ids(remaining)

@@ -92,6 +92,28 @@ class TestAudit(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Inconsistent task direction"):
                 self.audit()
 
+    def test_malformed_records(self):
+        for seconds in (None, True, -1, float("nan")):
+            with self.assertRaisesRegex(ValueError, "Invalid elapsed time"):
+                self.audit(seconds)
+        for limits in ((), (10, 10), (10, 0), (10.0, 60), (True, 60)):
+            with self.assertRaisesRegex(ValueError, "Invalid limits"):
+                ra.audit(self.ids, self.slots, self.tasks, self.rows, 1, limits)
+        extra = {**self.tasks, "third": dict(selected=True)}
+        for tasks in (extra, {"other": self.tasks["other"]}, list(self.tasks)):
+            with self.assertRaisesRegex(ValueError, "Unexpected task lock"):
+                ra.audit(self.ids, self.slots, tasks, self.rows, 1)
+        with self.assertRaisesRegex(ValueError, "Wrong planned count"):
+            ra.audit(self.ids, [*self.slots, self.slots[0]], self.tasks, self.rows, 1)
+        with self.assertRaisesRegex(ValueError, "Expected replay rows"):
+            ra.audit(self.ids, self.slots, self.tasks, tuple(self.rows), 1)
+        with patch.dict(self.tasks["other"], selected=1), self.assertRaisesRegex(ValueError, "Invalid selection"):
+            self.audit()
+        with patch.dict(self.rows[0], attempted=1), self.assertRaisesRegex(ValueError, "Bad attempt"):
+            self.audit()
+        with patch.dict(self.rows[0], objective=True), self.assertRaisesRegex(ValueError, "Invalid objective"):
+            self.audit()
+
     def test_no_reference(self):
         for i in (0, 1):
             self.slots[i]["reference"] = None

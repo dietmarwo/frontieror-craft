@@ -94,6 +94,10 @@ class RemainingTests(unittest.TestCase):
                 self.assertIsNone(self.invoke())
                 self.assertFalse(self.output.exists())
 
+    def test_a_usage_list_is_required(self):
+        with self.assertRaisesRegex(ValueError, "at least one usage list"):
+            remaining.select(self.index_data, [], 5)
+
     def test_changed_names_and_registry(self):
         with patch.object(remaining, "TASK_PATHS_SHA256", "0" * 64):
             self.assertIsNone(self.invoke())
