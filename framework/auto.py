@@ -147,16 +147,32 @@ def missing_reason(state, frozen):
     return (state["status"] + (": " + line if line else ""))[:200]
 
 
-def checked_floor(folder):
-    """A floor attempt that ran without an error row, so the task can still be packed."""
+def checked_floor(folder, task=None, sizes=None, resources=None):
+    """A floor attempt that ran without an error row, so the task can still be packed.
+
+    With a task, a slow floor counts too: one that passed every case at its official limit.
+    """
     for path in sorted(folder.glob("floor-*/result.json")):
         try:
             tests = flow.read(path)["tests"]
             if tests and all("error" not in case for case in tests):
                 return True
+            if task and choose.choose(task, {"floor": tests}, resources=resources, sizes=sizes, official_only=True)["winner"]:
+                return True
         except ERRORS:
             pass  # A damaged record must not stop the other tasks.
     return False
+
+
+def packable(frozen, slug):
+    base = frozen / "inputs" / slug
+    try:
+        task = flow.read(base / "task.json")
+        sizes = flow.input_sizes(base, task)
+        resources = local_checker.configured_resources(frozen) if local_checker.enabled(task) else None
+    except ERRORS:
+        task = sizes = resources = None
+    return checked_floor(frozen / "automation" / slug, task, sizes, resources)
 
 
 def build(root, output, allow_missing=()):
@@ -181,8 +197,8 @@ def build(root, output, allow_missing=()):
                     f"--allow-missing {slug}: no such input task, check the spelling and the folders under inputs/")
             require(not (frozen / "automation" / slug / "selected.json").exists(),
                     f"--allow-missing {slug}: this task has a selection, remove the option to pack it")
-            require(not checked_floor(frozen / "automation" / slug),
-                    f"--allow-missing {slug}: this task has a checked floor, use run --floor-only to pack it. "
+            require(not packable(frozen, slug),
+                    f"--allow-missing {slug}: this task has a checked floor, use run --finish to pack it. "
                     f"If that fails, move automation/{slug} out of the workspace and run the task again. "
                     "With that folder moved out, the option also works")
         require(len(allow_missing) < len(decisions), "Nothing to pack, select at least one task first")
@@ -198,11 +214,11 @@ def build(root, output, allow_missing=()):
                 elif (folder / "selected.json").exists():
                     advice = ("Its selection no longer verifies: restore the changed files, or move "
                               f"automation/{slug} out of the workspace and run the task again")
-                elif checked_floor(folder):
-                    advice = ("It has a checked floor: use run --floor-only to pack that. If that fails, move "
+                elif packable(frozen, slug):
+                    advice = ("It has a checked floor: use run --finish to pack its best solver. If that fails, move "
                               f"automation/{slug} out of the workspace and run the task again")
                 else:
-                    advice = (f"Try run --floor-only first. If its attempts are used up, move automation/{slug} "
+                    advice = (f"Try run --finish first. If its attempts are used up, move automation/{slug} "
                               f"out of the workspace for new ones. To upload without it, add --allow-missing {slug}")
                 raise ValueError(f"{slug}: missing selection, {state}. {advice}")
             trial = folder / state["selected"]
@@ -239,9 +255,11 @@ def main(argv=None):
     for sub in (plan, cmd):
         sub.add_argument("--package", action="append", help="allowed target package or exact pin")
         sub.add_argument("--attempts", type=int, help="maximum attempts per stage (default 2)")
-    cmd.add_argument("--floor-only", action="store_true", help="select a checked floor without improvement")
+    cmd.add_argument("--floor-only", action="store_true", help="select a checked floor, or keep a candidate that has won and waits only for its second request")
     cmd.add_argument("--repeats", type=int, choices=range(choose.REPEAT_ROUNDS + 1), default=choose.REPEAT_ROUNDS,
                      help="further rounds of runs for a close decision between floor and candidate (default %(default)s)")
+    cmd.add_argument("--finish", action="store_true",
+                     help="select the best solver that has passed so far and wait for no further reply")
     cmd.add_argument("--hosted", type=Path, metavar="CONFIG",
                      help="opt in to paid calls via round.model_call using this TOML configuration")
     cmd = modes.add_parser("record")
@@ -286,7 +304,8 @@ def main(argv=None):
         provider = providers.hosted(root, args.hosted) if getattr(args, "hosted", None) else None
         report = batch(root, settings, plan_only=args.action == "plan", provider=provider,
                        floor_only=getattr(args, "floor_only", False),
-                       repeats=getattr(args, "repeats", choose.REPEAT_ROUNDS))
+                       repeats=getattr(args, "repeats", choose.REPEAT_ROUNDS),
+                       finish=getattr(args, "finish", False))
         print(json.dumps(report, indent=2, sort_keys=True))
         statuses = {r["status"] for r in report.values()}
         if "failed" in statuses:

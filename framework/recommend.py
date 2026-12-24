@@ -203,8 +203,10 @@ def _floor(floors, slug, current):
         rows = [row for row in floors["preflight"][slug] if row["instance"] == name and row["limit"] == limit]
         require(rows and all("error" not in row and row.get("independent_checker") is True for row in rows),
                 f"{slug}/{name}: the floors bundle lacks a passing independently checked run at {limit} s")
+    # A slow floor or one with a failed repeat. The receipt shows it to the owner.
+    warning = flow.read(frozen / "automation" / slug / "selected.json").get("warning")
     return {"reason": floors["reason"], "bundle_archive_sha256": floors["archive_sha256"],
-            "public_cases": len(names)}
+            "public_cases": len(names), **({"warning": warning} if warning else {})}
 
 
 def review(archive, plan, *, now=None, new_receipt=False):

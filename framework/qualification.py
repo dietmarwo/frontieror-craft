@@ -95,8 +95,11 @@ def handoff(bundle):
             "Incomplete handoff")
     tasks = {}
     for slug, item in lock["problems"].items():
-        require(checks[slug] and all(row.get("independent_checker") and "error" not in row
-                                     for row in checks[slug]), f"{slug}: unchecked result")
+        task = flow.read(frozen / "inputs" / slug / "task.json")
+        official = [row for row in checks[slug] if workflow.official_run(task, row)]
+        require({row["instance"] for row in official} == set(task["instances"])
+                and all(row.get("independent_checker") and "error" not in row for row in official),
+                f"{slug}: unchecked result")
         request = flow.read(frozen / item["request"])
         guide_policy.verify_request(request)
         require(request["deployment_sha256"] == flow.digest(record), f"{slug}: unbound request")
@@ -108,12 +111,16 @@ def handoff(bundle):
                     "local_checker": flow.read(frozen / "inputs" / slug / "task.json").get("checker_mode")}
              for slug, row in status.items()}
     for slug, risk in risks.items():
+        late = [row["instance"] for row in checks[slug] if "error" in row]
+        if late:
+            risk["failed_extra_trials"] = late
         warnings = sorted({row["checker_warning"] for row in checks[slug] if row.get("checker_warning")})
         if warnings:
             risk["checker_warning"] = warnings
         if flow.stage1_floor_only(flow.read(frozen / "inputs" / slug / "task.json")):
             risk["stage1_floor_only"] = True
-            risk["objective_evidence"] = sorted({row["objective_evidence"] for row in checks[slug]})
+            risk["objective_evidence"] = sorted({row["objective_evidence"] for row in checks[slug]
+                                                if "objective_evidence" in row})
     if missing:
         receipt["missing"] = missing  # slug -> reason, in place of the sorted list
     return {**receipt, "risks": risks, "stage": record["stage"], "round": record["round"],

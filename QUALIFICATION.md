@@ -14,7 +14,7 @@ Check the per-task `checker_intake` results at preparation and `checker_runtime`
 
 ## First checked result
 
-The floor trial allows a tenth of the official limit, at most 5 seconds, and more for a large input. An input of 100,000,000 bytes or more skips the extra 10-second trial. [The automatic workflow](AUTOMATION.md) gives the rule. The full trial at the official limit remains the gate for time.
+The floor trial allows a tenth of the official limit, at most 5 seconds, and more for a large input. An input of 100,000,000 bytes or more skips the extra 10-second trial. [The automatic workflow](AUTOMATION.md) gives the rule. The full trial at the official limit remains the gate for time. If every floor attempt misses only the early tests, a [slow floor](AUTOMATION.md#slow-floor) is kept with a warning.
 
 For a ten-second input at or above 380,000,000 on-disk bytes, both request paths ask for a separately qualified streaming or sample-based floor. The automatic planner exposes the largest qualifying byte count in `large_short_input_bytes` and defers local emitters for these tasks. The threshold flags a risk. Smaller inputs can still time out, and larger hidden cases may exist.
 
@@ -26,10 +26,10 @@ For each affected file measure 20 cold trials on two CPUs with competing load. R
 
 A problem which is missing from the archive scores zero, so a checked floor is always the better choice. Work in this order. Set `work` to the prepared workspace and `bundle` to a new directory outside its `inputs` and `automation` folders.
 
-Stop improving and keep what passes. `--floor-only` selects the passing floor of every task which has no selection yet. Existing selections stay. If a candidate is selected and its stress audit is not ready, move `automation/SLUG/selected.json` out of the workspace first: the same command then selects the floor. `run` never replaces a selection, so prepare a second workspace from the same inputs, configuration and round number for further improvement. Its first requests have the same IDs, and the recorded floor replies can be used again.
+Stop improving and keep what passes. `run --finish` evaluates the recorded replies, waits for no further one and selects the best solver so far for every task which has no selection yet. Existing selections stay. If a candidate is selected and its stress audit is not ready, move `selected.json` and the `candidate-*` folders from `automation/SLUG` out of the workspace. `run --floor-only` then selects the floor. `run` never replaces a selection, so prepare a second workspace from the same inputs, configuration and round number for further improvement. Its first requests have the same IDs, and the recorded floor replies can be used again.
 
 ```sh
-python -B framework/auto.py --root "$work" run --floor-only
+python -B framework/auto.py --root "$work" run --finish
 ```
 
 If a task still has no checked floor, build without it. Repeat the option per task. Without it, `build` refuses and names the task. A task with a checked floor cannot be left out this way.

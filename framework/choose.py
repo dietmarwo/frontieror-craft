@@ -21,6 +21,9 @@ DEFAULT_MAX_NORMALIZED_LOSS = 0.02
 # Such a difference on one of three cases moves the mean by about 0.04.
 REPEAT_ROUNDS = 2
 CLOSE_MARGIN = 0.05
+# In the evaluations of 23 December most solvers ended their search within a second of 60 s.
+EARLY_STOP_BYTES = 10_000
+EARLY_STOP_UNUSED = 0.5
 
 
 def _number(value):
@@ -180,6 +183,29 @@ def _averages(checked, repeats, limits):
     return {name: {key: _mean(values) for key, values in cases.items()} for name, cases in runs.items()}, failed
 
 
+def stopped_early(task, rows, sizes):
+    """Describe the official run on the largest input if it left most of its search time unused without a proof.
+
+    Small public examples are often solved at once and say nothing about larger hidden inputs.
+    """
+    name = max(task["instances"], key=lambda item: sizes.get(item, 0))
+    if sizes.get(name, 0) < EARLY_STOP_BYTES:
+        return None
+    limit = official_limit(task, name)
+    for row in rows:
+        if (row.get("phase"), row.get("instance"), row.get("limit")) != ("full", name, limit):
+            continue
+        runtime = row.get("runtime", {})
+        search, unused = runtime.get("search_s"), runtime.get("unused_s")
+        if (runtime.get("reason") in ("proof", "budget") or not _number(search) or not _number(unused)
+                or search <= 0 or unused <= EARLY_STOP_UNUSED * search):
+            return None
+        # Rounded, so that small timing differences do not change the next request.
+        return {"instance_number": task["instances"].index(name) + 1, "limit_s": limit,
+                "stop_reason": runtime.get("reason"), "unused_percent": 10 * round(10 * min(1, unused / search))}
+    return None
+
+
 def repeat_cases(choice):
     """Cases to run again before a close decision between two passing alternatives is final.
 
@@ -195,9 +221,26 @@ def repeat_cases(choice):
     return [name for name, ratio in choice["case_ratios"].items() if ratio != 1]
 
 
+def official_limit(task, name):
+    return task.get("limits", {}).get(name, task["seconds"])
+
+
+def _official(rows, expected):
+    """Drop the results of the early trials and of the extra 10 s trials. Anything else stays for the review."""
+    if not isinstance(rows, list):
+        return rows
+    known = {name: limit for _, name, limit in expected}
+    return [row for row in rows if not (
+        isinstance(row, dict) and row.get("instance") in known and _number(row.get("limit"))
+        and (row.get("phase") == "floor" or row.get("phase") == "full" and row["limit"] != known[row["instance"]]))]
+
+
 def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
-           max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS, sizes=None, repeats=()) -> dict:
+           max_normalized_loss=DEFAULT_MAX_NORMALIZED_LOSS, sizes=None, repeats=(), official_only=False) -> dict:
     """Choose by full-run quality after every floor and full case passes.
+
+    official_only is the last resort for a task without any solver that passes the early trials.
+    It counts only the runs at the official limits.
 
     sizes maps instance names to bytes on disk and sets the expected coverage of large inputs.
     repeats lists further runs of one or both alternatives at the official limits. Averages then decide.
@@ -216,7 +259,12 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
         reasons.append(str(error))
         return decision
 
-    expected = {(phase, name, limit) for phase in PHASES for name, limit in cases[phase]}
+    if official_only:
+        decision["official_only"] = True
+        expected = {("full", name, official_limit(task, name)) for name in task["instances"]}
+        alternatives = {name: _official(rows, expected) for name, rows in alternatives.items()}
+    else:
+        expected = {(phase, name, limit) for phase in PHASES for name, limit in cases[phase]}
     checked = {}
     for alternative in (("floor",) if stage1_floor else ALTERNATIVES):
         if alternative in alternatives:
@@ -227,16 +275,18 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
                 reasons.append(f"{alternative}: {error}")
     decision["eligible"] = list(checked)
     if not checked:
-        reasons.append("No alternative passed all floor and full cases")
+        reasons.append("No alternative passed every case at its official limit" if official_only else
+                       "No alternative passed all floor and full cases")
         return decision
     if len(checked) == 1:
         winner = next(iter(checked))
         decision.update(winner=winner, method="only-passing")
-        reasons.append(f"{winner} was the only alternative to pass every case")
+        reasons.append(f"{winner} was the only alternative to pass every case"
+                       + (" at its official limit" if official_only else ""))
         return decision
 
     sense = task["objective"]
-    limits = {name: task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"]}
+    limits = {name: official_limit(task, name) for name in task["instances"]}
     if repeats:
         checked, failed = _averages(checked, repeats, limits)
         decision["repeat_rounds"] = sum("candidate" in record for record in repeats)

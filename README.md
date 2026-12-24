@@ -167,7 +167,7 @@ The supervisor needs Linux and `/proc`. It is not a sandbox. Local timings and m
 | `round.py --root WORK generate SLUG CONFIG.toml` | Run analyst, floor and one candidate through a model API, within spending caps. |
 | `round.py --root WORK freeze --model MODEL` | Bind selected sources, inputs and the framework to the assembled solver hashes. |
 | `round.py --root WORK replay EMPTY_DIR` | Rebuild and test a frozen workspace offline. A passing replay writes `candidate.zip`. |
-| `round.py preflight REPLAY_DIR` | Check hashes and run every public case at its official limit and, for inputs below 100 MB, at 10 seconds. |
+| `round.py preflight REPLAY_DIR` | Check hashes and run every public case at its official limit and, for inputs below 100 MB, at 10 seconds. Only a failure at the official limit fails the check. |
 | `recommend.py ARCHIVE PLAN --output RECEIPT` | [Recommend an archive](AUTOMATION.md#recommend-an-archive) after every new or changed solver, other than a checked floor, passes its first-upload audit. |
 | `round.py submit REPLAY_DIR` | Submit through the installed starter client after a typed confirmation. |
 | `round.py status REPLAY_DIR`, `round.py champion REPLAY_DIR ARCHIVE` | Read the run ledger. Assemble the best privately scored version of each problem. |

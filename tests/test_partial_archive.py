@@ -158,6 +158,35 @@ class PartialRound(unittest.TestCase):
         relock(copy)
         self.assertEqual(q.handoff(copy)["problems"], 9)
 
+    def test_handoff_needs_the_official_runs_and_lists_failed_extra_trials(self):
+        slug = self.packed[0]
+        for change, message in (("extra", None), ("official", "unchecked result"), ("absent", "unchecked result"),
+                                ("unchecked", "unchecked result")):
+            with self.subTest(change=change):
+                copy = self.damaged(f"handoff-{change}")
+                task = flow.read(copy / "frozen/inputs" / slug / "task.json")
+                path = copy / "replay/preflight.json"
+                report = flow.read(path)
+                rows = report["problems"][slug]
+                self.assertTrue(all(workflow.official_run(task, row) for row in rows))
+                if change == "extra":
+                    rows.append({"instance": rows[0]["instance"], "limit": rows[0]["limit"] + 1, "error": "late"})
+                elif change == "official":
+                    rows[0]["error"] = "late"
+                elif change == "absent":
+                    rows[0]["limit"] += 1
+                else:
+                    rows[0]["independent_checker"] = False
+                flow.save(path, report)
+                relock(copy)
+                if message:
+                    with self.assertRaisesRegex(ValueError, message):
+                        q.handoff(copy)
+                else:
+                    risks = q.handoff(copy)["risks"]
+                    self.assertEqual(risks[slug]["failed_extra_trials"], [rows[0]["instance"]])
+                    self.assertNotIn("failed_extra_trials", risks[self.packed[1]])
+
     def test_after_accepts_nine_or_ten_rows(self):
         rows = [{"slug": s, "instances": []} for s in self.packed]
         skipped = {"slug": SKIPPED, "instances": []}
@@ -369,7 +398,11 @@ class PublicInstances(unittest.TestCase):
             row = {"instance": "real.json", "limit": 60, "independent_checker": True}
             floors = {"path": Path(temp), "reason": REASON, "archive_sha256": "b",
                       "problems": {"toy": {"algorithm_sha256": "a"}}, "preflight": {"toy": [row]}}
-            self.assertEqual(recommend._floor(floors, "toy", current)["public_cases"], 1)
+            result = recommend._floor(floors, "toy", current)
+            self.assertEqual(result["public_cases"], 1)
+            self.assertNotIn("warning", result)
+            (frozen / "automation/toy/selected.json").write_text(json.dumps({"winner": "floor", "warning": "slow"}))
+            self.assertEqual(recommend._floor(floors, "toy", current), dict(result, warning="slow"))
             workflow.save(frozen / "inputs/toy/task.json", dict(task, public_instances=[]))
             current["inputs_sha256"] = recommend._input_hash(frozen / "inputs", "toy")
             with self.assertRaisesRegex(ValueError, "no public instance"):
@@ -464,7 +497,7 @@ class SmallRounds(unittest.TestCase):
         self.assertIn("candidate-1", report["case_00"]["request"])
         bundle = self.base / "bundle"
         refused = cli("build", bundle, status=1)
-        self.assertIn("run --floor-only", refused)
+        self.assertIn("run --finish", refused)
         self.assertNotIn("--allow-missing", refused)
         self.assertIn("has a checked floor", cli("build", bundle, "--allow-missing", "case_00", status=1))
 
@@ -500,12 +533,23 @@ class SmallRounds(unittest.TestCase):
                 self.assertFalse(checked(("floor-1", damaged)))
                 self.assertTrue(checked(("floor-1", damaged), ("floor-2", {"tests": [ok]})))
 
+    def test_the_resources_of_a_slow_floor_are_known(self):
+        slug = "case_00"
+        workflow.save(self.root / f"automation/{slug}/floor-1/result.json", {"tests": [bad := {"error": "late"}]})
+        seen = []
+        with mock.patch.object(auto.local_checker, "enabled", return_value=True), \
+                mock.patch.object(auto.local_checker, "configured_resources", return_value="configured"), \
+                mock.patch.object(auto.choose, "choose", lambda task, rows, **options: seen.append((rows, options)) or {"winner": "floor"}):
+            self.assertTrue(auto.packable(self.root, slug))
+        [(rows, options)] = seen
+        self.assertEqual((rows, options["resources"], options["official_only"]), ({"floor": [bad]}, "configured", True))
+
     def test_damaged_floor_record_does_not_stop_the_others(self):
         use_model(self.root, "case_00")
         command("auto.py", "--root", self.root, "run", status=2)
         (self.root / "automation/case_00/floor-1/result.json").write_text("")
         refused = command("auto.py", "--root", self.root, "build", self.base / "bundle", status=1)
-        self.assertIn("Try run --floor-only first", refused)
+        self.assertIn("Try run --finish first", refused)
         built = receipt_of(command("auto.py", "--root", self.root, "build", self.base / "bundle",
                                    "--allow-missing", "case_00"))
         self.assertEqual(built["missing"], ["case_00"])
