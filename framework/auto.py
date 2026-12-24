@@ -147,7 +147,7 @@ def missing_reason(state, frozen):
     return (state["status"] + (": " + line if line else ""))[:200]
 
 
-def checked_floor(folder, task=None, sizes=None):
+def checked_floor(folder, task=None, sizes=None, resources=None):
     """A floor attempt that ran without an error row, so the task can still be packed.
 
     With a task, a slow floor counts too: one that passed every case at its official limit.
@@ -157,7 +157,7 @@ def checked_floor(folder, task=None, sizes=None):
             tests = flow.read(path)["tests"]
             if tests and all("error" not in case for case in tests):
                 return True
-            if task and choose.choose(task, {"floor": tests}, sizes=sizes, official_only=True)["winner"]:
+            if task and choose.choose(task, {"floor": tests}, resources=resources, sizes=sizes, official_only=True)["winner"]:
                 return True
         except ERRORS:
             pass  # A damaged record must not stop the other tasks.
@@ -169,9 +169,10 @@ def packable(frozen, slug):
     try:
         task = flow.read(base / "task.json")
         sizes = flow.input_sizes(base, task)
+        resources = local_checker.configured_resources(frozen) if local_checker.enabled(task) else None
     except ERRORS:
-        task = sizes = None
-    return checked_floor(frozen / "automation" / slug, task, sizes)
+        task = sizes = resources = None
+    return checked_floor(frozen / "automation" / slug, task, sizes, resources)
 
 
 def build(root, output, allow_missing=()):
@@ -254,7 +255,7 @@ def main(argv=None):
     for sub in (plan, cmd):
         sub.add_argument("--package", action="append", help="allowed target package or exact pin")
         sub.add_argument("--attempts", type=int, help="maximum attempts per stage (default 2)")
-    cmd.add_argument("--floor-only", action="store_true", help="select a checked floor without improvement")
+    cmd.add_argument("--floor-only", action="store_true", help="select a checked floor, or keep a candidate that has won and waits only for its second request")
     cmd.add_argument("--repeats", type=int, choices=range(choose.REPEAT_ROUNDS + 1), default=choose.REPEAT_ROUNDS,
                      help="further rounds of runs for a close decision between floor and candidate (default %(default)s)")
     cmd.add_argument("--finish", action="store_true",

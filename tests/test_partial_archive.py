@@ -533,6 +533,17 @@ class SmallRounds(unittest.TestCase):
                 self.assertFalse(checked(("floor-1", damaged)))
                 self.assertTrue(checked(("floor-1", damaged), ("floor-2", {"tests": [ok]})))
 
+    def test_the_resources_of_a_slow_floor_are_known(self):
+        slug = "case_00"
+        workflow.save(self.root / f"automation/{slug}/floor-1/result.json", {"tests": [bad := {"error": "late"}]})
+        seen = []
+        with mock.patch.object(auto.local_checker, "enabled", return_value=True), \
+                mock.patch.object(auto.local_checker, "configured_resources", return_value="configured"), \
+                mock.patch.object(auto.choose, "choose", lambda task, rows, **options: seen.append((rows, options)) or {"winner": "floor"}):
+            self.assertTrue(auto.packable(self.root, slug))
+        [(rows, options)] = seen
+        self.assertEqual((rows, options["resources"], options["official_only"]), ({"floor": [bad]}, "configured", True))
+
     def test_damaged_floor_record_does_not_stop_the_others(self):
         use_model(self.root, "case_00")
         command("auto.py", "--root", self.root, "run", status=2)

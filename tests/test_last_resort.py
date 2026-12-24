@@ -185,7 +185,7 @@ class SlowFloor(Case):
         self.assertNotIn("come from that floor", instruction)
         # The usual text says that every first trial passed.
         self.assertNotIn("Every first trial of it passed", instruction)
-        self.assertIn("It passed every run at the official limits but failed trials with less time, and it did not replace "
+        self.assertIn("It passed its first runs at the official limits but failed trials with less time, and it did not replace "
                       "the floor. " + requests_auto.LOST_RULES["floor-ratio"] + " This comparison is only for modules",
                       instruction)
         self.assertIn(" previous_failures come from attempt 1.", instruction)
@@ -196,6 +196,22 @@ class SlowFloor(Case):
         self.assertIn("The selected candidate failed", state["warning"])
         record = self.selected()
         self.assertEqual((record["official_only"], record["repeat_rounds"]), (True, 2))
+
+    def test_a_slow_candidate_that_fails_a_repeated_run(self):
+        self.slow_floor()
+
+        def repeats(root, slug, sources, names, reverse=False):
+            rows = repeat_source(root, slug, sources, names)
+            rows["candidate"] = [{"phase": "full", "instance": name, "limit": 60, "error": "timeout after 60 s"} for name in names]
+            return rows
+        with patch.object(workflow, "repeat_source", repeats):
+            state = self.answer(solver(101, 101, floor=LATE, extra=LATE))
+        context = self.context(state)
+        self.assertIn("It passed its first runs at the official limits but failed trials with less time, and it did not replace "
+                      "the floor. " + requests_auto.LOST_RULES["repeat-failure"] + " previous_failures come",
+                      context["instruction"])
+        # The list has room for eight entries, and the failure that decided comes first.
+        self.assertEqual([row["error"] for row in context["previous_failures"]], ["timeout after 60 s"] * 2 + [LATE] * 4)
 
     def test_a_lost_or_failed_candidate_leaves_the_slow_floor(self):
         self.slow_floor()
@@ -312,6 +328,18 @@ class EarlyStop(Case):
         self.assertEqual([sorted(record) for record in records], [["cases", "floor"]] * 2 + [["candidate", "cases"]] * 2)
         self.assertEqual([[row["objective"] for row in record.get("floor", record.get("candidate"))] for record in records],
                          [[100, 100]] * 2 + [[108, 108]] * 2)
+
+    def test_a_failed_floor_run_counts_for_the_successor_too(self):
+        def repeats(root, slug, sources, names, reverse=False):
+            rows = repeat_source(root, slug, sources, names)
+            if sources["floor"].parent.name == "floor-1":
+                rows["floor"] = [{"phase": "full", "instance": name, "limit": 60, "error": "late run"} for name in names]
+            return rows
+        with patch.object(workflow, "repeat_source", repeats):
+            self.pending(99, 99)  # It wins because the floor failed its repeated run.
+            state = self.answer(solver(99.5, 99.5), expected=0)
+        self.assertEqual((state["selected"], state.get("warning")), ("candidate-2", None))
+        self.selected()
 
     def test_all_earlier_floor_runs_count(self):
         (self.root / "automation").rename(self.tmp / "before")

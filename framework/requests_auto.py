@@ -100,8 +100,8 @@ LOST_RULES = {
 }
 # Sent once when a passing candidate ends its search on the largest public input with most of the time unused.
 EARLY_STOP_POLICY = (
-    " previous_candidate holds your complete module of an earlier attempt. It is valid at every official limit and"
-    " stays selected unless your new module is better. largest_input shows how its improve ended there: without a proof and"
+    " previous_candidate holds your complete module of an earlier attempt. It is valid at every official limit, and"
+    " its result is not lost if your new module fails. largest_input shows how its improve ended there: without a proof and"
     " with unused_percent of the search time left. Hidden inputs can be larger and harder. Keep what works and use the"
     " remaining time: when a phase ends, go on from the best answer with restarts, larger neighborhoods or an exact"
     " model of a part, and recompute remaining_time() before each step. Never idle. If the search is truly complete,"
@@ -109,7 +109,7 @@ EARLY_STOP_POLICY = (
 )
 # In place of the second sentence of LOST_POLICY for a candidate that is as slow as the floor.
 _LOST_FIRST = "Every first trial of it passed, but it did"
-_LOST_SLOW = "It passed every run at the official limits but failed trials with less time, and it did"
+_LOST_SLOW = "It passed its first runs at the official limits but failed trials with less time, and it did"
 _SLOW_RULE = " This comparison is only for modules that fail trials with less time."
 # Sent while the only valid floor misses the early trials.
 SLOW_FLOOR_POLICY = (
@@ -538,8 +538,8 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         if lost["decided_by"] == "early-stop":
             context["instruction"] += EARLY_STOP_POLICY
         elif lost.get("missed_early_trials"):
-            context["instruction"] += (LOST_POLICY.replace(_LOST_FIRST, _LOST_SLOW)
-                                       + LOST_RULES[lost["decided_by"]] + _SLOW_RULE)
+            context["instruction"] += (LOST_POLICY.replace(_LOST_FIRST, _LOST_SLOW) + LOST_RULES[lost["decided_by"]]
+                                       + ("" if lost["decided_by"] == "repeat-failure" else _SLOW_RULE))
         else:
             context["instruction"] += LOST_POLICY + LOST_RULES[lost["decided_by"]]
         if feedback:

@@ -400,7 +400,9 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                     break
                 # The successor meets the candidate itself, or the floor if both gave equal results.
                 previous = ({"name": here.name, "rows": rows, "runs": rounds_of(rounds, stage),
-                             "floor_runs": [*floor_runs, *rounds_of(rounds, "floor")]}
+                             # With its failed runs: the successor may use a failure that decided this comparison.
+                             "floor_runs": [*floor_runs, *({"cases": record["cases"], "floor": record["floor"]}
+                                                           for record in rounds)]}
                             if choice["winner"] == stage else against)
                 lost = {"attempt": attempt, "source": program, "decided_by": "early-stop", "largest_input": early}
                 failures = []
@@ -410,7 +412,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
             if relaxed:
                 lost["missed_early_trials"] = True
             floor_runs.extend(rounds_of(rounds, "floor"))
-            failures = feedback([*rows, *(row for record in rounds for row in record[stage])])
+            failures = feedback([*(row for record in rounds for row in record[stage]), *rows])
         if stage == "floor" and not passed:
             if not late_floors:
                 return dict(summary, status="failed", errors=failures)
