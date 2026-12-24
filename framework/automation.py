@@ -204,13 +204,14 @@ def rounds_of(rounds, name):
             if not any("error" in row for row in record[name])]
 
 
-def defeat(task, choice, rounds, earlier, attempt, source):
+def defeat(task, choice, rounds, earlier, attempt, source, sizes):
     """What the next request may say about a valid candidate that did not replace the floor."""
+    small = choose.small_inputs(task, sizes) if choice["method"] == "floor-ratio" else []
     return {"attempt": attempt, "source": source, "decided_by": choice["method"], "against_floor_percent": [
         {"instance_number": number, "limit_s": task.get("limits", {}).get(name, task["seconds"]),
          "runs": 1 + sum(name in record["cases"] for record in rounds),
          "floor_runs": 1 + sum(name in record["cases"] for record in [*earlier, *rounds]),
-         "percent": round(100 * (choice["case_ratios"][name] - 1), 1)}
+         "percent": round(100 * (choice["case_ratios"][name] - 1), 1), **({"small": True} if name in small else {})}
         for number, name in enumerate(task["instances"], 1) if name in choice.get("case_ratios", {})]}
 
 
@@ -380,12 +381,15 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                         best = choice, here.name
                     break
                 # Two small losses in a row could exceed the limit, so the successor must beat the floor too.
-                if choice["winner"] == stage and choose.choose(
-                        task, {"floor": alternatives["floor"], "candidate": rows}, resources=resources, sizes=sizes,
-                        repeats=[*previous["floor_runs"], *({"cases": record["cases"], "candidate": record[stage]}
-                                                            for record in rounds)],
-                        official_only=relaxed)["winner"] == stage:
-                    best = {**choice, "replaced": previous["name"]}, here.name
+                with_floor = choice["winner"] == stage and choose.choose(
+                    task, {"floor": alternatives["floor"], "candidate": rows}, resources=resources, sizes=sizes,
+                    repeats=[*previous["floor_runs"], *({"cases": record["cases"], "candidate": record[stage]}
+                                                        for record in rounds)],
+                    official_only=relaxed)
+                if with_floor and with_floor["winner"] == stage:
+                    losses = with_floor.get("small_input_losses")
+                    best = {**choice, "replaced": previous["name"],
+                            **({"small_input_losses_to_floor": losses} if losses else {})}, here.name
                 elif "floor" in choice.get("failed_repeats", {}):  # Here that is the previous candidate.
                     best = {**best[0], "failed_repeat": choice["failed_repeats"]["floor"]}, best[1]
                 break
@@ -408,7 +412,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                 failures = []
                 continue
             # A valid candidate that does not replace the floor uses up its attempt like a failed one.
-            lost = defeat(task, choice, rounds, floor_runs, attempt, program)
+            lost = defeat(task, choice, rounds, floor_runs, attempt, program, sizes)
             if relaxed:
                 lost["missed_early_trials"] = True
             floor_runs.extend(rounds_of(rounds, "floor"))

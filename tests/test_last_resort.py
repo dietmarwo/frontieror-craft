@@ -57,7 +57,7 @@ class Case(unittest.TestCase):
         self.inputs = self.root / "inputs/toy"
         self.folder = self.root / "automation/toy"
         workflow.save(self.inputs / "task.json", flow.read(self.inputs / "task.json") | {"seconds": 60})
-        workflow.save(self.inputs / "two.json", {"name": "two", "limit": 200, "padding": "x" * choose.EARLY_STOP_BYTES})
+        workflow.save(self.inputs / "two.json", {"name": "two", "limit": 200, "padding": "x" * choose.SMALL_INPUT_BYTES})
 
     def fake(self):
         for target, name, value in ((choose, "evaluate", evaluate), (workflow, "repeat_source", repeat_source)):
@@ -193,7 +193,8 @@ class SlowFloor(Case):
         self.assertNotIn("Every first trial of it passed", instruction)
         self.assertIn("It passed its first runs at the official limits but failed trials with less time, and it did not replace "
                       "the floor. A candidate that still fails such trials replaces the floor only if it is better on average and at"
-                      " most 2 percent worse on every instance. against_floor_percent", instruction)
+                      " most 2 percent worse on every instance that against_floor_percent does not mark as small."
+                      " against_floor_percent", instruction)
         self.assertNotIn("A candidate replaces the floor only if", instruction)
         self.assertIn(" previous_failures come from attempt 1.", instruction)
         self.assertIs(context["previous_candidate"]["missed_early_trials"], True)
@@ -311,12 +312,42 @@ class EarlyStop(Case):
         self.assertEqual(set(first), {"cases", "floor"})
 
     def test_the_successor_must_beat_the_floor_too(self):
-        # Each step loses at most 2 percent on the first instance, but both together lose 3.
-        self.pending(98.5, 150)
-        state = self.answer(solver(97, 300), expected=0)
+        # Each step loses at most 2 percent on the large instance, but both together lose 3.
+        self.pending(150, 98.5)
+        state = self.answer(solver(300, 97), expected=0)
         self.assertEqual(state["selected"], "candidate-1")
         self.assertEqual(flow.read(self.folder / "candidate-2/comparison.json")["decision"]["winner"], "candidate")
         self.selected()
+
+    def test_a_loss_on_a_small_input_does_not_decide(self):
+        state = self.answer(solver(96, 150), expected=0)
+        self.assertEqual(state["selected"], "candidate-1")
+        record = self.selected()
+        self.assertEqual(record["small_input_losses"], {"one.json": 0.96})
+        self.assertEqual(flow.read(self.folder / "candidate-1/comparison.json")["decision"]["small_input_losses"],
+                         record["small_input_losses"])
+
+    def test_a_successor_keeps_the_record_of_its_small_losses(self):
+        self.pending(96, 150)
+        state = self.answer(solver(95.5, 200), expected=0)
+        self.assertEqual(state["selected"], "candidate-2")
+        record = self.selected()
+        self.assertNotIn("small_input_losses", record)  # Against candidate-1 the loss is below 2 percent.
+        self.assertEqual(record["small_input_losses_to_floor"], {"one.json": 0.955})
+
+    def test_reference_values_need_no_mark(self):
+        task = {"instances": ["one.json", "two.json"], "seconds": 60}
+        for method, marked in (("floor-ratio", True), ("reference-ratio", False), ("repeat-failure", False)):
+            choice = {"method": method, "case_ratios": {"one.json": 0.9, "two.json": 1.0}}
+            rows = automation.defeat(task, choice, [], [], 1, "", {"one.json": 10, "two.json": 20_000})["against_floor_percent"]
+            self.assertEqual([row.get("small", False) for row in rows], [marked, False])
+
+    def test_the_request_marks_small_inputs(self):
+        context = self.context(self.answer(solver(150, 90)))
+        self.assertEqual([(row["instance_number"], row["percent"], row.get("small"))
+                          for row in context["previous_candidate"]["against_floor_percent"]], [(1, 50.0, True), (2, -10.0, None)])
+        self.assertIn("at most 2 percent worse on every instance that against_floor_percent does not mark as small.",
+                      context["instruction"])
 
     def test_repeats_count_against_the_floor(self):
         def repeats(root, slug, sources, names, reverse=False):
@@ -505,7 +536,7 @@ class Rules(unittest.TestCase):
         rows[-1]["runtime"] = {"reason": "budget", "search_s": 50.0, "unused_s": 0.0}
         self.assertIsNone(choose.stopped_early(self.TASK, rows, self.SIZES))
         self.assertIsNotNone(choose.stopped_early(self.TASK, rows, swapped))
-        self.assertIsNone(choose.stopped_early(self.TASK, self.rows(), {"a": 1, "b": choose.EARLY_STOP_BYTES - 1}))
+        self.assertIsNone(choose.stopped_early(self.TASK, self.rows(), {"a": 1, "b": choose.SMALL_INPUT_BYTES - 1}))
         for runtime in (dict(search_s=None), dict(unused_s="40"), dict(search_s=0.0), dict(unused_s=25.0)):
             self.assertIsNone(choose.stopped_early(self.TASK, self.rows(**runtime), self.SIZES), runtime)
         del rows[-1]["runtime"]
