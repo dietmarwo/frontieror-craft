@@ -218,7 +218,7 @@ class Failures(Temporary):
                   'def improve(instance, start, deadline, publish):\n    pass\n')
         self.assertEqual(self.repair(module), [
             "timeout after 1 s",
-            "floor had published no checked answer when the 10 s run was stopped. Its first answer comes too late"])
+            "floor had published no checked answer when the 10 s run was stopped. Publish a valid first answer much earlier"])
 
     def test_only_a_stopped_run_without_an_answer_is_late(self):
         def log(*events):
@@ -230,9 +230,10 @@ class Failures(Temporary):
             with self.subTest(event=event, extra=extra):
                 self.assertEqual(bool(flow.unanswered(log({"event": event, **extra}, none))), late)
         self.assertEqual(flow.unanswered(log({"event": "reserve_floor", "published": False})), "")
+        self.assertEqual(flow.unanswered(log({"event": "memory", "published": False}, {"event": "deadline", "published": False}, none)), "")
         [item] = requests_auto._diagnostics([{"error": f"exit code 1{flow.UNANSWERED}; solver raised KeyError at module line 2"}], [])
         self.assertEqual(item["error"], "floor had published no checked answer when the run was stopped."
-                                        " Its first answer comes too late, solver raised KeyError at module line 2")
+                                        " Publish a valid first answer much earlier, solver raised KeyError at module line 2")
 
     def test_improve_past_the_deadline(self):
         module = ALGORITHM.replace('    prove("The only permitted answer has the input value.")', "    while True:\n        pass")

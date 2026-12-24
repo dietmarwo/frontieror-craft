@@ -370,7 +370,7 @@ def unanswered(log):
             events[item["event"]] = item
     # Only the supervisor's own stop event has the field published.
     stopped = any(events.get(name, {}).get("published") is False for name in ("reserve_floor", "deadline"))
-    return UNANSWERED if stopped and "no_valid_incumbent" in events else ""
+    return UNANSWERED if stopped and "no_valid_incumbent" in events and "memory" not in events else ""
 
 
 class ProcessExit(ValueError):

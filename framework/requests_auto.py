@@ -116,8 +116,8 @@ _SLOW_RULE = "A candidate that still fails such trials replaces the floor only i
 # Sent while the only valid floor misses the early trials.
 SLOW_FLOOR_POLICY = (
     " previous_floor_source gives valid answers at the official limits, but it fails trials with less time: floor"
-    " alone within a tenth of the limit, at most 5 s for ordinary inputs, or a full run at 10 s. Mostly its first answer"
-    " comes too late. Publish a first checked answer much sooner, for example from a simpler"
+    " alone within a tenth of the limit, at most 5 s for ordinary inputs, or, where the official limit is longer, a full"
+    " run of only 10 s. Mostly its first answer comes too late. Publish a first checked answer much sooner, for example from a simpler"
     " construction, and improve it afterwards. A module that passes all trials replaces this floor."
 )
 # Sent when a candidate has already replaced such a floor.
@@ -245,7 +245,7 @@ def _diagnostics(feedback, instances, checker=""):
                      " multiprocessing with spawn or forkserver and shared_memory leave a helper process. Use subprocess")
         elif error.endswith(flow.UNANSWERED):
             error = (f"floor had published no checked answer when the {limit.group(1) + ' s ' if limit else ''}run was stopped."
-                     " Its first answer comes too late")
+                     " Publish a valid first answer much earlier")
         elif error.endswith("stopped at the memory limit"):
             error = f"The solver reached the memory limit{run} and was killed. floor had published an answer"
         elif error == "worker or process exceeded its safety budget":

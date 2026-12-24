@@ -313,7 +313,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                                           decision["files"], decision["framework"],
                                           stage, attempt, floor, failures, lost,
                                           slow_floor=stage == "candidate" and passed["floor"] in slow,
-                                          in_time=previous is not None and previous["name"] not in slow)
+                                          in_time=previous is not None)
             if binding:
                 deployment = flow.read(root / "automation/deployment.json")
                 image = deployment["config"]["image"]
