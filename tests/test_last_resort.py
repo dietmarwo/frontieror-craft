@@ -90,10 +90,8 @@ class SlowFloor(Case):
             with self.subTest(first=first, second=second):
                 state = self.answer(solver(**first))
                 self.assertIn("floor-2", state["request"])
-                self.assertNotIn("slow_floor", state)
                 state = self.answer(solver(**second, tag="second"))
                 self.assertIn("candidate-1", state["request"])
-                self.assertEqual(state["slow_floor"], expected)
                 context = self.context(state)
                 self.assertIn(requests_auto.SLOW_FLOOR_POLICY + " previous_failures come from that floor.",
                               context["instruction"])
@@ -113,7 +111,6 @@ class SlowFloor(Case):
     def test_a_floor_that_passes_the_early_trials_comes_first(self):
         self.answer(solver(150, 150, floor=LATE))
         state = self.answer(solver(50, 50))
-        self.assertNotIn("slow_floor", state)
         self.assertNotIn(requests_auto.SLOW_FLOOR_POLICY, self.context(state)["instruction"])
         state = self.command("run", "--floor-only")["toy"]
         self.assertEqual((state["selected"], state.get("warning")), ("floor-2", None))
@@ -128,6 +125,50 @@ class SlowFloor(Case):
         self.answer(solver(floor=LATE))
         return self.answer(solver(floor=LATE, extra=LATE))
 
+    def test_a_slow_floor_can_be_taken_before_its_second_attempt(self):
+        self.answer(solver(floor=LATE, extra=LATE))
+        with self.assertRaisesRegex(ValueError, "checked floor, use run --finish"):
+            self.command("build", self.tmp / "bundle", "--allow-missing", "toy")
+        self.assertIn("floor-2", self.command("run", "--floor-only", expected=2)["toy"]["request"])
+        state = self.command("run", "--finish")["toy"]
+        self.assertEqual(state["selected"], "floor-1")
+        self.assertEqual(self.selected()["stopped_before"], ["floor-2", "candidate-1"])
+
+    def test_finish_waits_for_the_first_valid_floor(self):
+        self.assertIn("floor-1", self.command("run", "--finish", expected=2)["toy"]["request"])
+        self.answer(solver(official=LATE))
+        self.assertIn("floor-2", self.command("run", "--finish", expected=2)["toy"]["request"])
+
+    def test_early_stops_of_slow_solvers(self):
+        early = dict(reason="exhausted", unused=0.9)
+        self.slow_floor()
+        state = self.answer(solver(120, 120, extra=LATE, **early))
+        instruction = self.context(state)["instruction"]
+        self.assertIn(requests_auto.EARLY_STOP_POLICY, instruction)
+        self.assertIn(requests_auto.SLOW_FLOOR_POLICY, instruction)
+        self.assertNotIn("passed every", instruction)
+        state = self.answer(solver(90, 90), expected=0)  # In time, so it replaces the better slow one.
+        self.assertEqual((state["selected"], state.get("warning")), ("candidate-2", None))
+        self.selected()
+
+    def test_a_slow_successor_must_beat_the_slow_floor_too(self):
+        self.slow_floor()
+        self.answer(solver(120, 120, extra=LATE, reason="exhausted", unused=0.9))
+        state = self.answer(solver(140, 140, extra=LATE), expected=0)
+        self.assertEqual(state["selected"], "candidate-2")
+        self.assertIn("The selected candidate failed an early trial", state["warning"])
+        self.assertEqual(self.selected()["replaced"], "candidate-1")
+
+    def test_no_slow_note_after_a_candidate_in_time(self):
+        self.slow_floor()
+        state = self.answer(solver(120, 120, reason="exhausted", unused=0.9))
+        self.assertIn("candidate-2", state["request"])
+        self.assertNotIn(requests_auto.SLOW_FLOOR_POLICY, self.context(state)["instruction"])
+        # The open request must not cost the candidate that already won.
+        state = self.command("run", "--floor-only")["toy"]
+        self.assertEqual((state["selected"], state.get("warning")), ("candidate-1", None))
+        self.assertIs(self.selected()["floor_only"], False)
+
     def test_a_candidate_that_passes_the_early_trials_replaces_a_slow_floor(self):
         self.slow_floor()
         state = self.answer(solver(90, 90), expected=0)
@@ -138,11 +179,18 @@ class SlowFloor(Case):
         self.slow_floor()
         state = self.answer(solver(90, 90, extra=LATE))
         self.assertIn("candidate-2", state["request"])
-        self.assertEqual(state["slow_floor"], "floor-1")
-        instruction = self.context(state)["instruction"]
+        context = self.context(state)
+        instruction = context["instruction"]
         self.assertIn(requests_auto.SLOW_FLOOR_POLICY, instruction)
         self.assertNotIn("come from that floor", instruction)
-        self.assertIn(requests_auto.LOST_POLICY, instruction)
+        # The usual text says that every first trial passed.
+        self.assertNotIn("Every first trial of it passed", instruction)
+        self.assertIn("It passed every run at the official limits but failed trials with less time, and it did not replace "
+                      "the floor. " + requests_auto.LOST_RULES["floor-ratio"] + " This comparison is only for modules",
+                      instruction)
+        self.assertIn(" previous_failures come from attempt 1.", instruction)
+        self.assertIs(context["previous_candidate"]["missed_early_trials"], True)
+        self.assertEqual([(row["phase"], row["error"]) for row in context["previous_failures"]], [("full", LATE)] * 2)
         state = self.answer(solver(103, 104, extra=LATE), expected=0)
         self.assertEqual(state["selected"], "candidate-2")
         self.assertIn("The selected candidate failed", state["warning"])
@@ -156,6 +204,18 @@ class SlowFloor(Case):
         self.assertEqual(state["selected"], "floor-1")
         self.assertIn("The selected floor failed", state["warning"])
         self.selected()
+
+    def test_both_warnings_of_a_slow_floor_are_kept(self):
+        self.slow_floor()
+        late = lambda root, slug, sources, names, reverse=False: {  # noqa: E731
+            label: [{"phase": "full", "instance": name, "limit": 60, "error": "late run"} for name in names]
+            for label in sources}
+        with patch.object(workflow, "repeat_source", late):
+            self.answer(solver(101, 101, extra=LATE))
+            state = self.answer(solver(50, 50, extra=LATE), expected=0)
+        self.assertEqual(state["selected"], "floor-1")
+        self.assertIn("The selected floor failed a repeated run: late run. The selected floor failed an early", state["warning"])
+        self.assertEqual(self.selected()["warning"], state["warning"])
 
     def test_a_slow_candidate_never_replaces_a_floor_that_is_in_time(self):
         self.answer(solver())
@@ -188,6 +248,7 @@ class EarlyStop(Case):
             "largest_input": {"instance_number": 2, "limit_s": 60, "stop_reason": "exhausted", "unused_percent": 100}})
         self.assertIn(requests_auto.EARLY_STOP_POLICY, context["instruction"])
         self.assertNotIn(requests_auto.LOST_POLICY, context["instruction"])
+        self.assertNotIn(requests_auto.SLOW_FLOOR_POLICY, context["instruction"])
         self.assertEqual(context["previous_failures"], [])
         self.assertEqual(context["previous_floor_source"], (self.folder / "floor-1/source.py").read_text())
 
@@ -202,7 +263,7 @@ class EarlyStop(Case):
                 self.assertEqual((state["winner"], state["selected"]), ("candidate", expected))
                 record = self.selected()
                 self.assertEqual(record.get("replaced"), "candidate-1" if expected == "candidate-2" else None)
-                self.assertNotIn("accepted_early_stop", record)
+                self.assertNotIn("stopped_before", record)
                 for name in ("candidate-1", "candidate-2"):
                     for path in sorted((self.folder / name).rglob("*"), reverse=True):
                         path.unlink()
@@ -223,21 +284,125 @@ class EarlyStop(Case):
         self.assertEqual([row["objective"] for row in first["floor"]], [103, 102])
         self.assertEqual(set(first), {"cases", "floor"})
 
-    def test_the_first_candidate_can_be_accepted(self):
-        self.pending(120, 120)
-        state = self.command("run", "--accept-early-stop")["toy"]
+    def test_the_successor_must_beat_the_floor_too(self):
+        # Each step loses at most 2 percent on the first instance, but both together lose 3.
+        self.pending(98.5, 150)
+        state = self.answer(solver(97, 300), expected=0)
         self.assertEqual(state["selected"], "candidate-1")
-        self.assertIs(self.selected()["accepted_early_stop"], True)
-        self.assertEqual(self.command("run")["toy"], state)
+        self.assertEqual(flow.read(self.folder / "candidate-2/comparison.json")["decision"]["winner"], "candidate")
+        self.selected()
+
+    def test_repeats_count_against_the_floor(self):
+        def repeats(root, slug, sources, names, reverse=False):
+            values = {"floor": 100, "candidate": 104} if sources["floor"].parent.name == "floor-1" else {"floor": 104, "candidate": 108}
+            return {label: [full_row(facts_of(path), name, 60) | {"objective": values[label]} for name in names]
+                    for label, path in sources.items()}
+        with patch.object(workflow, "repeat_source", repeats):
+            self.pending(104, 104)
+            real, seen = choose.choose, []
+
+            def spy(task, alternatives, **options):
+                seen.append((alternatives, options.get("repeats", ())))
+                return real(task, alternatives, **options)
+            with patch.object(choose, "choose", spy):
+                state = self.answer(solver(108, 108), expected=0)
+        self.assertEqual(state["selected"], "candidate-2")
+        [records] = [records for alternatives, records in seen
+                     if any("floor" not in record for record in records)]
+        self.assertEqual([sorted(record) for record in records], [["cases", "floor"]] * 2 + [["candidate", "cases"]] * 2)
+        self.assertEqual([[row["objective"] for row in record.get("floor", record.get("candidate"))] for record in records],
+                         [[100, 100]] * 2 + [[108, 108]] * 2)
+
+    def test_all_earlier_floor_runs_count(self):
+        (self.root / "automation").rename(self.tmp / "before")
+        self.command("run", "--attempts", 4, expected=2)
+        self.answer(solver())
+        self.assertIn("candidate-2", self.answer(solver(97, 102))["request"])  # Close, so it is repeated.
+        self.assertIn("candidate-3", self.answer(solver(104, 104, **self.EARLY))["request"])
+        real, seen = choose.choose, []
+
+        def spy(task, alternatives, **options):
+            seen.append(options.get("repeats", ()))
+            return real(task, alternatives, **options)
+        with patch.object(choose, "choose", spy):
+            state = self.answer(solver(120, 120), expected=0)
+        self.assertEqual(state["selected"], "candidate-3")
+        rounds = [flow.read(self.folder / name / "comparison.json")["decision"]["repeat_rounds"]
+                  for name in ("candidate-1", "candidate-2")]
+        self.assertEqual(rounds, [2, 2])
+        # The last comparison is the one with the floor.
+        self.assertEqual(sum("floor" in record for record in seen[-1]), 4)
+        self.selected()
+
+    def test_a_failed_repeat_of_the_kept_candidate_is_a_warning(self):
+        self.pending(103, 103)
+        late = lambda root, slug, sources, names, reverse=False: {  # noqa: E731
+            label: [{"phase": "full", "instance": name, "limit": 60, "error": "late run"} for name in names]
+            for label in sources}
+        with patch.object(workflow, "repeat_source", late):
+            state = self.answer(solver(104, 104), expected=0)
+        self.assertEqual((state["selected"], state["warning"]),
+                         ("candidate-1", "The selected candidate failed a repeated run: late run"))
+        self.assertEqual(self.selected()["warning"], state["warning"])
+
+    def test_the_open_request_can_be_left(self):
+        for options in (("--finish",), ("--floor-only",), ("--floor-only", "--finish")):
+            with self.subTest(options=options):
+                self.pending(120, 120)
+                state = self.command("run", *options)["toy"]
+                self.assertEqual(state["selected"], "candidate-1")
+                record = self.selected()
+                self.assertEqual((record["stopped_before"], record["floor_only"]), (["candidate-2"], False))
+                self.assertEqual(self.command("run")["toy"], state)
+                # A reply that arrives after the selection changes nothing.
+                workflow.save(self.folder / "candidate-2/reply.json", {"model": "late"})
+                self.assertEqual(self.command("run")["toy"], state)
+                self.selected()
+                for name in ("candidate-1", "candidate-2"):
+                    for path in sorted((self.folder / name).rglob("*"), reverse=True):
+                        path.unlink()
+                    (self.folder / name).rmdir()
+                (self.folder / "selected.json").unlink()
+
+    def test_finish_and_floor_only_without_a_winner(self):
+        for candidate, options, stopped in ((None, ("--finish",), ["candidate-1"]), (90, ("--finish",), ["candidate-2"]),
+                                            (None, ("--floor-only",), None)):
+            with self.subTest(candidate=candidate, options=options):
+                if candidate:
+                    self.answer(solver(candidate, candidate))
+                state = self.command("run", *options)["toy"]
+                self.assertEqual(state["selected"], "floor-1")
+                record = self.selected()
+                self.assertEqual((record.get("stopped_before"), record["floor_only"]), (stopped, options == ("--floor-only",)))
+                (self.folder / "selected.json").unlink()
+
+    def test_the_floor_after_an_ordinary_win(self):
+        self.answer(solver(120, 120), expected=0)
+        (self.folder / "selected.json").unlink()
+        self.assertEqual(self.command("run", "--floor-only")["toy"]["selected"], "floor-1")
+
+    def test_the_floor_after_moving_a_selection_away(self):
+        # The guide names this way to upload the floor while the audit of a selected candidate is not ready.
+        self.pending(120, 120)
+        self.command("run", "--finish")
+        aside = self.tmp / "aside"
+        aside.mkdir()
+        for path in (self.folder / "selected.json", *self.folder.glob("candidate-*")):
+            path.rename(aside / path.name)
+        self.assertEqual(self.command("run", "--floor-only")["toy"]["selected"], "floor-1")
+        self.selected()
 
     def test_a_recorded_answer_is_never_ignored(self):
         state = self.pending(120, 120)
         reply = self.tmp / "reply.py"
         reply.write_text(solver(140, 140))
         self.command("record", "toy", state["request_id"], reply, "--model", "offline-test")
-        state = self.command("run", "--accept-early-stop")["toy"]
+        # Both commands evaluate it first.
+        state = self.command("run", "--floor-only")["toy"]
         self.assertEqual(state["selected"], "candidate-2")
-        self.assertNotIn("accepted_early_stop", self.selected())
+        self.assertNotIn("stopped_before", self.selected())
+        (self.folder / "selected.json").unlink()
+        self.assertEqual(self.command("run", "--finish")["toy"], state)
 
     def test_no_second_request_without_an_early_end(self):
         for facts in (dict(reason="proof"), dict(reason="budget"), dict(unused=0.5)):
@@ -271,6 +436,15 @@ class EarlyStop(Case):
         self.pending(120, 120)
         state = self.answer(solver(140, 140, **self.EARLY), expected=0)
         self.assertEqual(state["selected"], "candidate-2")
+
+    def test_a_failed_follow_up_ends_the_task(self):
+        (self.root / "automation").rename(self.tmp / "before")
+        self.command("run", "--attempts", 4, expected=2)
+        self.answer(solver())
+        self.pending(120, 120)
+        state = self.answer("pass", expected=0)
+        self.assertEqual(state["selected"], "candidate-1")
+        self.selected()
 
 
 class Rules(unittest.TestCase):
@@ -317,6 +491,12 @@ class Rules(unittest.TestCase):
             broken = [dict(row) for row in rows]
             broken[index]["independent_checker"] = False
             self.assertIsNone(self.judge(broken))
+        # With an official limit below 10 s the extra run is the longer one.
+        short = self.TASK | {"limits": {"a": 5, "b": 5}}
+        rows = [dict(phase="full", instance=name, limit=limit, **result) for name in "ab" for limit, result in (
+            (5, dict(objective=1, independent_checker=True)), (10, dict(error="late")))]
+        self.assertEqual(choose.choose(short, {"floor": rows}, official_only=True)["winner"], "floor")
+        rows = self.rows()
         self.assertIsNone(self.judge([*rows, {"phase": "source", "error": "Undeclared dependency: x"}]))
         self.assertIsNone(self.judge([*rows, {"phase": "full", "error": "no case"}]))
         self.assertIsNone(self.judge("rows"))
@@ -331,7 +511,7 @@ class RealRun(Case):
         slow = module({"one": 100}).replace("    x = ", "    import time\n    time.sleep(6.3)\n    x = ")
         self.command("run", "--attempts", 1, expected=2)
         state = self.answer(slow)
-        self.assertEqual(state["slow_floor"], "floor-1")
+        self.assertIn("candidate-1", state["request"])
         state = self.command("run", "--floor-only")["toy"]
         self.assertIn("extra 10 s trial", state["warning"])
         self.command("build", self.tmp / "bundle")

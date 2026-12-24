@@ -100,18 +100,22 @@ LOST_RULES = {
 }
 # Sent once when a passing candidate ends its search on the largest public input with most of the time unused.
 EARLY_STOP_POLICY = (
-    " previous_candidate holds your complete module of an earlier attempt. It passed every required trial and stays"
-    " selected unless your new module is better. largest_input shows how its improve ended there: without a proof and"
+    " previous_candidate holds your complete module of an earlier attempt. It is valid at every official limit and"
+    " stays selected unless your new module is better. largest_input shows how its improve ended there: without a proof and"
     " with unused_percent of the search time left. Hidden inputs can be larger and harder. Keep what works and use the"
     " remaining time: when a phase ends, go on from the best answer with restarts, larger neighborhoods or an exact"
     " model of a part, and recompute remaining_time() before each step. Never idle. If the search is truly complete,"
     " call prove only with a valid certificate. Return a stronger complete module."
 )
+# In place of the second sentence of LOST_POLICY for a candidate that is as slow as the floor.
+_LOST_FIRST = "Every first trial of it passed, but it did"
+_LOST_SLOW = "It passed every run at the official limits but failed trials with less time, and it did"
+_SLOW_RULE = " This comparison is only for modules that fail trials with less time."
 # Sent while the only valid floor misses the early trials.
 SLOW_FLOOR_POLICY = (
-    " previous_floor_source gives valid answers at the official limits, but its first answer comes too late for the"
-    " early trials. Publish a first checked answer much sooner, for example from a simpler construction, and improve"
-    " it afterwards. A module that passes the early trials replaces this floor."
+    " previous_floor_source gives valid answers at the official limits, but it fails trials with less time. Mostly"
+    " its first answer comes too late. Publish a first checked answer much sooner, for example from a simpler"
+    " construction, and improve it afterwards. A module that passes all trials replaces this floor."
 )
 SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY + IMPORT_POLICY
 
@@ -531,8 +535,13 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
             context["instruction"] += " previous_failures come from that floor."
     if lost is not None:
         context["previous_candidate"] = lost
-        context["instruction"] += (EARLY_STOP_POLICY if lost["decided_by"] == "early-stop" else
-                                   LOST_POLICY + LOST_RULES[lost["decided_by"]])
+        if lost["decided_by"] == "early-stop":
+            context["instruction"] += EARLY_STOP_POLICY
+        elif lost.get("missed_early_trials"):
+            context["instruction"] += (LOST_POLICY.replace(_LOST_FIRST, _LOST_SLOW)
+                                       + LOST_RULES[lost["decided_by"]] + _SLOW_RULE)
+        else:
+            context["instruction"] += LOST_POLICY + LOST_RULES[lost["decided_by"]]
         if feedback:
             context["instruction"] += f" previous_failures come from attempt {attempt - 1}."
     request = {

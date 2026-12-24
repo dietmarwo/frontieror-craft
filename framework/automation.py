@@ -214,12 +214,25 @@ def defeat(task, choice, rounds, earlier, attempt, source):
         for number, name in enumerate(task["instances"], 1) if name in choice.get("case_ratios", {})]}
 
 
+def follow_up_open(folder):
+    """A candidate has won and only the request after its early stop is open."""
+    for path in folder.glob("candidate-*/comparison.json"):
+        try:
+            number = int(path.parent.name.partition("-")[2])
+            if (flow.read(path)["decision"]["winner"] == "candidate"
+                    and (folder / f"candidate-{number + 1}/request.json").is_file()):
+                return True
+        except (ValueError, OSError, KeyError, TypeError):
+            pass  # The evaluation itself reports a damaged record.
+    return False
+
+
 def process(root, slug, settings, *, plan_only=False, readonly=False, provider=None, floor_only=False, recording=False,
-            repeats=choose.REPEAT_ROUNDS, accept_early_stop=False):
+            repeats=choose.REPEAT_ROUNDS, finish=False):
     """Advance one task as far as the recorded answers allow.
 
     A winner ends the task, with one exception: a candidate that stops its search early gets one more request,
-    and the better of the two stays. accept_early_stop ends the task without that request.
+    and the better of the two stays. finish selects the best solver that has passed so far and waits for no reply.
     """
     folder = root / "automation" / slug
     decision, task, checker, instances, sources = describe(root, slug, settings["packages"])
@@ -255,20 +268,23 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
         require(checker.strip(), "Automatic selection requires an independent checker")
     require(not sources or not task.get("checker_assets"), "Local contracts need a standalone checker")
     selection = folder / "selected.json"
+    stopped = []  # Attempts that finish left without a reply.
     if selection.exists():
         # Completed selections cannot change on resume, even if more replies arrive.
         readonly = True
         saved = flow.read(selection)
         guide_policy.require_current(saved)
         floor_only = saved["floor_only"] or stage1_floor
-        accept_early_stop = saved.get("accepted_early_stop", False)
+        finish = False
+        stopped = saved.get("stopped_before", [])
+    elif floor_only and not (readonly or recording or stage1_floor) and follow_up_open(folder):
+        floor_only, finish = False, True  # Existing winners stay.
     alternatives = {}
     resources = local_checker.configured_resources(root) if local_checker.enabled(task) else None
     passed = {}
     sizes = flow.input_sizes(root / "inputs" / slug, task)
     floor = lost = None
     best = None
-    accepted = False
     floor_runs = []
     slow = {}  # Trial folders of solvers that pass only at the official limits.
     late_floors = []
@@ -287,11 +303,17 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
         previous = None  # The candidate that stopped early, while its successor is open.
         for attempt in range(1, attempts + 1):
             here = folder / f"{stage}-{attempt}"
+            if here.name in stopped:
+                break
+            if finish and not sources and (stage == "candidate" or late_floors) and not (here / "reply.json").exists():
+                stopped.append(here.name)
+                break
             request = requests_auto.build(task, checker, instances, decision["profile"],
                                           decision["portfolio"], settings["packages"],
                                           decision["files"], decision["framework"],
                                           stage, attempt, floor, failures, lost,
-                                          slow_floor=stage == "candidate" and passed["floor"] in slow)
+                                          slow_floor=stage == "candidate" and passed["floor"] in slow
+                                          and (previous is None or previous["name"] in slow))
             if binding:
                 deployment = flow.read(root / "automation/deployment.json")
                 image = deployment["config"]["image"]
@@ -314,8 +336,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
             elif not reply.exists():
                 require(not readonly, f"Missing recorded answer: {here}")
                 if provider is None:
-                    return dict(summary, **({"slow_floor": passed["floor"]} if slow else {}),
-                                status="awaiting_reply", request_id=key,
+                    return dict(summary, status="awaiting_reply", request_id=key,
                                 request=(here / "chat.json").relative_to(root).as_posix())
                 provider(here, request)
             if recording:
@@ -354,8 +375,19 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                                      resources=resources, sizes=sizes, readonly=readonly or recording,
                                      repeats=repeats, earlier=against["runs"], official_only=relaxed)
             if previous:
-                if choice["winner"] == stage:
-                    best = ({**choice, "replaced": previous["name"]} if previous["name"] != passed["floor"] else choice), here.name
+                if previous["name"] == passed["floor"]:
+                    if choice["winner"] == stage:
+                        best = choice, here.name
+                    break
+                # Two small losses in a row could exceed the limit, so the successor must beat the floor too.
+                if choice["winner"] == stage and choose.choose(
+                        task, {"floor": alternatives["floor"], "candidate": rows}, resources=resources, sizes=sizes,
+                        repeats=[*previous["floor_runs"], *({"cases": record["cases"], "candidate": record[stage]}
+                                                            for record in rounds)],
+                        official_only=relaxed)["winner"] == stage:
+                    best = {**choice, "replaced": previous["name"]}, here.name
+                elif "floor" in choice.get("failed_repeats", {}):  # Here that is the previous candidate.
+                    best = {**best[0], "failed_repeat": choice["failed_repeats"]["floor"]}, best[1]
                 break
             if best is None or choice["winner"] == stage or (
                     choice["scores"].get(stage, 0) > best[0]["scores"].get(stage, 0)):
@@ -366,20 +398,19 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                 early = choose.stopped_early(task, rows, sizes) if attempt < attempts else None
                 if early is None:
                     break
-                answered = (folder / f"{stage}-{attempt + 1}" / "reply.json").exists()
-                if accept_early_stop and (readonly or not answered):
-                    accepted = True
-                    break
                 # The successor meets the candidate itself, or the floor if both gave equal results.
-                previous = ({"name": here.name, "rows": rows, "runs": rounds_of(rounds, stage)}
+                previous = ({"name": here.name, "rows": rows, "runs": rounds_of(rounds, stage),
+                             "floor_runs": [*floor_runs, *rounds_of(rounds, "floor")]}
                             if choice["winner"] == stage else against)
                 lost = {"attempt": attempt, "source": program, "decided_by": "early-stop", "largest_input": early}
                 failures = []
                 continue
             # A valid candidate that does not replace the floor uses up its attempt like a failed one.
             lost = defeat(task, choice, rounds, floor_runs, attempt, program)
+            if relaxed:
+                lost["missed_early_trials"] = True
             floor_runs.extend(rounds_of(rounds, "floor"))
-            failures = feedback([row for record in rounds for row in record[stage]])
+            failures = feedback([*rows, *(row for record in rounds for row in record[stage])])
         if stage == "floor" and not passed:
             if not late_floors:
                 return dict(summary, status="failed", errors=failures)
@@ -393,9 +424,9 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
         choice = choose.choose(task, alternatives, resources=resources, sizes=sizes, official_only=bool(slow))
     winner = choice["winner"]
     require(winner in passed, "No complete checked alternative")
-    trouble = failed_floor_repeat(folder) if winner == "floor" else None
+    trouble = failed_floor_repeat(folder) if winner == "floor" else choice.get("failed_repeat")
     if trouble:
-        summary["warning"] = f"The selected floor failed a repeated run: {trouble}"
+        summary["warning"] = f"The selected {winner} failed a repeated run: {trouble}"
     selected = passed[winner]
     if selected in slow:
         text = (f"The selected {winner} failed an early trial or the extra 10 s trial. "
@@ -404,8 +435,8 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
     if "warning" in summary:
         choice = {**choice, "warning": summary["warning"]}
     source = folder / selected / "source.py"
-    if accepted:
-        choice = {**choice, "accepted_early_stop": True}
+    if stopped:
+        choice = {**choice, "stopped_before": stopped}
     fixed(selection, {**binding, **choice, guide_policy.FIELD: guide_policy.CURRENT, "floor_only": floor_only, "selected": selected,
                       "source_sha256": flow.sha(source), "passing": passed}, readonly)
     return dict(summary, status="selected", winner=winner, selected=selected,

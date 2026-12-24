@@ -26,11 +26,10 @@ For each affected file measure 20 cold trials on two CPUs with competing load. R
 
 A problem which is missing from the archive scores zero, so a checked floor is always the better choice. Work in this order. Set `work` to the prepared workspace and `bundle` to a new directory outside its `inputs` and `automation` folders.
 
-Stop improving and keep what passes. First run `run --accept-early-stop`: it selects every candidate that already passed and waits only for a [second request after an early end of its search](AUTOMATION.md#early-end-of-the-search). Then `--floor-only` selects the passing floor of every task which has no selection yet. Existing selections stay. If a candidate is selected and its stress audit is not ready, move `automation/SLUG/selected.json` out of the workspace first: the same command then selects the floor. `run` never replaces a selection, so prepare a second workspace from the same inputs, configuration and round number for further improvement. Its first requests have the same IDs, and the recorded floor replies can be used again.
+Stop improving and keep what passes. `run --finish` evaluates the recorded replies, waits for no further one and selects the best solver so far for every task which has no selection yet. Existing selections stay. If a candidate is selected and its stress audit is not ready, move `selected.json` and the `candidate-*` folders from `automation/SLUG` out of the workspace. `run --floor-only` then selects the floor. `run` never replaces a selection, so prepare a second workspace from the same inputs, configuration and round number for further improvement. Its first requests have the same IDs, and the recorded floor replies can be used again.
 
 ```sh
-python -B framework/auto.py --root "$work" run --accept-early-stop
-python -B framework/auto.py --root "$work" run --floor-only
+python -B framework/auto.py --root "$work" run --finish
 ```
 
 If a task still has no checked floor, build without it. Repeat the option per task. Without it, `build` refuses and names the task. A task with a checked floor cannot be left out this way.
