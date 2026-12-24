@@ -146,6 +146,8 @@ class SlowFloor(Case):
         instruction = self.context(state)["instruction"]
         self.assertIn(requests_auto.EARLY_STOP_POLICY, instruction)
         self.assertIn(requests_auto.SLOW_FLOOR_POLICY, instruction)
+        self.assertNotIn(requests_auto.KEEP_CANDIDATE_FLOOR, instruction)
+        self.assertTrue(instruction.startswith("Return a complete module with a much faster floor. "))
         self.assertNotIn("passed every", instruction)
         state = self.answer(solver(90, 90), expected=0)  # In time, so it replaces the better slow one.
         self.assertEqual((state["selected"], state.get("warning")), ("candidate-2", None))
@@ -163,7 +165,11 @@ class SlowFloor(Case):
         self.slow_floor()
         state = self.answer(solver(120, 120, reason="exhausted", unused=0.9))
         self.assertIn("candidate-2", state["request"])
-        self.assertNotIn(requests_auto.SLOW_FLOOR_POLICY, self.context(state)["instruction"])
+        instruction = self.context(state)["instruction"]
+        self.assertNotIn(requests_auto.SLOW_FLOOR_POLICY, instruction)
+        self.assertIn(requests_auto.KEEP_CANDIDATE_FLOOR, instruction)
+        self.assertTrue(instruction.startswith("Return a complete module with the floor of previous_candidate. "))
+        self.assertNotIn("preserving the accepted floor", instruction)
         # The open request must not cost the candidate that already won.
         state = self.command("run", "--floor-only")["toy"]
         self.assertEqual((state["selected"], state.get("warning")), ("candidate-1", None))
@@ -186,8 +192,9 @@ class SlowFloor(Case):
         # The usual text says that every first trial passed.
         self.assertNotIn("Every first trial of it passed", instruction)
         self.assertIn("It passed its first runs at the official limits but failed trials with less time, and it did not replace "
-                      "the floor. " + requests_auto.LOST_RULES["floor-ratio"] + " This comparison is only for modules",
-                      instruction)
+                      "the floor. A candidate that still fails such trials replaces the floor only if it is better on average and at"
+                      " most 2 percent worse on every instance. against_floor_percent", instruction)
+        self.assertNotIn("A candidate replaces the floor only if", instruction)
         self.assertIn(" previous_failures come from attempt 1.", instruction)
         self.assertIs(context["previous_candidate"]["missed_early_trials"], True)
         self.assertEqual([(row["phase"], row["error"]) for row in context["previous_failures"]], [("full", LATE)] * 2)
@@ -265,6 +272,9 @@ class EarlyStop(Case):
         self.assertIn(requests_auto.EARLY_STOP_POLICY, context["instruction"])
         self.assertNotIn(requests_auto.LOST_POLICY, context["instruction"])
         self.assertNotIn(requests_auto.SLOW_FLOOR_POLICY, context["instruction"])
+        self.assertNotIn(requests_auto.KEEP_CANDIDATE_FLOOR, context["instruction"])
+        self.assertTrue(context["instruction"].startswith(
+            "Return a complete module preserving the accepted floor's behavior. "))
         self.assertEqual(context["previous_failures"], [])
         self.assertEqual(context["previous_floor_source"], (self.folder / "floor-1/source.py").read_text())
 

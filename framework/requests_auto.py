@@ -65,7 +65,8 @@ MODULE_POLICY = (
     " start is a time and never the floor's answer. floor and improve run in one process, so keep that answer"
     " in a module variable if improve needs it. floor must return within its floor time on every given instance: a"
     " separate trial can fail a later answer. A hidden instance can be harder. Only if floor has no feasible answer when"
-    " that time is up, keep searching until about 80% of the first remaining_time() is used. In a full run a late"
+    " that time is up, keep searching until about 80% of the first remaining_time() is used, which works inside floor"
+    " too. In a full run a late"
     " answer from floor can still count, while an infeasible or missing one fails the run. Compute objective_value"
     " exactly as the checker does, in the same order of summation, because any difference costs a second checker run."
     " No exception in improve may end the process."
@@ -110,12 +111,18 @@ EARLY_STOP_POLICY = (
 # In place of the second sentence of LOST_POLICY for a candidate that is as slow as the floor.
 _LOST_FIRST = "Every first trial of it passed, but it did"
 _LOST_SLOW = "It passed its first runs at the official limits but failed trials with less time, and it did"
-_SLOW_RULE = " This comparison is only for modules that fail trials with less time."
+_ANY_RULE = "A candidate replaces the floor only if"
+_SLOW_RULE = "A candidate that still fails such trials replaces the floor only if"
 # Sent while the only valid floor misses the early trials.
 SLOW_FLOOR_POLICY = (
-    " previous_floor_source gives valid answers at the official limits, but it fails trials with less time. Mostly"
-    " its first answer comes too late. Publish a first checked answer much sooner, for example from a simpler"
+    " previous_floor_source gives valid answers at the official limits, but it fails trials with less time: floor"
+    " alone within a tenth of the limit, at most 5 s for ordinary inputs, or, where the official limit is longer, a full"
+    " run of only 10 s. Mostly its first answer comes too late. Publish a first checked answer much sooner, for example from a simpler"
     " construction, and improve it afterwards. A module that passes all trials replaces this floor."
+)
+# Sent when a candidate has already replaced such a floor.
+KEEP_CANDIDATE_FLOOR = (
+    " previous_floor_source failed trials with less time. previous_candidate passed all of them, so keep its floor."
 )
 SEARCH_POLICY = _SEARCH_POLICY + PUBLIC_API_POLICY + IMPORT_POLICY
 
@@ -141,10 +148,11 @@ handles I/O and the published checker independently verifies the result."""
 # The floor time in SYSTEM, replaced for large inputs.
 SYSTEM_FLOOR_TIME = "smaller of one second or ten percent of each official limit"
 
+_KEEP_FLOOR = "preserving the accepted floor's behavior"
 STAGES = {
     "floor": ("Implement a fast feasible constructor using only the standard library for every valid input. "
               "Prioritize robust feasibility within the floor budget. improve may return immediately."),
-    "candidate": ("Return a complete module preserving the accepted floor's behavior. "
+    "candidate": ("Return a complete module " + _KEEP_FLOOR + ". "
                   "Use the portfolio to guide improvement. " + _SEARCH_POLICY),
 }
 
@@ -213,7 +221,8 @@ def _diagnostics(feedback, instances, checker=""):
             r"independent checker rejected output|checker rejected candidate|"
             r"checker supplied no finite objective|late, orphaned or missing solution|"
             r"invalid objective|modified input|timeout after \d+(?:\.\d+)? s|"
-            r"Undeclared dependency|Solver must be standalone|exit code -?\d+|"
+            r"Undeclared dependency|Solver must be standalone|"
+            r"exit code -?\d+(?:, stopped before a first checked answer)?|"
             r"Invalid Python source(?:: [A-Za-z]{1,40} at line \d+)?|invalid syntax|JSONDecodeError|"
             r"SyntaxError|IndentationError|Expected one top-level synchronous (?:floor|improve) function|"
             r"abnormal worker exit or recovery(?:, (?:stopped at the (?:deadline|memory limit)|child process left running))?|"
@@ -234,6 +243,9 @@ def _diagnostics(feedback, instances, checker=""):
         elif error.endswith("child process left running"):
             error = (f"The solver ended but left a process running{run.replace(' of', ' in')}. Kill and wait for every child."
                      " multiprocessing with spawn or forkserver and shared_memory leave a helper process. Use subprocess")
+        elif error.endswith(flow.UNANSWERED):
+            error = (f"floor had published no checked answer when the {limit.group(1) + ' s ' if limit else ''}run was stopped."
+                     " Publish a valid first answer much earlier")
         elif error.endswith("stopped at the memory limit"):
             error = f"The solver reached the memory limit{run} and was killed. floor had published an answer"
         elif error == "worker or process exceeded its safety budget":
@@ -346,8 +358,12 @@ _FEATURE_GUIDANCE = {
 def build(task: dict, checker: str, instances: list[dict], profile: dict, portfolio: dict,
           packages: list[str], files: dict[str, str], framework: dict[str, str],
           stage: str, attempt: int, floor: str | None = None,
-          feedback: list | None = None, lost: dict | None = None, slow_floor: bool = False) -> dict:
-    """Keep local replay metadata separate from the messages sent to the model."""
+          feedback: list | None = None, lost: dict | None = None, slow_floor: bool = False,
+          in_time: bool = False) -> dict:
+    """Keep local replay metadata separate from the messages sent to the model.
+
+    slow_floor: floor passed only at the official limits. in_time: the candidate in lost passed all trials.
+    """
     if stage not in STAGES or type(attempt) is not int or attempt < 1:
         raise ValueError("Invalid request stage or attempt")
     if stage == "candidate" and (not isinstance(floor, str) or not floor.strip()):
@@ -530,7 +546,9 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
     if floor is not None:
         context["previous_floor_source"] = floor
     if slow_floor:
-        context["instruction"] += SLOW_FLOOR_POLICY
+        context["instruction"] = context["instruction"].replace(
+            _KEEP_FLOOR, "with the floor of previous_candidate" if in_time else "with a much faster floor")
+        context["instruction"] += KEEP_CANDIDATE_FLOOR if in_time else SLOW_FLOOR_POLICY
         if attempt == 1:
             context["instruction"] += " previous_failures come from that floor."
     if lost is not None:
@@ -538,8 +556,8 @@ def build(task: dict, checker: str, instances: list[dict], profile: dict, portfo
         if lost["decided_by"] == "early-stop":
             context["instruction"] += EARLY_STOP_POLICY
         elif lost.get("missed_early_trials"):
-            context["instruction"] += (LOST_POLICY.replace(_LOST_FIRST, _LOST_SLOW) + LOST_RULES[lost["decided_by"]]
-                                       + ("" if lost["decided_by"] == "repeat-failure" else _SLOW_RULE))
+            context["instruction"] += (LOST_POLICY.replace(_LOST_FIRST, _LOST_SLOW)
+                                       + LOST_RULES[lost["decided_by"]].replace(_ANY_RULE, _SLOW_RULE))
         else:
             context["instruction"] += LOST_POLICY + LOST_RULES[lost["decided_by"]]
         if feedback:
