@@ -16,13 +16,14 @@ PHASES = ("floor", "full")
 ALTERNATIVES = ("floor", "candidate")
 TRIAL_ERRORS = (OSError, ValueError, KeyError, TypeError, SyntaxError, OverflowError)
 DEFAULT_MAX_NORMALIZED_LOSS = 0.02
+# Bytes on disk. Smaller public inputs are examples and say little about the hidden ones, which are larger.
+SMALL_INPUT_BYTES = 10_000
 # One run of a time-limited search is one draw. In the practice round of 23 December a lucky floor run of
 # 347,078 hid that its next three runs gave 299,344 to 321,581, and a better candidate was rejected.
 # Such a difference on one of three cases moves the mean by about 0.04.
 REPEAT_ROUNDS = 2
 CLOSE_MARGIN = 0.05
 # In the evaluations of 23 December most solvers ended their search within a second of 60 s.
-EARLY_STOP_BYTES = 10_000
 EARLY_STOP_UNUSED = 0.5
 
 
@@ -189,7 +190,7 @@ def stopped_early(task, rows, sizes):
     Small public examples are often solved at once and say nothing about larger hidden inputs.
     """
     name = max(task["instances"], key=lambda item: sizes.get(item, 0))
-    if sizes.get(name, 0) < EARLY_STOP_BYTES:
+    if sizes.get(name, 0) < SMALL_INPUT_BYTES:
         return None
     limit = official_limit(task, name)
     for row in rows:
@@ -221,6 +222,17 @@ def repeat_cases(choice):
     return [name for name, ratio in choice["case_ratios"].items() if ratio != 1]
 
 
+def small_inputs(names, sizes):
+    """Inputs whose loss alone does not stop a candidate that is better on average.
+
+    The largest input always counts, and so does an input of unknown size.
+    """
+    if not sizes or any(name not in sizes for name in names):
+        return []
+    largest = max(sizes[name] for name in names)
+    return [name for name in names if sizes[name] < min(SMALL_INPUT_BYTES, largest)]
+
+
 def official_limit(task, name):
     return task.get("limits", {}).get(name, task["seconds"])
 
@@ -242,7 +254,8 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
     official_only is the last resort for a task without any solver that passes the early trials.
     It counts only the runs at the official limits.
 
-    sizes maps instance names to bytes on disk and sets the expected coverage of large inputs.
+    sizes maps instance names to bytes on disk. It sets the expected coverage of large inputs and names the
+    small ones, where a loss beyond max_normalized_loss is only recorded.
     repeats lists further runs of one or both alternatives at the official limits. Averages then decide.
     """
     if not _number(max_normalized_loss) or not 0 <= max_normalized_loss <= 1:
@@ -311,14 +324,20 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
         method = "floor-ratio"
         ratios = list(decision["case_ratios"].values())
         scores.update(floor=1.0, candidate=math.fsum(ratios) / len(ratios))
-        worst = min(ratios)
-        decision["worst_candidate_score"] = worst
+        decision["worst_candidate_score"] = min(ratios)
         minimum = 1 - max_normalized_loss
+        small = small_inputs(task["instances"], sizes)
+        name, worst = min(((name, ratio) for name, ratio in decision["case_ratios"].items() if name not in small),
+                          key=lambda item: item[1])
         if worst < minimum:
             decision.update(winner="floor", method=method)
-            name = full[ratios.index(worst)][1]
             reasons.append(f"Candidate's worst floor-ratio score {worst:.6g} on {name} fell below {minimum:.6g}")
             return decision
+        accepted = {name: decision["case_ratios"][name] for name in small if decision["case_ratios"][name] < minimum}
+        if accepted:
+            decision["small_input_losses"] = accepted
+            reasons.append(f"A floor-ratio score below {minimum:.6g} on a small input does not decide: "
+                           + ", ".join(f"{name} {ratio:.6g}" for name, ratio in accepted.items()))
 
     winner = max(ALTERNATIVES, key=scores.__getitem__)
     decision.update(winner=winner, method=method)

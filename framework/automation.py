@@ -204,13 +204,14 @@ def rounds_of(rounds, name):
             if not any("error" in row for row in record[name])]
 
 
-def defeat(task, choice, rounds, earlier, attempt, source):
+def defeat(task, choice, rounds, earlier, attempt, source, sizes):
     """What the next request may say about a valid candidate that did not replace the floor."""
+    small = choose.small_inputs(task["instances"], sizes)
     return {"attempt": attempt, "source": source, "decided_by": choice["method"], "against_floor_percent": [
         {"instance_number": number, "limit_s": task.get("limits", {}).get(name, task["seconds"]),
          "runs": 1 + sum(name in record["cases"] for record in rounds),
          "floor_runs": 1 + sum(name in record["cases"] for record in [*earlier, *rounds]),
-         "percent": round(100 * (choice["case_ratios"][name] - 1), 1)}
+         "percent": round(100 * (choice["case_ratios"][name] - 1), 1), **({"small": True} if name in small else {})}
         for number, name in enumerate(task["instances"], 1) if name in choice.get("case_ratios", {})]}
 
 
@@ -408,7 +409,7 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                 failures = []
                 continue
             # A valid candidate that does not replace the floor uses up its attempt like a failed one.
-            lost = defeat(task, choice, rounds, floor_runs, attempt, program)
+            lost = defeat(task, choice, rounds, floor_runs, attempt, program, sizes)
             if relaxed:
                 lost["missed_early_trials"] = True
             floor_runs.extend(rounds_of(rounds, "floor"))

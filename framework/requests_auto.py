@@ -92,7 +92,7 @@ _LOST_ADVICE = (
 )
 LOST_RULES = {
     "floor-ratio": "A candidate replaces the floor only if it is better on average and at most 2 percent worse on"
-                   " every instance." + _LOST_ADVICE,
+                   " every instance that against_floor_percent does not mark as small." + _LOST_ADVICE,
     "reference-ratio": "A candidate replaces the floor only if its average score against the reference values is"
                        " higher, or equal with less time used." + _LOST_ADVICE,
     "repeat-failure": "It failed when its trial at the official limit was repeated. Find a cause that shows only in"
