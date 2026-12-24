@@ -71,6 +71,8 @@ class Session:
         self.witnesses = []
         self.active_witnesses = []
         self.input_content = {}
+        self.study_inputs = set()
+        self.study = None
         self.unsafe_runs = {}
 
     def record(self, name, data):
@@ -101,6 +103,8 @@ class Session:
         if panel == "calibration:0":
             require(content == self.distribution["content_sha256"], "calibration input content changed")
         for sha, normalized in content.items():
+            require(not self.study_inputs.intersection((sha, normalized)),
+                    "study input reused in campaign")
             require(self.input_content.setdefault(normalized, (panel, sha)) == (panel, sha),
                     "equivalent JSON input reused across panels")
 
@@ -221,6 +225,12 @@ class Session:
             self.record(key + "-decision.json", encode(verdict))
         return verdict
 
+    def bind_study(self, original):
+        if "independent_discovery" in self.cfg:
+            from discovery_study import bind
+
+            self.study = bind(self, original)
+
     def calibrate(self, original):
         """Pin the full panel registry, then check historical solver responses if supplied."""
         name = "distribution-calibration.json"
@@ -236,6 +246,9 @@ class Session:
         else:
             manifest = distribution.read_bank(Path(block["bank"]).resolve())
         self.distribution = distribution.prepare(manifest, cfg)
+        require(self.study_inputs.isdisjoint(row["input_sha256"]
+                for panel in manifest["panels"].values() for row in panel),
+                "study input reused in calibrated bank")
         self.bind_input_content("calibration:0", manifest["panels"]["calibration:0"],
                                 manifest["content_sha256"])
         policy = manifest["policy"]
@@ -281,7 +294,7 @@ class Session:
 
     def run(self, cfg, *, screen_only=False):
         if not self.verify:
-            self.root.mkdir(parents=True, exist_ok=False)
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=False)
         self.cfg = cfg
         self.record("config.json", encode(cfg))
         # Historical campaigns may be replayed, with the exact formats they recorded.
@@ -319,8 +332,10 @@ class Session:
         build = dict(model=cfg.get("implementation_model", "gpt-6.2-sol"),
                      reasoning_effort=cfg.get("implementation_effort", "high"))
         original = incumbent = self.snapshot("original", cfg["base"])
-        calibrated = self.calibrate(original) if modern else True
-        if modern and not screen_only:
+        self.bind_study(original)
+        covered = self.study is None or self.study["ready"]
+        calibrated = covered and (self.calibrate(original) if modern else True)
+        if modern and covered and not screen_only:
             require(all(f"{phase}:{number}" in self.distribution["panels"]
                         for number in range(1, cap + 1) for phase in ("development", "challenge")),
                     "planned rounds are missing calibrated development or challenge panels")
@@ -331,6 +346,8 @@ class Session:
         history, backlog, attempted = [], {}, set()
         deferred, seen_proposals, architectural_ideas = {}, set(), set()
         flat, stop = 0, "budget" if calibrated else "distribution_calibration"
+        if not covered:
+            stop = "independent_discovery"
         for number in range(1, cap + 1 if calibrated else 1):
             prefix = f"r{number}"
             if screened and (screening is None or screening["base_sha256"] != self.files[incumbent]):
@@ -355,6 +372,9 @@ class Session:
             commands = {}
             for role, prompt in prompts.items():
                 if screened and not prompt["blind"]:
+                    if self.study is not None:
+                        prompt["independent_discovery"] = self.study
+                        prompt["brief"] += " Check the independent findings against the current solver."
                     prompt["failure_discovery"] = evidence
                     prompt["brief"] += " Target a witnessed family and describe a falsifiable mechanism."
                 route = roles.get(role, {})
@@ -385,6 +405,8 @@ class Session:
             if screened:
                 require(digest((self.root / incumbent).read_bytes()) == self.files[incumbent],
                         "solver drift before implementation")
+                if self.study is not None:
+                    spec["independent_discovery"] = self.study
                 spec["failure_discovery"] = evidence
                 spec["failure_round"] = screening["round"]
                 if modern:
@@ -478,6 +500,12 @@ class Session:
 
         freeze = dict(stop=stop, rounds=len(history), flat=flat, pending=sorted(backlog),
                       original=self.files[original], finalist=self.files[incumbent])
+        if self.study is not None:
+            freeze["independent_discovery"] = self.study
+            if not calibrated:
+                freeze["investigate"] = "Revisit panel coverage and calibration before interpreting solver quality."
+            elif gap and gap.material:
+                freeze["investigate"] = "External deficit remains unresolved until independently remeasured."
         if screened:
             freeze["failure_discovery"] = screening
         if modern:
@@ -593,6 +621,12 @@ def verify_build(packet, base, source):
             and type(mode["screen_only"]) is bool,
             "need a calibrated campaign for build")
     original = session.snapshot("original", None)
+    session.bind_study(original)
+    if session.study is not None:
+        require(session.study["ready"] and encode(packet.get("independent_discovery")) == encode(session.study),
+                "missing or stale independent discovery")
+    else:
+        require("independent_discovery" not in packet, "unexpected independent discovery")
     require(session.calibrate(original) and
             packet.get("distribution_calibration") == session.distribution_receipt["sha256"],
             "missing or stale distribution calibration")

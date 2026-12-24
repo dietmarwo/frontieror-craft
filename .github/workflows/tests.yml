@@ -11,7 +11,7 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -33,6 +33,7 @@ jobs:
           python -B tests/test_instance_search.py
           python -B -m unittest discover -s tools/slot_learning
           python -B examples/discovery_demo.py "$(mktemp -d)"
+          python -B examples/independent_discovery_demo.py "$(mktemp -d)" --campaign
           python -B tests/test_vrpddp_panels.py
           python -B tests/test_vrpddp_fragments.py
           python -B tests/test_vrpddp_exchanges.py

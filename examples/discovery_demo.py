@@ -97,7 +97,7 @@ def make_bank(fixtures):
     return bank, commitments, digest(encode(panel_signature(failure_rows)))
 
 
-def run_demo(directory, calibration=None):
+def run_demo(directory, calibration=None, *, study=None):
     directory = directory.resolve()
     fixtures = directory / "fixtures"
     fixtures.mkdir(parents=True)
@@ -134,6 +134,8 @@ def run_demo(directory, calibration=None):
         "patience": 1,
         "timeout": 20,
     }
+    if study is not None:
+        config["independent_discovery"] = study
     if calibration is not None:
         from cpu_calibration import calibration_id, load_profile
 
