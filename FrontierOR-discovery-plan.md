@@ -2,6 +2,8 @@
 
 **20 December 2026 · Implementation and operating plan**
 
+For a new investigation start with [an independent discovery study](Independent-discovery.md) before fixing the case generator. A pinned study adds a coverage check before the normal campaign and leaves promotion decisions to the checks below.
+
 First [calibrate the case distribution](Distribution-calibration.md). Then find checked cases where the working solver leaves a material improvement available. Then ask independent reviewers what caused those failures. Turn their best claims into executable challengers, change the validation cases as the search learns, and keep one genuinely unseen test for the frozen winner. Measure the chance of a zero before optimizing small score differences.
 
 ## 1. Start from a working submission

@@ -2,6 +2,8 @@
 
 The offline tool generates candidate test inputs and ranks parameter settings for further investigation. It leaves public sampling, calibration, solver assembly and upload decisions unchanged. Keep private adapters, archives and generated examples outside the checkout.
 
+Use the [independent discovery study](Independent-discovery.md) to identify missing regimes. Carry similarity, headroom, disagreement and seed sensitivity forward separately. Regenerate nominated settings on fresh parents before drawing conclusions.
+
 ## Run the public example
 
 The example uses a one-period inventory model with a simple ordering rule and an exact enumeration of feasible orders. It demonstrates the interface. Its very short calls do not measure solver throughput.

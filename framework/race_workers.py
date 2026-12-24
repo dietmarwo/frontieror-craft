@@ -78,8 +78,10 @@ def _available_memory():
     return max(0, available)
 
 
-def _failure(cpus, error, elapsed_s=None, peak_process_kib=None, independent_checker=False, log=""):
-    return dict(ok=False, error=error, cpus=list(cpus), elapsed_s=elapsed_s,
+def _failure(cpus, error, elapsed_s=None, peak_process_kib=None, independent_checker=False, log="",
+             solver_log=None):
+    extra = {} if solver_log is None else {"solver_log": solver_log}
+    return dict(**extra, ok=False, error=error, cpus=list(cpus), elapsed_s=elapsed_s,
                 peak_process_kib=peak_process_kib, independent_checker=independent_checker, log=log)
 
 
@@ -109,6 +111,11 @@ def _launch(job, cpus, search_threads=None, *, acceptance_lock=None, on_launch=N
             env["TMPDIR"] = folder
             env["FLOW_PASS_ENV"] = ",".join((os.environ.get("FLOW_PASS_ENV", ""),
                                              "VECLIB_MAXIMUM_THREADS", "OMP_MAX_ACTIVE_LEVELS"))
+            if "study_seed" in job:
+                # The worker forwards these two values only for an offline study job.
+                env["FRONTIEROR_STUDY_SEED"] = str(job["study_seed"])
+                env["FRONTIEROR_STUDY_BUDGET"] = str(job["study_budget"])
+                env["FLOW_PASS_ENV"] += ",FRONTIEROR_STUDY_SEED,FRONTIEROR_STUDY_BUDGET"
             command = [sys.executable, "-B", str(WORKER_SCRIPT), str(work), slug, paths["instance"].name,
                        str(limit), paths["checker"].name, *map(str, cpus)]
             if acceptance_lock is not None:
@@ -240,10 +247,21 @@ def _worker(work, slug, instance, limit, checker, cpus, invocations=None):
         _adopt_orphans()
         original = work / "inputs" / slug / instance
         original_hash = flow.sha(original)
+        copies = (work / "algorithms" / slug / "solve.py", original.with_name(checker))
+        pins = {path: flow.sha(path) for path in copies}
+        study_job = "FRONTIEROR_STUDY_SEED" in os.environ
+
+        def verify_sources():
+            flow.check(flow.sha(original) == original_hash, "modified input")
+            for path, expected in pins.items():
+                flow.check(not path.is_symlink() and flow.sha(path) == expected,
+                           f"modified trial source: {path.name}")
         run_limited, read = flow.run_limited, flow.read
 
         def checked_run(command, cwd, seconds, label):
             checking = label.endswith(" checker")
+            if checking:
+                verify_sources()
             start = time.monotonic()
             elapsed, log = None, ""
             if invocations is not None:
@@ -258,6 +276,8 @@ def _worker(work, slug, instance, limit, checker, cpus, invocations=None):
             finally:
                 orphaned = _reap_orphans()
                 if not checking:
+                    if study_job:
+                        diagnostics["solver_log"] = log[-flow.DIAGNOSTIC_CHARS:] if log else ""
                     diagnostics["elapsed_s"] = elapsed
                     diagnostics["peak_process_kib"] = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss or None
                 if log:
@@ -275,7 +295,9 @@ def _worker(work, slug, instance, limit, checker, cpus, invocations=None):
         # These overrides are scoped to this disposable worker interpreter.
         flow.run_limited, flow.read = checked_run, checked_read
         result = round_workflow.case(work, slug, instance, limit, checker)
-        flow.check(flow.sha(original) == original_hash, "modified input")
+        verify_sources()
+        if study_job:
+            result["solver_log"] = diagnostics.get("solver_log", "")
         return {**result, "ok": True, "log": diagnostics["log"],
                 "peak_process_kib": max(result["peak_process_kib"] or 0, diagnostics["peak_process_kib"] or 0) or None}
     except (KeyError, OSError, ValueError, TypeError, OverflowError) as error:

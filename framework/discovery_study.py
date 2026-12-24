@@ -1,0 +1,396 @@
+"""Prepare, freeze, measure and replay an independent pre-campaign discovery study."""
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from discovery import digest, encode, read, require
+from discovery_gate import _finite_number
+import discovery_panel
+import discovery_portfolio
+import discovery_tracks
+import flow
+import study_trials
+
+
+ROLES = ("benchmark", "algorithm", "adversarial")
+FILES = (*[role + ".json" for role in ROLES], "prepared.json", "reviews.json", "reviewed.json",
+         "design.json", "frozen.json",
+         "measurements.json", "analysis.json", "manifest.json")
+
+
+def pin(value):
+    return digest(encode(value))
+
+
+def _put(work, name, value):
+    with (work / name).open("xb") as stream:
+        stream.write(encode(value))
+
+
+def _load(work, end):
+    expected = set(FILES[:FILES.index(end) + 1])
+    require(not work.is_symlink() and {p.name for p in work.iterdir()} == expected,
+            "unexpected or incomplete study directory")
+    records = {}
+    for name in sorted(expected):
+        path = work / name
+        require(not path.is_symlink() and path.is_file(), "invalid study record")
+        value = read(path)
+        require(encode(value) == path.read_bytes(), "changed study record " + name)
+        records[name] = value
+    _check_stages(records)
+    return records
+
+
+def _check_stages(records):
+    for name in ("prepared.json", "reviewed.json", "frozen.json"):
+        if name in records:
+            previous = FILES[:FILES.index(name)]
+            require(records[name] == {key: pin(records[key]) for key in previous},
+                    "stage commitment changed: " + name)
+
+
+def _seal(work, records, name):
+    _put(work, name, {key: pin(value) for key, value in records.items()})
+
+
+def prepare(work, brief):
+    require({"public", "audit"} <= brief.keys() <= {"public", "audit", "routes"}, "invalid brief")
+    packets = discovery_tracks.packets(brief["public"], brief["audit"], brief.get("routes"))
+    require(flow.plain_name(brief["public"]["slug"]), "invalid study slug")
+    work.mkdir(mode=0o700, parents=True, exist_ok=False)
+    for role in ROLES:
+        _put(work, role + ".json", packets[role])
+    _seal(work, {role + ".json": packets[role] for role in ROLES}, "prepared.json")
+    return {"packets_sha256": pin(packets)}
+
+
+def _packets(records):
+    packets = {role: records[role + ".json"] for role in ROLES}
+    discovery_tracks.validate_packets(packets)
+    return packets
+
+
+def collect(work, *, responses=None, commands=None, workers=3, timeout=120):
+    """Complete all three roles before the panel designer can use any reply."""
+    records = _load(work, "prepared.json")
+    packets = _packets(records)
+    require((responses is None) != (commands is None), "provide replies or commands")
+    if commands is not None:
+        responses = discovery_tracks.dispatch(packets, commands, workers=workers, timeout=timeout)
+    reviews = dict(packets_sha256=pin(packets), responses=discovery_tracks.summarize(responses))
+    _put(work, "reviews.json", reviews)
+    _seal(work, records | {"reviews.json": reviews}, "reviewed.json")
+    return {"reviews_sha256": pin(reviews)}
+
+
+def _reviews(records):
+    packets = _packets(records)
+    reviews = records["reviews.json"]
+    require(set(reviews) == {"packets_sha256", "responses"} and
+            reviews["packets_sha256"] == pin(packets), "review packet drift")
+    return discovery_tracks.summarize(reviews["responses"])
+
+
+def _sha(value):
+    return isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{64}", value))
+
+
+def _design(records):
+    _reviews(records)
+    design = records["design.json"]
+    require(set(design) == {"reviews_sha256", "checker_sha256", "sense", "cases", "rules", "methods",
+                            "policy", "min_gain", "reserved"} and
+            design["reviews_sha256"] == pin(records["reviews.json"]), "review or design drift")
+    require(_sha(design["checker_sha256"]) and design["sense"] in ("minimize", "maximize")
+            and _finite_number(design["min_gain"]) and design["min_gain"] > 0, "invalid study options")
+    methods = {}
+    for method in design["methods"]:
+        key, seeds = method["method"], method["seeds"]
+        require(set(method) == {"method", "seeds", "solver_sha256", "cpus", "budget", "limit"} and
+                isinstance(key, str) and key.strip() == key and key and "/" not in key
+                and key not in methods and _sha(method["solver_sha256"])
+                and type(method["cpus"]) is int and method["cpus"] in (1, 2)
+                and _finite_number(method["limit"]) and _finite_number(method["budget"])
+                and 0 < method["budget"] <= method["limit"]
+                and isinstance(seeds, list) and seeds and all(type(s) is int for s in seeds)
+                and len(set(seeds)) == len(seeds), "invalid method, budget or seeds")
+        methods[key] = method
+    require("base" in methods and len(methods) > 1 and len(methods["base"]["seeds"]) == 1,
+            "need one base start and at least one challenger")
+    require(isinstance(design["reserved"], list) and all(map(_sha, design["reserved"])),
+            "invalid protected identities")
+    reserved = set(design["reserved"])
+    public = records["benchmark.json"]["problem"]
+    require(flow.plain_name(public["slug"]), "invalid public task slug")
+    for case in design["cases"]:
+        require(not {case["input_sha256"], case["content_sha256"]} & reserved, "reserved study input")
+        require(set(case["features"]) == set(design["rules"]), "measurement schema mismatch")
+    audit = discovery_panel.audit(design["cases"], design["policy"])
+    require(audit["ready"], "incomplete design: " + ", ".join(audit["issues"]))
+    for target in design["policy"]["public_targets"]:
+        rules = {key: design["rules"][key] for key in target["features"]}
+        require(any(study_trials.measure(example, rules) == target["features"]
+                    for example in public["examples"]), "target not measured in a public example")
+    return design
+
+
+def freeze(work, path, *, reserved=(), blocked=()):
+    records = _load(work, "reviewed.json")
+    _reviews(records)
+    design = study_trials.snapshot(path, reserved, blocked=blocked)
+    design["reviews_sha256"] = pin(records["reviews.json"])
+    _design(records | {"design.json": design})
+    _put(work, "design.json", design)
+    _seal(work, records | {"design.json": design}, "frozen.json")
+    return {"design_sha256": pin(design), "starts": sum(1 for _ in study_trials.schedule(design))}
+
+
+def _rows(design, measurements):
+    require(set(measurements) == {"design_sha256", "mode", "rows"} and
+            measurements["design_sha256"] == pin(design) and
+            measurements["mode"] in ("local", "imported"), "wrong measurement design or mode")
+    raw = measurements["rows"]
+    require(isinstance(raw, list), "expected a measurement list")
+    flat, stages, observed, warnings = [], {}, {}, []
+    for (_, j, key), row in zip(study_trials.schedule(design), raw, strict=True):
+        require(isinstance(row, dict) and set(row) == key.keys() |
+                {"cost", "valid", "clean", "wall", "stages", "transient"} and
+                encode({k: row[k] for k in key}) == encode(key), "out-of-order or invalid measurement")
+        method = design["methods"][j]
+        phase, transient = row["stages"], row["transient"]
+        require(isinstance(phase, list) and all(
+                    isinstance(s, str) and s.strip() and "/" not in s and s != "checked" for s in phase)
+                and len(phase) == len(set(phase)) and (transient is None or _finite_number(transient)),
+                "invalid stage or transient observation")
+        job = {k: row[k] for k in (*key, "cost", "valid", "clean", "wall")}
+        job.update({k: method[k] for k in ("limit", "cpus", "budget")})
+        flat.append(job)
+        seen = stages.setdefault(row["case"], set())
+        observed.setdefault(row["case"], set()).update(row["method"] + "/" + s for s in phase)
+        if row["valid"] is True and row["clean"] is True and _finite_number(row["wall"]) and (
+                0 <= row["wall"] < method["limit"]) and _finite_number(row["cost"]):
+            seen.add(row["method"] + "/checked")
+            seen.update(row["method"] + "/" + s for s in phase)
+            if transient is None or (transient >= row["cost"] if design["sense"] == "minimize"
+                                     else transient <= row["cost"]):
+                continue
+        if transient is not None:
+            warnings.append(key | {"logged": transient, "file": row["cost"]})
+    return (flat, {k: sorted(v) for k, v in stages.items()},
+            {k: sorted(v) for k, v in observed.items()}, warnings)
+
+
+def shortlists(cases, audit, performance):
+    """Preserve distinct objectives. Keep the highest ranked variant per parent in each list."""
+    result = {}
+    compared = set(audit["coverage"]["similarity_compared"])
+    excluded = set(audit["coverage"]["excluded"])
+    for metric in ("similarity", "headroom", "disagreement", "sensitivity"):
+        ranked = []
+        for case in cases:
+            name = case["case"]
+            if name in excluded:
+                continue
+            outcome = performance["cases"][name]
+            feasibility = False
+            if metric == "similarity":
+                if name not in compared:
+                    continue
+                value = audit["similarity"][name]
+            else:
+                value = outcome[metric]
+                if metric == "disagreement":
+                    feasibility = 0 < outcome["methods_with_answers"] < len(outcome["methods"]) + 1
+                elif metric == "sensitivity":
+                    feasibility = any(m["feasibility_varies"] for m in outcome["methods"].values())
+                if not value and not feasibility and not (metric == "headroom" and outcome["rescue"]):
+                    continue
+            ranked.append({k: case[k] for k in ("case", "family", "parent", "scale", "partition")} |
+                          dict(value=value, feasibility_differs=feasibility, rescue=metric == "headroom" and outcome["rescue"]))
+        parents = {}
+        for row in sorted(ranked, key=lambda x: (not x["rescue"], -x["value"], x["case"])):
+            parents.setdefault(row["parent"], row)
+        result[metric] = list(parents.values())
+    return result
+
+
+def contrasts(cases, audit, performance):
+    """Expose changes of winner without pooling different inputs or nominal budgets."""
+    by_case = performance["cases"]
+    result = {}
+    for method in performance["summary"]["methods"]:
+        partitions, pairs = {}, {}
+        for case in cases:
+            name = case["case"]
+            run = by_case[name]["methods"][method]["full"]
+            group = partitions.setdefault(case["partition"], {}).setdefault(run["budget_relation"], {})
+            group.setdefault(run["outcome"], []).append(name)
+        for key, pair in audit["pairs"].items():
+            arms = {label: by_case[ids[0]]["methods"][method]["full"]
+                    for label, ids in pair["variants"].items()}
+            pairs[key] = {label: {k: run[k] for k in ("outcome", "best_gain", "budget_relation")}
+                          for label, run in arms.items()}
+        flips = []
+        for relation, control in partitions.get("control", {}).items():
+            fresh = partitions.get("confirmation", {}).get(relation, {})
+            if (not (control.keys() & {"win", "rescue"})
+                    and control.keys() & {"loss", "feasibility_loss"}
+                    and fresh.keys() & {"win", "rescue"}):
+                flips.append(relation)
+        result[method] = dict(by_partition=partitions, pairs=pairs, control_missed_signal=sorted(flips))
+    return result
+
+
+def analyze(records):
+    design = _design(records)
+    jobs, stages, observed, warnings = _rows(design, records["measurements.json"])
+    panel = discovery_panel.audit(design["cases"], design["policy"], stages)
+    performance = discovery_portfolio.analyze(jobs, sense=design["sense"], min_gain=design["min_gain"])
+    archives = shortlists(design["cases"], panel, performance)
+    issues = list(panel["issues"])
+    partitions = {case["partition"] for case in design["cases"]}
+    if not {"control", "development", "confirmation"} <= partitions:
+        issues.append("need controls and separate development and confirmation draws")
+    policy = design["policy"]
+    for part in ("development", "confirmation"):
+        if not policy["required_scales"].get(part):
+            issues.append("declare the scales to cover in " + part)
+    if not policy["required_regimes"]:
+        issues.append("declare a measured target regime")
+    if not panel["coverage"]["similarity_compared"]:
+        issues.append("no comparable public descriptors")
+    for case, reached in stages.items():
+        if not reached:
+            issues.append(f"{case}: no checked result")
+    overruns = [{k: row[k] for k in ("case", "method", "seed", "budget", "wall")}
+                for row in jobs if row["wall"] is not None and row["wall"] > row["budget"]]
+    return dict(schema=1, ready=not issues, issues=issues, panel=panel, performance=performance,
+                above_nominal_wall=overruns, contrasts=contrasts(design["cases"], panel, performance),
+                archives=archives, publication_warnings=warnings, observed_stages=observed)
+
+
+def _manifest(records):
+    return {name: pin(value) for name, value in records.items() if name != "manifest.json"}
+
+
+def finish(work, *, path=None, imported=None, job_mib=1024):
+    records = _load(work, "frozen.json")
+    design = _design(records)
+    require((path is None) != (imported is None), "supply the design file or imported observations")
+    if path is not None:
+        slug = records["benchmark.json"]["problem"]["slug"]
+        trials = {k: v for k, v in design.items() if k != "reviews_sha256"}
+        rows = list(study_trials.execute(slug, path, trials, job_mib))
+        measured = dict(design_sha256=pin(design), mode="local", rows=rows)
+    else:
+        require(set(imported) == {"design_sha256", "rows"}, "invalid imported evidence")
+        measured = dict(imported, mode="imported")
+    records["measurements.json"] = measured
+    records["analysis.json"] = analyze(records)
+    records["manifest.json"] = _manifest(records)
+    for key in ("measurements.json", "analysis.json", "manifest.json"):
+        _put(work, key, records[key])
+    return verify(work)
+
+
+def replay(records):
+    require(set(records) == set(FILES) and records["manifest.json"] == _manifest(records),
+            "study manifest drift")
+    _check_stages(records)
+    result = analyze(records)
+    require(encode(records["analysis.json"]) == encode(result), "study analysis drift")
+    return result
+
+
+def verify(work):
+    records = _load(work, "manifest.json")
+    result = replay(records)
+    return dict(independent_discovery={"path": str(work.resolve()), "sha256": pin(records["manifest.json"])},
+                ready=result["ready"], issues=result["issues"])
+
+
+def bind(session, original):
+    """Pin the complete offline decision in a campaign. Never execute commands in verification."""
+    option = session.cfg["independent_discovery"]
+    require(isinstance(option, dict) and set(option) == {"path", "sha256"} and
+            isinstance(option["path"], str) and Path(option["path"]).is_absolute() and _sha(option["sha256"]),
+            "expected pinned independent discovery")
+    records = session.exchange("independent-discovery", lambda: _load(Path(option["path"]), "manifest.json"))
+    require(pin(records["manifest.json"]) == option["sha256"], "study pin mismatch")
+    result = replay(records)
+    public = records["benchmark.json"]["problem"]
+    design = records["design.json"]
+    base = next(m for m in design["methods"] if m["method"] == "base")
+    require(public["slug"] == session.cfg["problem"]["slug"] and
+            public["statement"] == session.cfg["problem"].get("statement") and
+            base["solver_sha256"] == session.files[original] and
+            design["checker_sha256"] == session.cfg["checker_sha256"] and
+            design["sense"] == session.policy.get("sense", "minimize"), "study identity mismatch")
+    for case in design["cases"]:
+        session.study_inputs.update((case["content_sha256"], case["input_sha256"]))
+    return dict(sha256=option["sha256"], ready=result["ready"], issues=result["issues"],
+                mode=records["measurements.json"]["mode"],
+                proposals=records["reviews.json"]["responses"],
+                control_missed_signal={k: v["control_missed_signal"] for k, v in result["contrasts"].items()
+                                       if v["control_missed_signal"]},
+                examples={k: v[:3] for k, v in result["archives"].items()},
+                publication_warnings=len(result["publication_warnings"]),
+                above_nominal_wall=len(result["above_nominal_wall"]),
+                diagnostic_only=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="action", required=True)
+    for name in ("prepare", "collect", "freeze", "run", "import", "verify"):
+        sub = subs.add_parser(name)
+        sub.add_argument("work", type=Path)
+        if name == "collect":
+            group = sub.add_mutually_exclusive_group(required=True)
+            group.add_argument("--commands", type=Path)
+            group.add_argument("--responses", type=Path)
+            sub.add_argument("--workers", type=int, default=3)
+            sub.add_argument("--timeout", type=int, default=120)
+        elif name != "verify":
+            sub.add_argument("source", type=Path)
+        if name == "freeze":
+            sub.add_argument("--reserve-bank", type=Path)
+        if name == "run":
+            sub.add_argument("--job-mib", type=int, default=1024)
+    args = parser.parse_args()
+    action, work = args.action, args.work
+    try:
+        if action == "prepare":
+            result = prepare(work, read(args.source))
+        elif action == "collect":
+            result = collect(work, commands=read(args.commands) if args.commands else None,
+                             responses=read(args.responses) if args.responses else None,
+                             workers=args.workers, timeout=args.timeout)
+        elif action == "freeze":
+            reserved, blocked = set(), set()
+            if args.reserve_bank:
+                bank = read(args.reserve_bank)
+                for rows in bank["panels"].values():
+                    for row in rows:
+                        reserved.add(row["input_sha256"])
+                        if "content_sha256" in row:
+                            reserved.add(row["content_sha256"])
+                        blocked.add((args.reserve_bank.resolve().parent / row["path"]).resolve())
+            result = freeze(work, args.source, reserved=reserved, blocked=blocked)
+        elif action == "run":
+            result = finish(work, path=args.source, job_mib=args.job_mib)
+        elif action == "import":
+            result = finish(work, imported=read(args.source))
+        else:
+            result = verify(work)
+        sys.stdout.buffer.write(encode(result))
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError,
+            AttributeError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"independent discovery failed: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
