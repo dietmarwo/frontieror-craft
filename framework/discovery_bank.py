@@ -34,7 +34,7 @@ _DRIVER = """
 import importlib.util, json, sys
 path, target, what, *call = sys.argv[1:]
 spec = importlib.util.spec_from_file_location("bank_module", path)
-module = importlib.util.module_from_spec(spec)
+module = sys.modules[spec.name] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 if what == "settings":
     value = {name: getattr(module, name) for name in call}
@@ -63,8 +63,11 @@ existing solvers, existing test cases or results. Your view must stay independen
 2. **A realistic size.** The hidden instances are probably much larger than a tiny public example.
    Estimate their size from the statement, the source publication, the time limit and the largest
    public example. `large` is the largest size you find plausible, `medium` a quarter to a half of it.
+   No large instance may be smaller than the largest public example, and every large instance must be
+   larger than every medium one.
 3. **A scarce resource.** At least one capacity, fleet, budget or time window must bind, so that
-   simple rules pay for their mistakes. A feasible solution must still exist.
+   simple rules pay for their mistakes. A feasible solution must still exist. If nothing is limited in
+   number, take the resource that drives the cost, for example the load per vehicle.
 4. **Interaction.** The parts of the problem must influence each other. If an instance splits into
    independent small problems, every solver finds the optimum.
 
@@ -96,21 +99,24 @@ def witness(seed, scale, contrast):   # a feasible solution for the same argumen
 - `scale` is `"medium"` or `"large"`. Different seeds must give clearly different instances. Draw the
   exact size at random within the scale. The same arguments must always give the same instance: use
   `random.Random(seed)`, never the time, and do not iterate over sets.
+- If there are several types of instance, choose the type by `seed % 2`, `% 3`, `% 4` or `% 6`. The
+  seeds of one scale go through these remainders in turn, so every type appears.
 - `path` walks through the instance: field names, list positions, `"*"` for all members of a list or
   an object, `"+"` for the total of its members (`["days", "*", "demand", "+"]` is one total per day).
   `measure` is one of `length`, `value`, `sum`, `mean`, `max`, `cv` (standard deviation divided by the
   mean), or, with a second path `other`: `ratio` (sum of `path` divided by sum of `other`),
   `correlation`, `lag_share` (how often a value of `path` equals the next value of `other`).
   `quotient` divides the product of the measures in `over` by the product of those in `under`.
-  Every descriptor must be measurable on every public example too.
-- `KEEP` has no fixed tolerance. A person compares the values with the public ones. If a public
+  Every descriptor must be measurable on every public example too. Give at least two.
+- `KEEP` holds one or more descriptors other than `SIZE`. It has no fixed tolerance. A person compares the values with the public ones. If a public
   example is so tiny that a relation has no meaning there, leave it out and say so in `REASONS`.
 - `TIGHT` names a descriptor with a lower or an upper bound (the other one `None`) that shows how busy
   the scarce resource is, for example needed vehicle time divided by available vehicle time. Every
   large instance must lie inside.
-- With `CHANGE = None`, `contrast` is always `False`. Otherwise `contrast=True` must return the same
+- With `CHANGE = None`, `contrast` is always `False`. Otherwise `CHANGE` is not `SIZE`, and `contrast=True` must return the same
   instance with exactly this one descriptor changed. Use it for the relation that you find most
-  important, for example the order of arrivals with unchanged totals.
+  important, for example the order of arrivals with unchanged totals. All other descriptors are
+  compared without a tolerance.
 - `witness` proves that the instance can be solved. Its quality does not matter. Return `None` if you
   cannot build one. The published checker tests it.
 - Each call has {seconds} seconds.
@@ -137,9 +143,11 @@ The folder of this request holds the complete examples and the checker as files.
 
 
 def _shorten(value):
-    """Show the start of long lists only. The full example is in its own file."""
+    """Show the start of long lists and maps only. The full example is in its own file."""
     if isinstance(value, dict):
-        return {key: _shorten(item) for key, item in value.items()}
+        some = list(value.items())[:4 if len(value) > 40 else None]
+        return {key: _shorten(item) for key, item in some} | (
+            {"...": f"{len(value)} entries in total"} if len(some) < len(value) else {})
     if isinstance(value, list):
         short = [_shorten(item) for item in value[:4]]
         return short + [f"... {len(value)} entries in total"] if len(value) > 6 else [_shorten(v) for v in value]
@@ -232,10 +240,13 @@ def _settings(module, folder):
 
 
 def _measure(instance, rules, label):
-    try:
-        return study_trials.measure(instance, rules)
-    except (ValueError, TypeError, KeyError, ArithmeticError) as error:
-        raise ValueError(f"{label}: cannot measure the descriptors: {error!r}") from None
+    features = {}
+    for name, rule in rules.items():
+        try:
+            features |= study_trials.measure(instance, {name: rule})
+        except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError) as error:
+            raise ValueError(f"{label}: cannot measure {name!r}: {error!r}") from None
+    return features
 
 
 def _refusal(checker, instance, solution, folder):
@@ -267,12 +278,15 @@ def draw(module, examples, checker, *, seed, explore=1, fresh=2):
         rules, size, tight = settings["DESCRIPTORS"], settings["SIZE"], settings["TIGHT"]
         public = [_measure(example, rules, f"public example {n}") for n, example in enumerate(examples, 1)]
         shapes = {frozenset(example) for example in examples}
-        cases, seen = [], {}
+        cases, drawn = [], dict.fromkeys(SCALES, 0)
+        seen = {digest(encode(example)): f"public example {n}" for n, example in enumerate(examples, 1)}
         for partition, count in (("development", explore), ("confirmation", fresh)):
             for scale in SCALES:
                 for index in range(1, count + 1):
                     parent = f"{partition}-{scale}-{index}"
-                    number = int(digest(f"{seed}/{parent}".encode())[:12], 16)
+                    # Successive draws of a scale have successive remainders, see REQUEST.
+                    number = 12 * int(digest(f"{seed}/{parent}".encode())[:12], 16) + drawn[scale] % 12
+                    drawn[scale] += 1
                     pair = []
                     for contrast in (False, True) if settings["CHANGE"] else (False,):
                         name = parent + ("-contrast" if contrast else "")
@@ -285,7 +299,8 @@ def draw(module, examples, checker, *, seed, explore=1, fresh=2):
                         twin = seen.setdefault(digest(content), name)
                         require(twin == name, f"{name} equals {twin}")
                         solution = _call(source, folder, "witness", number, scale, contrast)
-                        refusal = solution and _refusal(folder / "checker.py", instance, solution, folder)
+                        refusal = None if solution is None else _refusal(
+                            folder / "checker.py", instance, solution, folder)
                         require(not refusal, f"{name}: the checker rejects the witness: {refusal}")
                         pair.append(dict(case=name, parent=parent, partition=partition, scale=scale, seed=number,
                                          contrast=contrast, features=_measure(instance, rules, name),
@@ -314,7 +329,7 @@ def _report(settings, public, cases, seed):
     keep = {key: dict(public=[features[key] for features in public],
                       cases=[round(case["features"][key], 6) for case in cases]) for key in settings["KEEP"]}
     size = settings["SIZE"]
-    return dict(seed=seed, reasons=settings["REASONS"].strip(),
+    return dict(accepted=True, seed=seed, reasons=settings["REASONS"].strip(),
                 size={"descriptor": size, "public": [features[size] for features in public],
                       **{scale: [c["features"][size] for c in cases if c["scale"] == scale] for scale in SCALES}},
                 keep=keep, without_witness=[case["case"] for case in cases if not case["witness"]],
@@ -343,8 +358,9 @@ def build(work, module, out, methods, *, seed=None, explore=1, fresh=2, controls
     public, _ = _study(work)
     code = _checker(public, checker)
     rows = read(methods)
-    require(isinstance(rows, list) and rows and all(isinstance(row, dict) and isinstance(row.get("solver"), str)
-            and flow.plain_name(row.get("method")) for row in rows), "METHODS must be a list with method and solver")
+    require(isinstance(rows, list) and rows and all(
+        isinstance(row, dict) and isinstance(row.get("solver"), str) and flow.plain_name(row.get("method"))
+        for row in rows), "METHODS must be a list with method and solver")
     seed = 1 + secrets.randbelow(2**31) if seed is None else seed
     settings, features, cases = draw(module, public["examples"], code, seed=seed, explore=explore, fresh=fresh)
     old = [("public-" + str(n), example) for n, example in enumerate(public["examples"], 1)]
@@ -352,7 +368,19 @@ def build(work, module, out, methods, *, seed=None, explore=1, fresh=2, controls
     for name, instance in old:
         _measure(instance, settings["DESCRIPTORS"], name)
 
-    out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    require(not out.exists(), f"{out} exists already")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".bank-") as directory:
+        report = _write(Path(directory) / "new", public, code, module, methods, rows, settings, features, cases, old,
+                        dict(seed=seed, explore=explore, fresh=fresh, min_gain=min_gain, sense=sense))
+        discovery_study.plan_check(work, Path(directory) / "new" / "plan.json")
+        (Path(directory) / "new").rename(out)
+    return report
+
+
+def _write(out, public, code, module, methods, rows, settings, features, cases, old, options):
+    explore, fresh = options["explore"], options["fresh"]
+    out.mkdir(mode=0o700)
     for name in ("cases", "solvers"):
         (out / name).mkdir()
     plan = []
@@ -376,10 +404,11 @@ def build(work, module, out, methods, *, seed=None, explore=1, fresh=2, controls
                   min_parents={"development": len(SCALES) * explore, "confirmation": len(SCALES) * fresh},
                   required_regimes=_regimes(settings, features, fresh), required_stages={}, excluded_sha256=[])
     (out / "plan.json").write_bytes(encode(dict(
-        sense=sense, min_gain=min_gain, checker="checker.py", generator="generator.py", rules=settings["DESCRIPTORS"],
+        sense=options["sense"], min_gain=options["min_gain"], checker="checker.py", generator="generator.py",
+        rules=settings["DESCRIPTORS"],
         cases=[dict(row, family=public["slug"], path=f"cases/{row['case']}.json") for row in plan],
         methods=[dict(row, solver=f"solvers/{row['method']}.py") for row in rows], policy=policy)))
-    report = _report(settings, features, cases, seed)
+    report = _report(settings, features, cases, options["seed"])
     (out / "bank.json").write_bytes(encode(report))
     return report
 

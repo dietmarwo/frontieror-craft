@@ -1,5 +1,6 @@
 """Prepare, freeze, measure and replay an independent pre-campaign discovery study."""
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import re
 from statistics import median
 import subprocess
 import sys
+import tempfile
 
 from discovery import digest, encode, read, require, strict_object
 from discovery_gate import _finite_number
@@ -28,13 +30,17 @@ def pin(value):
 
 
 def _put(work, name, value):
-    with (work / name).open("xb") as stream:
+    """Write a new record completely or not at all."""
+    with tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(work)), prefix=".study-") as stream:
         stream.write(encode(value))
+        stream.flush()
+        os.fsync(stream.fileno())
+        os.link(stream.name, work / name)
 
 
-def _load(work, end):
+def _load(work, end, *, leftovers=()):
     expected = set(FILES[:FILES.index(end) + 1])
-    require(not work.is_symlink() and {p.name for p in work.iterdir()} == expected,
+    require(not work.is_symlink() and {p.name for p in work.iterdir()} - set(leftovers) == expected,
             "unexpected or incomplete study directory")
     records = {}
     for name in sorted(expected):
@@ -172,12 +178,22 @@ def _undeclared(design, audit):
     return issues
 
 
-def freeze(work, path, *, reserved=(), blocked=()):
-    records = _load(work, "reviewed.json")
+def _read_plan(records, path, reserved=(), blocked=()):
     _reviews(records)
     design = study_trials.snapshot(path, reserved, blocked=blocked)
     design["reviews_sha256"] = pin(records["reviews.json"])
-    _design(records | {"design.json": design})
+    return _design(records | {"design.json": design})
+
+
+def plan_check(work, path):
+    """Raise what freeze would raise, without changing the study."""
+    names = {*[role + ".json" for role in ROLES], "reviews.json"}
+    _read_plan({name: read(work / name) for name in names}, path)
+
+
+def freeze(work, path, *, reserved=(), blocked=()):
+    records = _load(work, "reviewed.json")
+    design = _read_plan(records, path, reserved, blocked)
     _put(work, "design.json", design)
     _seal(work, records | {"design.json": design}, "frozen.json")
     return {"design_sha256": pin(design), **effort(design)}
@@ -317,28 +333,40 @@ def room(cases, performance):
     return result
 
 
-def notes(found, performance, min_gain):
+def notes(found, contrast, performance, min_gain):
     """Plain statements for the next decision. They never change readiness."""
-    said = []
-    level = f"{100 * min_gain:g}%"
-    control, fresh = found["control"], found["confirmation"]
-    explored = [found[part] for part in ("development", "confirmation")]
-    if control["cases"] and not control["parents_with_room"] and any(p["parents_with_room"] for p in explored):
-        said.append(f"The old controls are too easy: no method gained at least {level} there, but on a fresh case "
-                    "one did. Do not judge solvers by the controls alone.")
-    if not any(p["parents_with_room"] for p in explored):
+    level, said = f"{100 * min_gain:g}%", []
+    entries = performance["cases"]
+    silent = [name for name, entry in entries.items() if not entry["methods_with_answers"]]
+    if silent:
+        said.append(f"No method has an accepted answer on {len(silent)} of {len(entries)} cases. "
+                    "Look at the limits, the solver logs and the checker first.")
+    signals = {kind: [name for name, entry in sorted(contrast.items())
+                      if any(item["controls"] == kind for item in entry["control_missed_signal"])]
+               for kind in ("flat", "loss")}
+    if signals["flat"]:
+        said.append(f"The old controls are too easy to judge {', '.join(signals['flat'])}: no difference of {level} "
+                    "there, but a gain on fresh confirmation cases. Do not judge solvers by the controls alone.")
+    if signals["loss"]:
+        said.append(f"{', '.join(signals['loss'])} loses on the old controls and gains at least {level} on fresh "
+                    "confirmation cases. Do not reject it because of the controls.")
+    explored, fresh = found["development"], found["confirmation"]
+    if fresh["parents_with_room"] == 1:
+        said.append("Only one independent confirmation draw shows a material gain. Add fresh draws before "
+                    "relying on it.")
+    elif not fresh["parents_with_room"] and explored["parents_with_room"]:
+        said.append("Only development cases show a material gain, no confirmation case does. Take it as a hint.")
+    elif not fresh["parents_with_room"] and len(silent) < len(entries):
         longer = any(m["full"]["budget_relation"] == "additional"
-                     for entry in performance["cases"].values() for m in entry["methods"].values())
+                     for entry in entries.values() for m in entry["methods"].values())
         said.append(f"No method gained at least {level} on a fresh case. This does not show that the "
                     "incumbent is near the optimum. " + (
                         "Make the cases larger or tighter, or try another kind of method." if longer else
                         "Repeat it with a much longer run of the incumbent, or with another kind of method."))
-    elif fresh["parents_with_room"] == 1:
-        said.append("Only one independent confirmation draw shows a material gain. Add fresh draws before "
-                    "relying on it.")
-    if fresh["base_failures"] or found["development"]["base_failures"]:
-        said.append("The incumbent has no accepted answer on some fresh cases. Repair that first: such a case "
-                    "scores zero.")
+    failed = [name for name in explored["base_failures"] + fresh["base_failures"] if name not in silent]
+    if failed:
+        said.append(f"The incumbent has no accepted answer on {len(failed)} fresh cases that another method solves. "
+                    "Repair that first: such a case scores zero.")
     return said
 
 
@@ -354,14 +382,14 @@ def analyze(records):
             issues.append(f"{case}: no checked result")
     overruns = [{k: row[k] for k in ("case", "method", "seed", "budget", "wall")}
                 for row in jobs if row["wall"] is not None and row["wall"] > row["budget"]]
-    found = room(design["cases"], performance)
-    said = notes(found, performance, design["min_gain"])
+    found, contrast = room(design["cases"], performance), contrasts(design["cases"], panel, performance)
+    said = notes(found, contrast, performance, design["min_gain"])
     longer = sum(row["wall"] > 1.1 * row["budget"] for row in overruns)
     if longer:
         said.append(f"{longer} of {len(jobs)} starts ran more than 10% longer than their nominal budget. "
                     "Do not read their results as equal work.")
     return dict(schema=1, ready=not issues, issues=issues, room=found, notes=said, panel=panel, performance=performance,
-                above_nominal_wall=overruns, contrasts=contrasts(design["cases"], panel, performance),
+                above_nominal_wall=overruns, contrasts=contrast,
                 archives=archives, publication_warnings=warnings, observed_stages=observed)
 
 
@@ -375,57 +403,63 @@ def journal_path(work):
     return work.with_name(work.name + ".partial")
 
 
-def _journal(path, design):
+def _journal(stream, name, design):
     """Read the finished starts. A line cut off by a kill counts as not measured."""
-    lines = path.read_bytes().split(b"\n")[:-1]
-    require(lines, "empty partial run, remove " + str(path))
-    header, *rows = (json.loads(line, object_pairs_hook=strict_object) for line in lines)
-    require(header == {"design_sha256": pin(design)}, "partial run belongs to another design: " + str(path))
-    restarts = sum(set(row) == {"restart"} for row in rows)
-    rows = [row for row in rows if set(row) != {"restart"}]
+    stream.seek(0)
+    data = stream.read()
+    stream.truncate(data.rfind(b"\n") + 1)
+    lines = [json.loads(line, object_pairs_hook=strict_object) for line in data.split(b"\n")[:-1]]
+    require(not lines or lines[0] == {"design_sha256": pin(design)},
+            f"partial run belongs to another design: {name}")
+    restarts = sum(set(row) == {"restart"} for row in lines)
+    rows = [row for row in lines[1:] if set(row) != {"restart"}]
     keys = [key for _, _, key in study_trials.schedule(design)]
     require(len(rows) <= len(keys) and all({k: row.get(k) for k in key} == key for key, row in zip(keys, rows)),
-            "partial run does not follow the schedule: " + str(path))
-    return rows, restarts
+            f"partial run does not follow the schedule: {name}")
+    return bool(lines), rows, restarts
 
 
 def _measure(slug, work, path, design, job_mib, resume):
     """Run the schedule and write every finished start to disk at once."""
-    partial, keys = journal_path(work), list(study_trials.schedule(design))
-    rows, restarts = [], 0
-    if resume:
-        rows, restarts = _journal(partial, design)
-        restarts += 1
-        os.truncate(partial, partial.read_bytes().rfind(b"\n") + 1)
-        opening = {"restart": restarts}
-    else:
-        require(not partial.exists(), f"unfinished run found: use --resume or remove {partial}")
-        opening = {"design_sha256": pin(design)}
-    with partial.open("ab") as stream:
+    partial, count = journal_path(work), effort(design)["starts"]
+    require(partial.exists() or not resume, f"nothing to resume, {partial} does not exist")
+    with partial.open("a+b") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise ValueError(f"another run of this study is active, see {partial}") from None
+        begun, rows, restarts = _journal(stream, partial, design)
+        require(resume or not rows, f"unfinished run found: use --resume or remove {partial}")
+        opening = {"restart": restarts + 1} if begun else {"design_sha256": pin(design)}
+
         def keep(record):
             stream.write(json.dumps(record, allow_nan=False, sort_keys=True).encode() + b"\n")
             stream.flush()
             os.fsync(stream.fileno())
 
-        keep(opening)
         trials = {k: v for k, v in design.items() if k != "reviews_sha256"}
         for row in study_trials.execute(slug, path, trials, job_mib, skip=len(rows)):
+            if opening is not None:
+                keep(opening)
+                restarts, opening = restarts + ("restart" in opening), None
             rows.append(row)
             keep(row)
-            print(f"{len(rows)}/{len(keys)} {row['case']} {row['method']} seed {row['seed']}: "
+            print(f"{len(rows)}/{count} {row['case']} {row['method']} seed {row['seed']}: "
                   + (f"cost {row['cost']}" if row["valid"] else "no accepted answer")
                   + ("" if row["wall"] is None else f", {row['wall']:.1f} s"), file=sys.stderr, flush=True)
     return dict(design_sha256=pin(design), mode="local", restarts=restarts, rows=rows)
 
 
 def finish(work, *, path=None, imported=None, job_mib=1024, resume=False):
-    if not (work / "manifest.json").exists():
-        # An interruption between these records leaves them without a manifest. Both can be made again.
-        for name in ("measurements.json", "analysis.json"):
-            (work / name).unlink(missing_ok=True)
-    records = _load(work, "frozen.json")
-    design = _design(records)
     require((path is None) != (imported is None), "supply the design file or imported observations")
+    if resume and (work / "manifest.json").exists():
+        # The last run was stopped between its last record and the removal of the partial file.
+        result = verify(work)
+        journal_path(work).unlink(missing_ok=True)
+        return result
+    # An interruption between the last three records leaves some of them. They can be made again.
+    records = _load(work, "frozen.json", leftovers=("measurements.json", "analysis.json"))
+    design = _design(records)
     if path is not None:
         measured = _measure(records["benchmark.json"]["problem"]["slug"], work, path, design, job_mib, resume)
     else:
@@ -434,6 +468,8 @@ def finish(work, *, path=None, imported=None, job_mib=1024, resume=False):
     records["measurements.json"] = measured
     records["analysis.json"] = analyze(records)
     records["manifest.json"] = _manifest(records)
+    for name in ("measurements.json", "analysis.json"):
+        (work / name).unlink(missing_ok=True)
     for key in ("measurements.json", "analysis.json", "manifest.json"):
         _put(work, key, records[key])
     result = verify(work)
@@ -455,7 +491,7 @@ def verify(work):
     records = _load(work, "manifest.json")
     result = replay(records)
     return dict(independent_discovery={"path": str(work.resolve()), "sha256": pin(records["manifest.json"])},
-                ready=result["ready"], issues=result["issues"], notes=result["notes"])
+                ready=result["ready"], issues=result["issues"], notes=result["notes"], room=result["room"])
 
 
 def bind(session, original):
@@ -539,6 +575,7 @@ def main():
         elif action == "run":
             result = finish(work, path=args.source, job_mib=args.job_mib, resume=args.resume)
         elif action == "import":
+            require(args.source.resolve().parent != work.resolve(), "keep the measurements outside the study directory")
             result = finish(work, imported=read(args.source))
         else:
             result = verify(work)

@@ -102,8 +102,33 @@ class StudyTests(unittest.TestCase):
         self.assertEqual(found["confirmation"], dict(
             cases=2, parents=1, cases_with_room=["confirmation-anchor", "confirmation-contrast"], parents_with_room=1,
             base_failures=[], median_gain=0.3, largest_gain=0.3))
-        self.assertIn("too easy", notes[0])
-        self.assertIn("Only one independent", notes[1])
+        self.assertEqual(notes, [
+            "The old controls are too easy to judge dp: no difference of 3% there, but a gain on fresh confirmation "
+            "cases. Do not judge solvers by the controls alone.",
+            "Only one independent confirmation draw shows a material gain. Add fresh draws before relying on it."])
+
+    def test_controls_that_speak_against_a_better_method(self):
+        missed, _, notes = self.signal(150, 70)
+        self.assertEqual([item["controls"] for item in missed], ["loss"])
+        self.assertIn("dp loses on the old controls and gains at least 3%", notes[0])
+        self.assertNotIn("too easy", " ".join(notes))
+
+    def test_gain_on_development_cases_only_is_a_hint(self):
+        payload = self.freeze()
+        for row in payload["rows"]:
+            if row["method"] == "dp":
+                row["cost"] = 70 if row["case"].startswith("development") else 100
+        notes = self.finish(payload)["notes"]
+        self.assertEqual(notes, ["Only development cases show a material gain, no confirmation case does. "
+                                 "Take it as a hint."])
+
+    def test_no_answers_at_all_is_said_first(self):
+        payload = self.freeze()
+        for row in payload["rows"]:
+            row.update(cost=None, valid=False)
+        notes = self.finish(payload)["notes"]
+        self.assertEqual(notes, ["No method has an accepted answer on 5 of 5 cases. Look at the limits, the solver "
+                                 "logs and the checker first."])
 
     def test_small_control_gain_does_not_hide_the_signal(self):
         self.assertEqual([item["controls"] for item in self.signal(99.99, 70)[0]], ["flat"])
@@ -121,7 +146,8 @@ class StudyTests(unittest.TestCase):
         outcome = self.finish(payload)
         self.assertFalse(outcome["ready"])
         self.assertEqual(read(self.work / "analysis.json")["contrasts"]["dp"]["control_missed_signal"], [])
-        self.assertIn("no accepted answer", outcome["notes"][-1])
+        self.assertIn("No method has an accepted answer on 1 of 5 cases", outcome["notes"][0])
+        self.assertIn("no accepted answer on 2 fresh cases that another method solves", outcome["notes"][-1])
 
     def test_small_fresh_gain_is_no_signal(self):
         missed, found, notes = self.signal(110, 99.99)
@@ -141,7 +167,7 @@ class StudyTests(unittest.TestCase):
         self.assertEqual(missed[0]["confirmation"], ["confirmation-anchor", "confirmation-contrast"])
         self.assertEqual(found["confirmation"]["base_failures"], ["confirmation-anchor", "confirmation-contrast"])
         self.assertIsNone(found["confirmation"]["median_gain"])
-        self.assertIn("no accepted answer", notes[-1])
+        self.assertIn("no accepted answer on 4 fresh cases that another method solves", notes[-1])
 
     def local(self, name="local"):
         data, directory = self.root / name, self.root / (name + "-work")
@@ -191,7 +217,7 @@ class StudyTests(unittest.TestCase):
         partial = study.journal_path(directory)
         header = {"design_sha256": study.pin(read(directory / "design.json"))}
         keys = [key for _, _, key in study_trials.schedule(read(directory / "design.json"))]
-        for lines, message in (([{"design_sha256": "a" * 64}], "another design"), ([], "empty partial"),
+        for lines, message in (([{"design_sha256": "a" * 64}], "another design"),
                                ([header, keys[1]], "follow the schedule"), ([header, *keys, keys[0]], "follow the schedule")):
             partial.write_text("".join(study.json.dumps(line) + "\n" for line in lines))
             with self.subTest(message), self.assertRaisesRegex(ValueError, message):
@@ -505,7 +531,57 @@ class StudyTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "could not start a trial: insufficient available memory"):
             study.finish(directory, path=plan, resume=True)
         self.assertTrue(study.finish(directory, path=plan, resume=True)["ready"])
-        self.assertEqual(read(directory / "measurements.json")["restarts"], 2)
+        self.assertEqual(read(directory / "measurements.json")["restarts"], 0)
+
+    def test_run_never_touches_a_foreign_or_busy_folder(self):
+        foreign = self.root / "foreign"
+        foreign.mkdir()
+        for name in ("measurements.json", "analysis.json"):
+            (foreign / name).write_text("valuable")
+        for options in (dict(path=self.plan), dict(imported={"design_sha256": "", "rows": []})):
+            with self.assertRaisesRegex(ValueError, "unexpected or incomplete"):
+                study.finish(foreign, **options)
+        self.assertEqual([p.read_text() for p in foreign.iterdir()], ["valuable"] * 2)
+        directory, plan = self.local()
+        with study.journal_path(directory).open("ab") as stream:
+            study.fcntl.flock(stream, study.fcntl.LOCK_EX)
+            for resume in (False, True):
+                with self.assertRaisesRegex(ValueError, "another run of this study is active"):
+                    study.finish(directory, path=plan, resume=resume)
+        inside = directory / "rows.json"
+        inside.write_text("{}")
+        run = subprocess.run([sys.executable, "-B", study.__file__, "import", str(directory), str(inside)],
+                             capture_output=True, text=True)
+        self.assertIn("keep the measurements outside", run.stderr)
+        self.assertEqual(inside.read_text(), "{}")
+
+    def test_mistakes_and_kills_around_a_run_can_be_repaired(self):
+        directory, plan = self.local()
+        with self.assertRaisesRegex(ValueError, "nothing to resume"):
+            study.finish(directory, path=plan, resume=True)
+        with self.assertRaises(OSError):
+            study.finish(directory, path=plan.with_name("typo.json"))
+        partial = study.journal_path(directory)
+        partial.write_text(study.json.dumps({"design_sha256": study.pin(read(directory / "design.json"))}) + "\n")
+        link = study.os.link
+
+        def interrupted(source, target):
+            if target.name == "manifest.json":
+                raise KeyboardInterrupt
+            link(source, target)
+
+        with patch("os.link", interrupted), self.assertRaises(KeyboardInterrupt):
+            study.finish(directory, path=plan)
+        self.assertTrue((directory / "analysis.json").exists())
+        saved = partial.read_bytes()
+        with patch("race_workers.run_jobs", side_effect=AssertionError):
+            result = study.finish(directory, path=plan, resume=True)
+            self.assertFalse(partial.exists())
+            partial.write_bytes(saved)
+            self.assertEqual(study.finish(directory, path=plan, resume=True), result)
+        self.assertFalse(partial.exists())
+        self.assertEqual(read(directory / "measurements.json")["restarts"], 1)
+        self.assertEqual([p.name for p in self.root.glob(".study-*")], [])
 
     def test_records_without_a_manifest_are_made_again(self):
         payload = self.freeze()

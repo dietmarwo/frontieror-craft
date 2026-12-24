@@ -95,7 +95,7 @@ class BankTests(unittest.TestCase):
         self.assertEqual({p.name for p in folder.iterdir()}, {"request.md", "example-1.json", "checker.py"})
         self.assertEqual(read(folder / "example-1.json"), self.brief["public"]["examples"][0])
         report = bank.check(folder, self.module)
-        self.assertEqual(report["without_witness"], [])
+        self.assertEqual((report["accepted"], report["without_witness"]), (True, []))
         self.assertEqual(len(report["cases"]), 6)
 
     def test_long_examples_are_shortened_in_the_text_only(self):
@@ -111,6 +111,28 @@ class BankTests(unittest.TestCase):
         self.assertEqual(read(self.root / "long-request" / "example-2.json"), long)
         with self.assertRaisesRegex(ValueError, "smaller than a public example"):
             bank.check(self.root / "long-request", self.module)
+        maps = bank._shorten({"cost": {str(i): i for i in range(1500)}, "capacity": 9})
+        self.assertEqual(maps, {"cost": {"0": 0, "1": 1, "2": 2, "3": 3, "...": "1500 entries in total"}, "capacity": 9})
+
+    def test_build_writes_nothing_that_freeze_would_refuse(self):
+        self.reviewed()
+        out, methods = self.root / "bank", self.methods()
+        rows = read(methods)
+        twin = self.root / "twin.json"
+        twin.write_bytes(encode(self.brief["public"]["examples"][0]))
+        for change, controls, error, message in (
+                (rows[1:], (), ValueError, "one base start"), ([{"method": "base", "solver": "base.py"}], (), ValueError, "fields"),
+                ([rows[0], rows[1] | {"solver": "missing.py"}], (), OSError, "missing.py"),
+                (rows, [twin], ValueError, "duplicate digest")):
+            methods.write_bytes(encode(change))
+            with self.subTest(message), self.assertRaisesRegex(error, message):
+                bank.build(self.work, self.module, out, methods, seed=7, controls=controls, sense="maximize")
+            self.assertFalse(out.exists())
+            self.assertEqual(list(self.root.glob(".bank-*")), [])
+        methods.write_bytes(encode(rows))
+        bank.build(self.work, self.module, out, methods, seed=7, sense="maximize")
+        with self.assertRaisesRegex(ValueError, "exists already"):
+            bank.build(self.work, self.module, out, methods, seed=7, sense="maximize")
 
     def test_plan_freezes_runs_and_finds_the_room(self):
         self.reviewed()
@@ -139,6 +161,9 @@ class BankTests(unittest.TestCase):
             return [encode(case["instance"]) for case in self.draw(seed=seed)[2]]
         self.assertEqual(content(7), content(7))
         self.assertTrue(set(content(7)).isdisjoint(content(8)))
+        cases = self.draw(seed=8, explore=2, fresh=3)[2]
+        for scale in bank.SCALES:
+            self.assertEqual([c["seed"] % 12 for c in cases if c["scale"] == scale], [0, 1, 2, 3, 4])
 
     def test_contrast_changes_exactly_the_named_descriptor(self):
         paired = MODULE.replace('CHANGE = None', 'CHANGE = "order"').replace('    "pay":', '''    "order": {
@@ -162,7 +187,13 @@ class BankTests(unittest.TestCase):
 
     def test_refused_replies_say_what_is_wrong(self):
         for old, new, message in (
-            ("import random\n", "import random, secrets\n", None),
+            ("import random\n", "from __future__ import annotations\nimport random\nfrom dataclasses import dataclass\n\n\n"
+             "@dataclass\nclass Order:\n    pay: int\n", None),
+            ('    orders = generate(seed, scale, contrast)["orders"]\n', "    return {}\n    orders = []\n",
+             "checker rejects the witness"),
+            ("    rng = random.Random(seed)\n", "    return {'orders': [[0, 3, 10], [0, 1, 2], [1, 2, 4], [2, 3, 3]]}\n"
+             "    rng = 0\n", "development-medium-1 equals public example 1"),
+            ('"measure": "mean"', '"measure": "average"', "public example 1: cannot measure 'pay'"),
             ("rng = random.Random(seed)", "rng = random.Random()", "same seed gave another instance"),
             ("rng = random.Random(seed)", "rng = random.Random(1)", "equals"),
             ("rng = random.Random(seed)", "raise KeyError('capacity')", r"generate\(\d+, medium, False\) failed: KeyError"),
@@ -174,7 +205,7 @@ class BankTests(unittest.TestCase):
             ('SIZE = "orders"', 'SIZE = "count"', "SIZE must name"),
             ('KEEP = ["pay"]', 'KEEP = ["orders"]', "KEEP must list"),
             ('CHANGE = None', 'CHANGE = "orders"', "CHANGE must name"),
-            ('["orders", "*", 2], "measure": "mean"', '["orders", "*", 9], "measure": "mean"', "public example 1: cannot measure"),
+            ('["orders", "*", 2], "measure": "mean"', '["orders", "*", 9], "measure": "mean"', "public example 1: cannot measure 'pay'"),
             ('REASONS = "One', 'RATIONALE = "One', "settings failed: AttributeError"),
             ('REASONS = "One long order blocks a chain, as in the example."', 'REASONS = " "', "REASONS must"),
         ):

@@ -21,7 +21,7 @@ The example launches three scripted reviewers, then runs a greedy scheduler and 
 
 ## The short form
 
-One problem, one incumbent, one or two challengers. Six new cases and two methods with a 60-second limit take about a quarter of an hour.
+One problem, one incumbent, one or two challengers. With six new cases (twelve if the author names a contrast), one public example and two methods with a 60-second limit, the runs take about a quarter of an hour (half an hour).
 
 ```sh
 study() { python -B framework/discovery_study.py "$@"; }
@@ -36,13 +36,13 @@ study freeze "$work" "$cases/plan.json"              # prints the number of star
 study run "$work" "$cases/plan.json"                 # after an interruption add --resume
 ```
 
-`methods.json` is the `methods` list of the plan. Paths in it are relative to that file. The incumbent is `base`. Useful challengers are the incumbent itself with a longer limit, which shows whether it stops too early, and a solver of another kind.
+`methods.json` is the `methods` list of the plan. Paths in it are relative to that file. The incumbent is `base`. The `limit` includes start-up and exit, so keep it above the `budget`. Useful challengers are the incumbent itself with a longer limit, which shows whether it stops too early, and a solver of another kind.
 
 ```json
 [
-  {"method": "base", "solver": "current.py", "seeds": [1], "cpus": 2, "budget": 60, "limit": 60},
-  {"method": "longer", "solver": "current.py", "seeds": [1], "cpus": 2, "budget": 240, "limit": 240},
-  {"method": "other", "solver": "other.py", "seeds": [1], "cpus": 2, "budget": 60, "limit": 60}
+  {"method": "base", "solver": "current.py", "seeds": [1], "cpus": 2, "budget": 52, "limit": 60},
+  {"method": "longer", "solver": "current.py", "seeds": [1], "cpus": 2, "budget": 230, "limit": 240},
+  {"method": "other", "solver": "other.py", "seeds": [1], "cpus": 2, "budget": 52, "limit": 60}
 ]
 ```
 
@@ -88,10 +88,11 @@ Alternatively give each independent reviewer only its own packet from `$work`, g
 - the fields differ from the public format,
 - the published checker rejects a witness,
 - a large case is smaller than a public example or not larger than every medium one,
+- a case equals a public example or an old control,
 - a large case misses the declared scarcity,
 - a contrast changes anything but the declared descriptor.
 
-The message names the case and the reason. Send it back to the author. The result holds the cases, the solvers, the checker, `plan.json` and `bank.json` with all measured descriptors. **Look at `bank.json` before you go on:** the sizes and the reasons for them, the similarity descriptors next to the public values, and the cases without a witness. The checks show that the cases keep the contract. Whether they resemble the hidden inputs stays a judgment.
+The message names the case and the reason. Send it back to the author. `build` writes nothing unless freeze would accept the plan. The result holds the cases, the solvers, the checker, `plan.json` and `bank.json` with all measured descriptors. **Look at `bank.json` before you go on:** the sizes and the reasons for them, the similarity descriptors next to the public values, and the cases without a witness. The checks show that the cases keep the contract. Whether they resemble the hidden inputs stays a judgment.
 
 `--fresh` and `--explore` set the confirmation and development draws per scale (2 and 1). `--control FILE` adds an old test case. The public examples are always controls. `--seed` repeats earlier draws. The author's module is trusted local code. It runs in a separate process with a time limit, without a sandbox.
 
@@ -128,7 +129,7 @@ The design uses paths relative to its file. Freeze binds measured descriptors, c
 
 The local runner executes starts sequentially, alternating method order between cases and retaining the declared seed order. The solver receives `FRONTIEROR_STUDY_SEED` and `FRONTIEROR_STUDY_BUDGET`. Adapt it to consume both. The process limit is enforced separately. A wall time above the nominal budget is flagged. Reaching the hard limit disqualifies the answer. A solver which ignores the seed repeats the same search, so its starts show timing noise only.
 
-Every finished start is written to `STUDY.partial` next to the study folder. After an interruption, continue with `study run "$work" "$cases/plan.json" --resume`. The start that was running is measured again, finished ones are not, and the record counts the restarts. Without `--resume` an existing partial file stops the run. The file is removed once the study is complete.
+Every finished start is written to `STUDY.partial` next to the study folder. After an interruption, continue with `study run "$work" "$cases/plan.json" --resume`. The start that was running is measured again, finished ones are not, and the record counts the restarts. Without `--resume` a partial file with finished starts stops the run, and a second run of the same study is refused while one is active. The file is removed once the study is complete.
 
 Optional telemetry is one JSON object per line on solver stderr, e.g. `{"study_stage":"repair"}` or `{"study_candidate":123}`. Stage names contain no `/`, and `checked` is reserved; other lines are ignored. Only the last 2,000 characters of the solver log are kept, so a solver that prints much should repeat its stages at the end. The values are self-reported and may be absent on errors. The checker determines the cost. A better transient cost or a transient without a usable answer generates a warning when observed. Neither can win.
 
