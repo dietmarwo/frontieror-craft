@@ -1,5 +1,6 @@
 """Prepare, freeze, measure and replay an independent pre-campaign discovery study."""
 import argparse
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -8,7 +9,6 @@ import re
 from statistics import median
 import subprocess
 import sys
-import tempfile
 
 from discovery import digest, encode, read, require, strict_object
 from discovery_gate import _finite_number
@@ -23,6 +23,7 @@ ROLES = ("benchmark", "algorithm", "adversarial")
 FILES = (*[role + ".json" for role in ROLES], "prepared.json", "reviews.json", "reviewed.json",
          "design.json", "frozen.json",
          "measurements.json", "analysis.json", "manifest.json")
+HIDDEN = ".study-"
 
 
 def pin(value):
@@ -30,17 +31,20 @@ def pin(value):
 
 
 def _put(work, name, value):
-    """Write a new record completely or not at all."""
-    with tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(work)), prefix=".study-") as stream:
+    """Write a new record completely or not at all. A kill can leave a hidden file, which nothing reads."""
+    require(not (work / name).exists(), f"{name} exists already")
+    scratch = work / (HIDDEN + name)
+    with scratch.open("wb") as stream:
         stream.write(encode(value))
         stream.flush()
         os.fsync(stream.fileno())
-        os.link(stream.name, work / name)
+    scratch.replace(work / name)
 
 
 def _load(work, end, *, leftovers=()):
     expected = set(FILES[:FILES.index(end) + 1])
-    require(not work.is_symlink() and {p.name for p in work.iterdir()} - set(leftovers) == expected,
+    names = {p.name for p in work.iterdir() if not p.name.startswith(HIDDEN)}
+    require(not work.is_symlink() and names - set(leftovers) == expected,
             "unexpected or incomplete study directory")
     records = {}
     for name in sorted(expected):
@@ -355,7 +359,7 @@ def notes(found, contrast, performance, min_gain):
         said.append("Only one independent confirmation draw shows a material gain. Add fresh draws before "
                     "relying on it.")
     elif not fresh["parents_with_room"] and explored["parents_with_room"]:
-        said.append("Only development cases show a material gain, no confirmation case does. Take it as a hint.")
+        said.append("Development cases show a material gain, no confirmation case does. Take it as a hint.")
     elif not fresh["parents_with_room"] and len(silent) < len(entries):
         longer = any(m["full"]["budget_relation"] == "additional"
                      for entry in entries.values() for m in entry["methods"].values())
@@ -419,62 +423,74 @@ def _journal(stream, name, design):
     return bool(lines), rows, restarts
 
 
-def _measure(slug, work, path, design, job_mib, resume):
-    """Run the schedule and write every finished start to disk at once."""
-    partial, count = journal_path(work), effort(design)["starts"]
+@contextmanager
+def _exclusive(work, resume):
+    """Hold the partial file of a study, so that one command at a time measures or writes results."""
+    partial = journal_path(work)
     require(partial.exists() or not resume, f"nothing to resume, {partial} does not exist")
     with partial.open("a+b") as stream:
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = partial.exists() and os.path.samestat(partial.stat(), os.fstat(stream.fileno()))
         except OSError:
-            raise ValueError(f"another run of this study is active, see {partial}") from None
-        begun, rows, restarts = _journal(stream, partial, design)
-        require(resume or not rows, f"unfinished run found: use --resume or remove {partial}")
-        opening = {"restart": restarts + 1} if begun else {"design_sha256": pin(design)}
+            held = False
+        require(held, f"another run of this study is active, see {partial}")
+        try:
+            yield stream
+        finally:
+            if not os.fstat(stream.fileno()).st_size:
+                partial.unlink(missing_ok=True)
 
-        def keep(record):
-            stream.write(json.dumps(record, allow_nan=False, sort_keys=True).encode() + b"\n")
-            stream.flush()
-            os.fsync(stream.fileno())
 
-        trials = {k: v for k, v in design.items() if k != "reviews_sha256"}
-        for row in study_trials.execute(slug, path, trials, job_mib, skip=len(rows)):
-            if opening is not None:
-                keep(opening)
-                restarts, opening = restarts + ("restart" in opening), None
-            rows.append(row)
-            keep(row)
-            print(f"{len(rows)}/{count} {row['case']} {row['method']} seed {row['seed']}: "
-                  + (f"cost {row['cost']}" if row["valid"] else "no accepted answer")
-                  + ("" if row["wall"] is None else f", {row['wall']:.1f} s"), file=sys.stderr, flush=True)
+def _measure(slug, stream, path, design, job_mib, resume):
+    """Run the schedule and write every finished start to disk at once."""
+    begun, rows, restarts = _journal(stream, stream.name, design)
+    require(resume or not rows, f"unfinished run found: use --resume or remove {stream.name}")
+    opening = {"restart": restarts + 1} if begun else {"design_sha256": pin(design)}
+    count = effort(design)["starts"]
+
+    def keep(record):
+        stream.write(json.dumps(record, allow_nan=False, sort_keys=True).encode() + b"\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+    trials = {k: v for k, v in design.items() if k != "reviews_sha256"}
+    for row in study_trials.execute(slug, path, trials, job_mib, skip=len(rows)):
+        if opening is not None:
+            keep(opening)
+            restarts, opening = restarts + ("restart" in opening), None
+        rows.append(row)
+        keep(row)
+        print(f"{len(rows)}/{count} {row['case']} {row['method']} seed {row['seed']}: "
+              + (f"cost {row['cost']}" if row["valid"] else "no accepted answer")
+              + ("" if row["wall"] is None else f", {row['wall']:.1f} s"), file=sys.stderr, flush=True)
     return dict(design_sha256=pin(design), mode="local", restarts=restarts, rows=rows)
 
 
 def finish(work, *, path=None, imported=None, job_mib=1024, resume=False):
     require((path is None) != (imported is None), "supply the design file or imported observations")
-    if resume and (work / "manifest.json").exists():
-        # The last run was stopped between its last record and the removal of the partial file.
+    with _exclusive(work, resume) as stream:
+        if not resume or not (work / "manifest.json").exists():
+            # An interruption between the last three records leaves some of them. They can be made again.
+            records = _load(work, "frozen.json", leftovers=("measurements.json", "analysis.json"))
+            design = _design(records)
+            if path is not None:
+                slug = records["benchmark.json"]["problem"]["slug"]
+                measured = _measure(slug, stream, path, design, job_mib, resume)
+            else:
+                require(not os.fstat(stream.fileno()).st_size, f"unfinished run found: resume it or remove {stream.name}")
+                require(set(imported) == {"design_sha256", "rows"}, "invalid imported evidence")
+                measured = dict(imported, mode="imported", restarts=0)
+            records["measurements.json"] = measured
+            records["analysis.json"] = analyze(records)
+            records["manifest.json"] = _manifest(records)
+            for name in ("measurements.json", "analysis.json"):
+                (work / name).unlink(missing_ok=True)
+            for key in ("measurements.json", "analysis.json", "manifest.json"):
+                _put(work, key, records[key])
+        # With a manifest, the last run was stopped before it could remove the partial file.
         result = verify(work)
-        journal_path(work).unlink(missing_ok=True)
-        return result
-    # An interruption between the last three records leaves some of them. They can be made again.
-    records = _load(work, "frozen.json", leftovers=("measurements.json", "analysis.json"))
-    design = _design(records)
-    if path is not None:
-        measured = _measure(records["benchmark.json"]["problem"]["slug"], work, path, design, job_mib, resume)
-    else:
-        require(set(imported) == {"design_sha256", "rows"}, "invalid imported evidence")
-        measured = dict(imported, mode="imported", restarts=0)
-    records["measurements.json"] = measured
-    records["analysis.json"] = analyze(records)
-    records["manifest.json"] = _manifest(records)
-    for name in ("measurements.json", "analysis.json"):
-        (work / name).unlink(missing_ok=True)
-    for key in ("measurements.json", "analysis.json", "manifest.json"):
-        _put(work, key, records[key])
-    result = verify(work)
-    if path is not None:
-        journal_path(work).unlink()
+        stream.truncate(0)
     return result
 
 

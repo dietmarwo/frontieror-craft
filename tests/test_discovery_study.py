@@ -119,7 +119,7 @@ class StudyTests(unittest.TestCase):
             if row["method"] == "dp":
                 row["cost"] = 70 if row["case"].startswith("development") else 100
         notes = self.finish(payload)["notes"]
-        self.assertEqual(notes, ["Only development cases show a material gain, no confirmation case does. "
+        self.assertEqual(notes, ["Development cases show a material gain, no confirmation case does. "
                                  "Take it as a hint."])
 
     def test_no_answers_at_all_is_said_first(self):
@@ -456,6 +456,9 @@ class StudyTests(unittest.TestCase):
         records["manifest.json"] = study._manifest(records)
         with self.assertRaisesRegex(ValueError, "stage commitment changed: reviewed.json"):
             study.replay(records)
+        records["design.json"]["comment"] = "extra"
+        with self.assertRaisesRegex(ValueError, "review or design drift"):
+            study._design(records)
 
     def test_late_missing_or_unclean_answers_never_count(self):
         payload = self.freeze()
@@ -529,8 +532,8 @@ class StudyTests(unittest.TestCase):
         with patch("race_workers.run_jobs", lambda jobs, **_: iter([(jobs[0], refused)])), \
                 patch("discovery_replay._RETRY_PAUSES_S", (0,)), \
                 self.assertRaisesRegex(RuntimeError, "could not start a trial: insufficient available memory"):
-            study.finish(directory, path=plan, resume=True)
-        self.assertTrue(study.finish(directory, path=plan, resume=True)["ready"])
+            study.finish(directory, path=plan)
+        self.assertTrue(study.finish(directory, path=plan)["ready"])
         self.assertEqual(read(directory / "measurements.json")["restarts"], 0)
 
     def test_run_never_touches_a_foreign_or_busy_folder(self):
@@ -545,9 +548,9 @@ class StudyTests(unittest.TestCase):
         directory, plan = self.local()
         with study.journal_path(directory).open("ab") as stream:
             study.fcntl.flock(stream, study.fcntl.LOCK_EX)
-            for resume in (False, True):
+            for options in (dict(path=plan), dict(path=plan, resume=True), dict(imported={})):
                 with self.assertRaisesRegex(ValueError, "another run of this study is active"):
-                    study.finish(directory, path=plan, resume=resume)
+                    study.finish(directory, **options)
         inside = directory / "rows.json"
         inside.write_text("{}")
         run = subprocess.run([sys.executable, "-B", study.__file__, "import", str(directory), str(inside)],
@@ -562,18 +565,23 @@ class StudyTests(unittest.TestCase):
         with self.assertRaises(OSError):
             study.finish(directory, path=plan.with_name("typo.json"))
         partial = study.journal_path(directory)
+        self.assertFalse(partial.exists())
         partial.write_text(study.json.dumps({"design_sha256": study.pin(read(directory / "design.json"))}) + "\n")
-        link = study.os.link
+        replace = Path.replace
 
         def interrupted(source, target):
             if target.name == "manifest.json":
                 raise KeyboardInterrupt
-            link(source, target)
+            return replace(source, target)
 
-        with patch("os.link", interrupted), self.assertRaises(KeyboardInterrupt):
+        with patch.object(Path, "replace", interrupted), self.assertRaises(KeyboardInterrupt):
             study.finish(directory, path=plan)
         self.assertTrue((directory / "analysis.json").exists())
+        self.assertTrue((directory / ".study-manifest.json").exists())
         saved = partial.read_bytes()
+        with self.assertRaisesRegex(ValueError, "unfinished run found: resume it"):
+            study.finish(directory, imported={"design_sha256": "", "rows": []})
+        self.assertEqual(partial.read_bytes(), saved)
         with patch("race_workers.run_jobs", side_effect=AssertionError):
             result = study.finish(directory, path=plan, resume=True)
             self.assertFalse(partial.exists())
@@ -581,7 +589,21 @@ class StudyTests(unittest.TestCase):
             self.assertEqual(study.finish(directory, path=plan, resume=True), result)
         self.assertFalse(partial.exists())
         self.assertEqual(read(directory / "measurements.json")["restarts"], 1)
-        self.assertEqual([p.name for p in self.root.glob(".study-*")], [])
+        self.assertEqual({p.name for p in directory.iterdir()}, set(study.FILES))
+        with self.assertRaisesRegex(ValueError, "exists already"):
+            study._put(directory, "design.json", {})
+
+    def test_lock_on_a_removed_partial_file_does_not_count(self):
+        directory, plan = self.local()
+        partial = study.journal_path(directory)
+        real = study.fcntl.flock
+
+        def removed(stream, how):
+            real(stream, how)
+            partial.unlink()
+
+        with patch("fcntl.flock", removed), self.assertRaisesRegex(ValueError, "another run"):
+            study.finish(directory, path=plan)
 
     def test_records_without_a_manifest_are_made_again(self):
         payload = self.freeze()
@@ -648,6 +670,17 @@ class StudyTests(unittest.TestCase):
             yield jobs[0], {}
         with patch("race_workers.run_jobs", tamper), self.assertRaisesRegex(ValueError, "staged solver"):
             study.finish(self.work, path=self.plan)
+
+        def tamper_last(jobs, **options):
+            count.append(1)
+            if len(count) == 10:
+                Path(jobs[0]["checker"]).write_text("pass")
+            yield jobs[0], dict(ok=False, error="crash", elapsed_s=1)
+
+        count = []
+        with patch("race_workers.run_jobs", tamper_last), self.assertRaisesRegex(ValueError, "staged checker"):
+            study.finish(self.work, path=self.plan)
+        self.assertEqual(len(count), 10)
 
     def test_descriptors_use_ordered_data(self):
         obj = dict(items=[dict(a=3, b=2), dict(a=2, b=3), dict(a=3, b=2)])

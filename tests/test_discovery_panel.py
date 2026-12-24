@@ -75,6 +75,7 @@ class PanelAudit(unittest.TestCase):
 
     def test_smaller_rules_of_the_audit(self):
         self.policy["required_stages"] = {"confirmation": ["search"], "development": []}
+        self.policy["required_regimes"][0]["stages"] = ["repair"]
         stages = {row["case"]: ["search", "repair"] for row in self.cases}
         self.assertTrue(self.audit(stages)["ready"])
         stages["check-load"] = ["repair"]

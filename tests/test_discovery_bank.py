@@ -130,6 +130,10 @@ class BankTests(unittest.TestCase):
             self.assertFalse(out.exists())
             self.assertEqual(list(self.root.glob(".bank-*")), [])
         methods.write_bytes(encode(rows))
+        with self.assertRaisesRegex(ValueError, "lies inside the study"):
+            bank.build(self.work, self.module, self.work / "bank", methods, seed=7, sense="maximize")
+        with self.assertRaisesRegex(ValueError, "lies inside the study"):
+            bank.request(self.work, self.work / "deep" / "request")
         bank.build(self.work, self.module, out, methods, seed=7, sense="maximize")
         with self.assertRaisesRegex(ValueError, "exists already"):
             bank.build(self.work, self.module, out, methods, seed=7, sense="maximize")

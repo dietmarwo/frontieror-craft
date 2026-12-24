@@ -99,8 +99,9 @@ def witness(seed, scale, contrast):   # a feasible solution for the same argumen
 - `scale` is `"medium"` or `"large"`. Different seeds must give clearly different instances. Draw the
   exact size at random within the scale. The same arguments must always give the same instance: use
   `random.Random(seed)`, never the time, and do not iterate over sets.
-- If there are several types of instance, choose the type by `seed % 2`, `% 3`, `% 4` or `% 6`. The
-  seeds of one scale go through these remainders in turn, so every type appears.
+  No instance may equal a public example.
+- If there are two or three types of instance, choose the type by `seed % 2` or `seed % 3`. A scale has
+  at least three draws, and their seeds go through the remainders in turn.
 - `path` walks through the instance: field names, list positions, `"*"` for all members of a list or
   an object, `"+"` for the total of its members (`["days", "*", "demand", "+"]` is one total per day).
   `measure` is one of `length`, `value`, `sum`, `mean`, `max`, `cv` (standard deviation divided by the
@@ -166,7 +167,13 @@ def _study(work):
     return public, review
 
 
+def _outside(work, folder):
+    """A study folder holds its own records only."""
+    require(work.resolve() not in (folder.resolve(), *folder.resolve().parents), f"{folder} lies inside the study")
+
+
 def request(work, folder, checker=None):
+    _outside(work, folder)
     public, review = _study(work)
     code = _checker(public, checker)
     folder.mkdir(parents=True, exist_ok=False)
@@ -355,6 +362,7 @@ def _regimes(settings, public, fresh):
 def build(work, module, out, methods, *, seed=None, explore=1, fresh=2, controls=(), checker=None,
           min_gain=0.01, sense="minimize"):
     """Write cases, solvers and plan.json. The plan is ready for discovery_study.py freeze."""
+    _outside(work, out)
     public, _ = _study(work)
     code = _checker(public, checker)
     rows = read(methods)
