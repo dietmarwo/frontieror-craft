@@ -1,11 +1,14 @@
 """Prepare, freeze, measure and replay an independent pre-campaign discovery study."""
 import argparse
+import json
+import os
 from pathlib import Path
 import re
+from statistics import median
 import subprocess
 import sys
 
-from discovery import digest, encode, read, require
+from discovery import digest, encode, read, require, strict_object
 from discovery_gate import _finite_number
 import discovery_panel
 import discovery_portfolio
@@ -56,6 +59,21 @@ def _seal(work, records, name):
     _put(work, name, {key: pin(value) for key, value in records.items()})
 
 
+def task_brief(folder, audit=None):
+    """Make the public brief from a normalized task folder, inputs/SLUG of a round workspace."""
+    task = read(folder / "task.json")
+    flow.validate_task(folder.resolve().name, task)
+    limits = sorted({task.get("limits", {}).get(name, task["seconds"]) for name in task["instances"]})
+    statement = "\n\n".join((
+        task["statement"].strip(),
+        "Input format:\n" + json.dumps(task["input_schema"], indent=1, ensure_ascii=False),
+        "Output format:\n" + json.dumps(task["output_schema"], indent=1, ensure_ascii=False),
+        f"Objective: {task['objective']}. Time limit per instance: {', '.join(f'{v:g}' for v in limits)} s."))
+    public = dict(slug=task["slug"], statement=statement, examples=[read(folder / name) for name in task["instances"]],
+                  checker=(folder / task["checker"]).read_bytes().decode("utf-8"))
+    return dict(public=public, audit={} if audit is None else audit)
+
+
 def prepare(work, brief):
     require({"public", "audit"} <= brief.keys() <= {"public", "audit", "routes"}, "invalid brief")
     packets = discovery_tracks.packets(brief["public"], brief["audit"], brief.get("routes"))
@@ -102,9 +120,10 @@ def _design(records):
     _reviews(records)
     design = records["design.json"]
     require(set(design) == {"reviews_sha256", "checker_sha256", "sense", "cases", "rules", "methods",
-                            "policy", "min_gain", "reserved"} and
+                            "policy", "min_gain", "reserved", "generator_sha256"} and
             design["reviews_sha256"] == pin(records["reviews.json"]), "review or design drift")
     require(_sha(design["checker_sha256"]) and design["sense"] in ("minimize", "maximize")
+            and (design["generator_sha256"] is None or _sha(design["generator_sha256"]))
             and _finite_number(design["min_gain"]) and design["min_gain"] > 0, "invalid study options")
     methods = {}
     for method in design["methods"]:
@@ -129,12 +148,28 @@ def _design(records):
         require(not {case["input_sha256"], case["content_sha256"]} & reserved, "reserved study input")
         require(set(case["features"]) == set(design["rules"]), "measurement schema mismatch")
     audit = discovery_panel.audit(design["cases"], design["policy"])
-    require(audit["ready"], "incomplete design: " + ", ".join(audit["issues"]))
+    issues = audit["issues"] + _undeclared(design, audit)
+    require(not issues, "incomplete design: " + ", ".join(issues))
     for target in design["policy"]["public_targets"]:
         rules = {key: design["rules"][key] for key in target["features"]}
         require(any(study_trials.measure(example, rules) == target["features"]
                     for example in public["examples"]), "target not measured in a public example")
     return design
+
+
+def _undeclared(design, audit):
+    """What a design must say before anything runs. Hours of measurements cannot repair an omission."""
+    policy, issues = design["policy"], []
+    if {case["partition"] for case in design["cases"]} != {"control", "development", "confirmation"}:
+        issues.append("need controls and separate development and confirmation draws")
+    for part in ("development", "confirmation"):
+        if not policy["required_scales"].get(part):
+            issues.append("declare the scales to cover in " + part)
+    if not policy["required_regimes"]:
+        issues.append("declare a measured target regime")
+    if not audit["coverage"]["similarity_compared"]:
+        issues.append("no comparable public descriptors")
+    return issues
 
 
 def freeze(work, path, *, reserved=(), blocked=()):
@@ -145,13 +180,22 @@ def freeze(work, path, *, reserved=(), blocked=()):
     _design(records | {"design.json": design})
     _put(work, "design.json", design)
     _seal(work, records | {"design.json": design}, "frozen.json")
-    return {"design_sha256": pin(design), "starts": sum(1 for _ in study_trials.schedule(design))}
+    return {"design_sha256": pin(design), **effort(design)}
+
+
+def effort(design):
+    """How long the starts take one after another, without start-up and checker times."""
+    starts = [design["methods"][j] for _, j, _ in study_trials.schedule(design)]
+    return dict(starts=len(starts), nominal_minutes=round(sum(m["budget"] for m in starts) / 60, 1),
+                limit_minutes=round(sum(m["limit"] for m in starts) / 60, 1))
 
 
 def _rows(design, measurements):
-    require(set(measurements) == {"design_sha256", "mode", "rows"} and
+    require(set(measurements) == {"design_sha256", "mode", "restarts", "rows"} and
             measurements["design_sha256"] == pin(design) and
-            measurements["mode"] in ("local", "imported"), "wrong measurement design or mode")
+            measurements["mode"] in ("local", "imported") and
+            type(measurements["restarts"]) is int and measurements["restarts"] >= 0,
+            "wrong measurement design or mode")
     raw = measurements["rows"]
     require(isinstance(raw, list), "expected a measurement list")
     flat, stages, observed, warnings = [], {}, {}, []
@@ -161,8 +205,7 @@ def _rows(design, measurements):
                 encode({k: row[k] for k in key}) == encode(key), "out-of-order or invalid measurement")
         method = design["methods"][j]
         phase, transient = row["stages"], row["transient"]
-        require(isinstance(phase, list) and all(
-                    isinstance(s, str) and s.strip() and "/" not in s and s != "checked" for s in phase)
+        require(isinstance(phase, list) and all(map(study_trials.stage_name, phase))
                 and len(phase) == len(set(phase)) and (transient is None or _finite_number(transient)),
                 "invalid stage or transient observation")
         job = {k: row[k] for k in (*key, "cost", "valid", "clean", "wall")}
@@ -231,17 +274,72 @@ def contrasts(cases, audit, performance):
         for key, pair in audit["pairs"].items():
             arms = {label: by_case[ids[0]]["methods"][method]["full"]
                     for label, ids in pair["variants"].items()}
-            pairs[key] = {label: {k: run[k] for k in ("outcome", "best_gain", "budget_relation")}
+            pairs[key] = {label: {k: run[k] for k in ("outcome", "material", "best_gain", "budget_relation")}
                           for label, run in arms.items()}
-        flips = []
-        for relation, control in partitions.get("control", {}).items():
-            fresh = partitions.get("confirmation", {}).get(relation, {})
-            if (not (control.keys() & {"win", "rescue"})
-                    and control.keys() & {"loss", "feasibility_loss"}
-                    and fresh.keys() & {"win", "rescue"}):
-                flips.append(relation)
-        result[method] = dict(by_partition=partitions, pairs=pairs, control_missed_signal=sorted(flips))
+        result[method] = dict(by_partition=partitions, pairs=pairs,
+                              control_missed_signal=_missed(cases, by_case, method))
     return result
+
+
+def _missed(cases, by_case, method):
+    """Fresh draws show a material gain that no old control shows, per nominal budget relation.
+
+    Controls that are merely flat miss the gain as much as controls that show a
+    loss. A gain below the threshold neither hides nor creates the signal.
+    """
+    seen = {}
+    for case in cases:
+        run = by_case[case["case"]]["methods"][method]["full"]
+        if run["material"] is not None:
+            group = seen.setdefault(run["budget_relation"], {}).setdefault(case["partition"], {})
+            group.setdefault(run["material"], []).append(case["case"])
+    return [dict(budget_relation=relation, controls="loss" if "loss" in parts["control"] else "flat",
+                 confirmation=parts["confirmation"]["win"])
+            for relation, parts in sorted(seen.items())
+            if "control" in parts and "win" not in parts["control"]
+            and "win" in parts.get("confirmation", {})]
+
+
+def room(cases, performance):
+    """How much better than the incumbent any method was, by partition. One vote per parent."""
+    result = {}
+    for part in ("control", "development", "confirmation"):
+        rows = [(case, performance["cases"][case["case"]]) for case in cases if case["partition"] == part]
+        found = [case for case, entry in rows
+                 if any(m["full"]["material"] == "win" for m in entry["methods"].values())]
+        gains = [entry["headroom"] for _, entry in rows if entry["base"]["accepted"]]
+        result[part] = dict(
+            cases=len(rows), parents=len({case["parent"] for case, _ in rows}),
+            cases_with_room=[case["case"] for case in found],
+            parents_with_room=len({case["parent"] for case in found}),
+            base_failures=[case["case"] for case, entry in rows if not entry["base"]["accepted"]],
+            median_gain=median(gains) if gains else None, largest_gain=max(gains, default=None))
+    return result
+
+
+def notes(found, performance, min_gain):
+    """Plain statements for the next decision. They never change readiness."""
+    said = []
+    level = f"{100 * min_gain:g}%"
+    control, fresh = found["control"], found["confirmation"]
+    explored = [found[part] for part in ("development", "confirmation")]
+    if control["cases"] and not control["parents_with_room"] and any(p["parents_with_room"] for p in explored):
+        said.append(f"The old controls are too easy: no method gained at least {level} there, but on a fresh case "
+                    "one did. Do not judge solvers by the controls alone.")
+    if not any(p["parents_with_room"] for p in explored):
+        longer = any(m["full"]["budget_relation"] == "additional"
+                     for entry in performance["cases"].values() for m in entry["methods"].values())
+        said.append(f"No method gained at least {level} on a fresh case. This does not show that the "
+                    "incumbent is near the optimum. " + (
+                        "Make the cases larger or tighter, or try another kind of method." if longer else
+                        "Repeat it with a much longer run of the incumbent, or with another kind of method."))
+    elif fresh["parents_with_room"] == 1:
+        said.append("Only one independent confirmation draw shows a material gain. Add fresh draws before "
+                    "relying on it.")
+    if fresh["base_failures"] or found["development"]["base_failures"]:
+        said.append("The incumbent has no accepted answer on some fresh cases. Repair that first: such a case "
+                    "scores zero.")
+    return said
 
 
 def analyze(records):
@@ -251,23 +349,18 @@ def analyze(records):
     performance = discovery_portfolio.analyze(jobs, sense=design["sense"], min_gain=design["min_gain"])
     archives = shortlists(design["cases"], panel, performance)
     issues = list(panel["issues"])
-    partitions = {case["partition"] for case in design["cases"]}
-    if not {"control", "development", "confirmation"} <= partitions:
-        issues.append("need controls and separate development and confirmation draws")
-    policy = design["policy"]
-    for part in ("development", "confirmation"):
-        if not policy["required_scales"].get(part):
-            issues.append("declare the scales to cover in " + part)
-    if not policy["required_regimes"]:
-        issues.append("declare a measured target regime")
-    if not panel["coverage"]["similarity_compared"]:
-        issues.append("no comparable public descriptors")
     for case, reached in stages.items():
         if not reached:
             issues.append(f"{case}: no checked result")
     overruns = [{k: row[k] for k in ("case", "method", "seed", "budget", "wall")}
                 for row in jobs if row["wall"] is not None and row["wall"] > row["budget"]]
-    return dict(schema=1, ready=not issues, issues=issues, panel=panel, performance=performance,
+    found = room(design["cases"], performance)
+    said = notes(found, performance, design["min_gain"])
+    longer = sum(row["wall"] > 1.1 * row["budget"] for row in overruns)
+    if longer:
+        said.append(f"{longer} of {len(jobs)} starts ran more than 10% longer than their nominal budget. "
+                    "Do not read their results as equal work.")
+    return dict(schema=1, ready=not issues, issues=issues, room=found, notes=said, panel=panel, performance=performance,
                 above_nominal_wall=overruns, contrasts=contrasts(design["cases"], panel, performance),
                 archives=archives, publication_warnings=warnings, observed_stages=observed)
 
@@ -276,24 +369,77 @@ def _manifest(records):
     return {name: pin(value) for name, value in records.items() if name != "manifest.json"}
 
 
-def finish(work, *, path=None, imported=None, job_mib=1024):
+def journal_path(work):
+    """Finished starts of an unfinished run. The study directory itself holds complete records only."""
+    work = Path(os.path.abspath(work))
+    return work.with_name(work.name + ".partial")
+
+
+def _journal(path, design):
+    """Read the finished starts. A line cut off by a kill counts as not measured."""
+    lines = path.read_bytes().split(b"\n")[:-1]
+    require(lines, "empty partial run, remove " + str(path))
+    header, *rows = (json.loads(line, object_pairs_hook=strict_object) for line in lines)
+    require(header == {"design_sha256": pin(design)}, "partial run belongs to another design: " + str(path))
+    restarts = sum(set(row) == {"restart"} for row in rows)
+    rows = [row for row in rows if set(row) != {"restart"}]
+    keys = [key for _, _, key in study_trials.schedule(design)]
+    require(len(rows) <= len(keys) and all({k: row.get(k) for k in key} == key for key, row in zip(keys, rows)),
+            "partial run does not follow the schedule: " + str(path))
+    return rows, restarts
+
+
+def _measure(slug, work, path, design, job_mib, resume):
+    """Run the schedule and write every finished start to disk at once."""
+    partial, keys = journal_path(work), list(study_trials.schedule(design))
+    rows, restarts = [], 0
+    if resume:
+        rows, restarts = _journal(partial, design)
+        restarts += 1
+        os.truncate(partial, partial.read_bytes().rfind(b"\n") + 1)
+        opening = {"restart": restarts}
+    else:
+        require(not partial.exists(), f"unfinished run found: use --resume or remove {partial}")
+        opening = {"design_sha256": pin(design)}
+    with partial.open("ab") as stream:
+        def keep(record):
+            stream.write(json.dumps(record, allow_nan=False, sort_keys=True).encode() + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+
+        keep(opening)
+        trials = {k: v for k, v in design.items() if k != "reviews_sha256"}
+        for row in study_trials.execute(slug, path, trials, job_mib, skip=len(rows)):
+            rows.append(row)
+            keep(row)
+            print(f"{len(rows)}/{len(keys)} {row['case']} {row['method']} seed {row['seed']}: "
+                  + (f"cost {row['cost']}" if row["valid"] else "no accepted answer")
+                  + ("" if row["wall"] is None else f", {row['wall']:.1f} s"), file=sys.stderr, flush=True)
+    return dict(design_sha256=pin(design), mode="local", restarts=restarts, rows=rows)
+
+
+def finish(work, *, path=None, imported=None, job_mib=1024, resume=False):
+    if not (work / "manifest.json").exists():
+        # An interruption between these records leaves them without a manifest. Both can be made again.
+        for name in ("measurements.json", "analysis.json"):
+            (work / name).unlink(missing_ok=True)
     records = _load(work, "frozen.json")
     design = _design(records)
     require((path is None) != (imported is None), "supply the design file or imported observations")
     if path is not None:
-        slug = records["benchmark.json"]["problem"]["slug"]
-        trials = {k: v for k, v in design.items() if k != "reviews_sha256"}
-        rows = list(study_trials.execute(slug, path, trials, job_mib))
-        measured = dict(design_sha256=pin(design), mode="local", rows=rows)
+        measured = _measure(records["benchmark.json"]["problem"]["slug"], work, path, design, job_mib, resume)
     else:
         require(set(imported) == {"design_sha256", "rows"}, "invalid imported evidence")
-        measured = dict(imported, mode="imported")
+        measured = dict(imported, mode="imported", restarts=0)
     records["measurements.json"] = measured
     records["analysis.json"] = analyze(records)
     records["manifest.json"] = _manifest(records)
     for key in ("measurements.json", "analysis.json", "manifest.json"):
         _put(work, key, records[key])
-    return verify(work)
+    result = verify(work)
+    if path is not None:
+        journal_path(work).unlink()
+    return result
 
 
 def replay(records):
@@ -309,7 +455,7 @@ def verify(work):
     records = _load(work, "manifest.json")
     result = replay(records)
     return dict(independent_discovery={"path": str(work.resolve()), "sha256": pin(records["manifest.json"])},
-                ready=result["ready"], issues=result["issues"])
+                ready=result["ready"], issues=result["issues"], notes=result["notes"])
 
 
 def bind(session, original):
@@ -332,7 +478,7 @@ def bind(session, original):
     for case in design["cases"]:
         session.study_inputs.update((case["content_sha256"], case["input_sha256"]))
     return dict(sha256=option["sha256"], ready=result["ready"], issues=result["issues"],
-                mode=records["measurements.json"]["mode"],
+                mode=records["measurements.json"]["mode"], room=result["room"], notes=result["notes"],
                 proposals=records["reviews.json"]["responses"],
                 control_missed_signal={k: v["control_missed_signal"] for k, v in result["contrasts"].items()
                                        if v["control_missed_signal"]},
@@ -345,6 +491,10 @@ def bind(session, original):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
+    sub = subs.add_parser("brief", help="write the public brief of a normalized task folder")
+    sub.add_argument("work", type=Path, metavar="TASK_FOLDER")
+    sub.add_argument("source", type=Path, metavar="BRIEF")
+    sub.add_argument("--audit", type=Path, help="JSON object for the adversarial reviewer only")
     for name in ("prepare", "collect", "freeze", "run", "import", "verify"):
         sub = subs.add_parser(name)
         sub.add_argument("work", type=Path)
@@ -360,10 +510,16 @@ def main():
             sub.add_argument("--reserve-bank", type=Path)
         if name == "run":
             sub.add_argument("--job-mib", type=int, default=1024)
+            sub.add_argument("--resume", action="store_true", help="continue an interrupted run")
     args = parser.parse_args()
     action, work = args.action, args.work
     try:
-        if action == "prepare":
+        if action == "brief":
+            brief = task_brief(work, read(args.audit) if args.audit else None)
+            with args.source.open("xb") as stream:
+                stream.write(encode(brief))
+            result = {"slug": brief["public"]["slug"], "examples": len(brief["public"]["examples"])}
+        elif action == "prepare":
             result = prepare(work, read(args.source))
         elif action == "collect":
             result = collect(work, commands=read(args.commands) if args.commands else None,
@@ -381,7 +537,7 @@ def main():
                         blocked.add((args.reserve_bank.resolve().parent / row["path"]).resolve())
             result = freeze(work, args.source, reserved=reserved, blocked=blocked)
         elif action == "run":
-            result = finish(work, path=args.source, job_mib=args.job_mib)
+            result = finish(work, path=args.source, job_mib=args.job_mib, resume=args.resume)
         elif action == "import":
             result = finish(work, imported=read(args.source))
         else:

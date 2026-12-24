@@ -105,6 +105,15 @@ def _outcome(best, base, gain):
     return "tie"
 
 
+def _material(outcome, gain, threshold):
+    """Whether a result matters. A tie and a difference below the threshold are both flat."""
+    if outcome in ("missing_base", "both_unsafe"):
+        return None
+    if outcome == "rescue" or (gain is not None and gain >= threshold):
+        return "win"
+    return "loss" if outcome == "feasibility_loss" or gain <= -threshold else "flat"
+
+
 def _nominal_effort(start, count):
     return _exact(start["budget"]) * start["cpus"] * count
 
@@ -134,6 +143,7 @@ def _window(starts, count, base, direction, threshold):
     effort = _nominal_effort(prefix[0], count)
     walls = [_exact(s["wall"]) for s in prefix if s["wall"] is not None]
     budget = _budget_relation(effort, base)
+    outcome = _outcome(best, base, best_gain)
     observed_hit = hit_rate = best_of_k_hit_rate = rescue_rate = None
     if base_cost is not None:
         hits = [s["accepted"] and _gain(s["cost"], base_cost, direction) >= threshold for s in starts]
@@ -146,7 +156,7 @@ def _window(starts, count, base, direction, threshold):
         count=count, seeds=[s["seed"] for s in prefix], accepted=len(costs), unsafe=count - len(costs),
         safety_counts={issue: sum(issue in s["issues"] for s in prefix) for issue in _ISSUES},
         best_cost=best, median_cost=_numeric(median_cost), best_gain=_numeric(best_gain),
-        median_gain=_numeric(median_gain), outcome=_outcome(best, base, best_gain),
+        median_gain=_numeric(median_gain), outcome=outcome, material=_material(outcome, best_gain, threshold),
         observed_material_hit=observed_hit, start_hit_rate=hit_rate, best_of_k_hit_rate=best_of_k_hit_rate,
         start_rescue_rate=rescue_rate, nominal_cpu_seconds=_numeric(effort), budget_relation=budget,
         same_cpus=None if base is None else prefix[0]["cpus"] == base["cpus"],

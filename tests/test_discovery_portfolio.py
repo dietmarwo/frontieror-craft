@@ -136,6 +136,17 @@ class PortfolioTests(unittest.TestCase):
         result = analyze([start(method="base", cost=0), start(cost=-0.03)])
         self.assertEqual(result["cases"]["case"]["headroom"], 0.03)
 
+    def test_material_outcomes_use_the_exact_threshold(self):
+        for base, cost, expected in ((100, 97, "win"), (100, 97.01, "flat"), (100, 100, "flat"), (100, 103, "loss"),
+                                     (100, 102.99, "flat"), (0.5, 0.47, "win"), (0.5, 0.48, "flat"),
+                                     (None, 5, "win"), (5, None, "loss"), (None, None, None)):
+            rows = [start(method=name, cost=value, valid=value is not None)
+                    for name, value in (("base", base), ("search", cost))]
+            full = analyze(rows)["cases"]["case"]["methods"]["search"]["full"]
+            self.assertEqual(full["material"], expected, (base, cost))
+        full = analyze([start(cost=5)])["cases"]["case"]["methods"]["search"]["full"]
+        self.assertIsNone(full["material"])
+
     def test_bad_rows_and_options_are_rejected(self):
         rows = [start(method="base"), start()]
         invalid = [([], "nonempty"), (rows + [start()], "duplicate seed"),

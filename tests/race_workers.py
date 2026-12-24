@@ -131,6 +131,54 @@ def run(base):
         assert not result["ok"] and "checker file" in result["error"]
 
 
+REWRITE = "from pathlib import Path\nimport sys\n{}\n"
+
+
+def changed_sources(base):
+    """Neither the solver nor the checker may change the programs that judge a trial."""
+    solver, checker, instance = base / "changed.py", base / "changed-checker.py", base / "changed.json"
+    job = dict(solver=str(solver), checker=str(checker), instance=str(instance), slug="toy", limit=3)
+    instance.write_text(json.dumps(dict(cpus=1, threads=1)))
+    inputs = "Path(sys.argv[0]).parents[2] / 'inputs' / 'toy'"
+    link = "p = Path(__file__); q = p.with_name('copy.py'); q.write_bytes(p.read_bytes()); p.unlink(); p.symlink_to(q)"
+    grow = "p = {}; p.write_text(p.read_text() + '\\n# changed\\n')"
+    for before, after, error in (
+            ("", "", None),
+            (grow.format("Path(__file__)"), "", "modified trial source: solve.py"),
+            (link, "", "modified trial source: solve.py"),
+            (grow.format(inputs + " / 'changed-checker.py'"), "", "modified trial source: changed-checker.py"),
+            (f"p = {inputs} / 'changed.json'; p.write_text(p.read_text() + ' ')", "", "modified input"),
+            ("", grow.format("Path(__file__)"), "modified trial source: changed-checker.py"),
+            ("", "p = Path(__file__).parents[2] / 'algorithms' / 'toy' / 'solve.py'; p.write_text('')",
+             "modified trial source: solve.py")):
+        solver.write_text(REWRITE.format(before) + SOLVER)
+        checker.write_text(REWRITE.format(after) + CHECKER)
+        checked = base / "checked"
+        checker.write_text(checker.read_text() + f"open({str(checked)!r}, 'w').close()\n")
+        checked.unlink(missing_ok=True)
+        [(_, result)] = race_workers.run_jobs([job], threads=1, cpus_per_job=1, single_search_thread=True, job_mib=16)
+        if error is None:
+            assert result["ok"] and "solver_log" not in result, result
+        else:
+            assert not result["ok"] and error in result["error"], (before, after, result)
+        # A changed program is found before its verdict is asked for.
+        assert checked.exists() == (not before), (before, after)
+
+
+def study_values(base):
+    """A study job passes its seed and budget on, zero included, and returns the solver log."""
+    solver, checker, instance = base / "seeded.py", base / "checker.py", base / "seeded.json"
+    solver.write_text(SOLVER + "print(os.environ.get('FRONTIEROR_STUDY_SEED'), "
+                      "os.environ.get('FRONTIEROR_STUDY_BUDGET'), file=sys.stderr)\n")
+    checker.write_text(CHECKER)
+    instance.write_text(json.dumps(dict(cpus=1, threads=1)))
+    job = dict(solver=str(solver), checker=str(checker), instance=str(instance), slug="toy", limit=3)
+    for extra, seen in (({}, None), (dict(study_seed=0, study_budget=2.5), "0 2.5")):
+        [(_, result)] = race_workers.run_jobs([job | extra], threads=1, cpus_per_job=1, single_search_thread=True,
+                                              job_mib=16)
+        assert result["ok"] and result.get("solver_log") == seen, result
+
+
 def serial_trials(base):
     solver, checker, instance = base / "solver.py", base / "checker.py", base / "serial.json"
     solver.write_text(SOLVER)
@@ -151,4 +199,6 @@ if __name__ == "__main__":
             run(base)
             print("Paired race worker affinity, memory admission, checking and process cleanup passed")
         serial_trials(base)
+        changed_sources(base)
+        study_values(base)
     print("Serial race worker affinity and independent checking passed")

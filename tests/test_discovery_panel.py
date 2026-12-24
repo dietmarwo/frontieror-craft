@@ -73,6 +73,40 @@ class PanelAudit(unittest.TestCase):
         self.assertEqual((self.cases, self.policy), original)
         self.assertEqual(discovery_panel.audit(self.cases[::-1], self.policy), report)
 
+    def test_smaller_rules_of_the_audit(self):
+        self.policy["required_stages"] = {"confirmation": ["search"], "development": []}
+        stages = {row["case"]: ["search", "repair"] for row in self.cases}
+        self.assertTrue(self.audit(stages)["ready"])
+        stages["check-load"] = ["repair"]
+        self.assertIsNone(self.audit()["coverage"]["regimes"]["high-load"]["measured_parents"])
+        self.assertEqual(self.audit(stages)["coverage"]["regimes"]["high-load"]["measured_parents"], [])
+        regime = self.policy["required_regimes"][0]
+        regime.update(min=2, max=1)
+        with self.assertRaisesRegex(ValueError, "ordered interval"):
+            self.audit()
+        regime.update(min=0.8, max=None)
+        self.policy["excluded_sha256"] = [self.cases[1]["input_sha256"].upper()]
+        self.cases[1]["input_sha256"] = self.cases[1]["input_sha256"].upper()
+        self.assertEqual(self.audit()["coverage"]["excluded"], ["dev-base"])
+        self.policy["excluded_sha256"] = []
+        self.cases[1]["features"]["extra"] = 1
+        self.assertIn("pair 'dev' variants have different descriptor fields", self.audit()["issues"])
+        self.cases = [row for row in self.cases if row["partition"] != "confirmation"]
+        self.assertIn("partition 'confirmation' has no cases for its required stages",
+                      self.audit({row["case"]: ["search"] for row in self.cases})["issues"])
+
+    def test_single_fresh_draws_need_no_pair(self):
+        single = case("alone", partition="confirmation", parent="alone-parent", pair="", variant="single",
+                      size=120, load=0.9)
+        self.cases.append(single)
+        report = self.audit()
+        self.assertTrue(report["ready"], report["issues"])
+        self.assertIn("alone-parent", report["coverage"]["regimes"]["high-load"]["parents"])
+        for change in (dict(variant="control"), dict(variant="anchor"), dict(partition="control"), dict(pair="check")):
+            self.cases[-1] = {**single, **change}
+            with self.subTest(change), self.assertRaisesRegex(ValueError, "matched pair or be an unpaired"):
+                self.audit()
+
     def test_measured_stages_constrain_regime_and_scale_coverage(self):
         stages = {row["case"]: ["search"] for row in self.cases}
         stages["check-base"].append("repair")

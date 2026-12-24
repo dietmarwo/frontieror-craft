@@ -6,7 +6,7 @@ The [automatic workflow](AUTOMATION.md) classifies new optimization tasks, ranks
 
 [Compare multiple solver candidates](CANDIDATES.md) on two-CPU workers. Screen improvements, freeze a finalist, run paired blind checks and rebuild a complete portfolio locally. The [incremental plan](CANDIDATE-PLAN.md) describes the experiment design.
 
-For a new investigation, [run three independent discovery reviews](Independent-discovery.md). Compare old controls with larger, public-like cases and fresh draws. Measure solver rescues and best-of-k performance under explicit budgets.
+For a new investigation, or when solvers look equal on your own test cases, [run an independent discovery study](Independent-discovery.md). It asks an author who knows no solver for realistic cases, compares old controls with fresh draws, and reports whether the old cases could show a difference at all.
 
 **Before improving a working solver, [calibrate the case distribution](Distribution-calibration.md) and [demonstrate a repeatable failure](FrontierOR-discovery-plan.md#mandatory-failure-discovery).** Both discovery campaigns and alternative drafts require checked evidence of a material gap. If none qualifies, broaden the case bank or strengthen the reference.
 

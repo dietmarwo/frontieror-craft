@@ -65,9 +65,9 @@ def _case_index(cases):
         partition = row["partition"]
         _require(partition in _PARTITIONS, f"case {name!r} has an invalid partition")
         pair, variant = row["pair"], row["variant"]
-        _require((_name(pair) and variant in _VARIANTS)
-                 or (pair == "" and partition == "control" and variant == "control"),
-                 f"case {name!r} must have a matched pair and variant or be an unpaired control")
+        unpaired = "control" if partition == "control" else "single"
+        _require((_name(pair) and variant in _VARIANTS) or (pair == "" and variant == unpaired),
+                 f"case {name!r} must belong to a matched pair or be an unpaired {unpaired}")
         _features(row["features"], f"case {name!r} features")
         for field in ("input_sha256", "content_sha256"):
             value = row[field]
@@ -292,9 +292,10 @@ def _regime_coverage(rows, policy, regime, stages, issues):
 def audit(cases, policy, stages=None):
     """Audit JSON records for a proposed panel or its measured stage coverage.
 
-    An unpaired control has an empty pair ID and variant ``control``. Matched
-    pairs have one anchor and one contrast. Case identities, input digests,
-    and canonical content digests are validated across the whole panel.
+    An unpaired control has an empty pair ID and variant ``control``, any other
+    unpaired draw the variant ``single``. Matched pairs have one anchor and one
+    contrast. Case identities, input digests and canonical content digests are
+    validated across the whole panel.
 
     The policy declares invariant feature names, one changed feature per
     pair, and public targets with feature values and positive normalizers.

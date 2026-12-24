@@ -1,6 +1,6 @@
 # Qualification operation
 
-Before improving a working solver, [calibrate the instance distribution](Distribution-calibration.md) and [verify a material failure](FrontierOR-discovery-plan.md#mandatory-failure-discovery). Keep broad diagnostics separate from evidence for a change.
+Before improving a working solver, [calibrate the instance distribution](Distribution-calibration.md) and [verify a material failure](FrontierOR-discovery-plan.md#mandatory-failure-discovery). Keep broad diagnostics separate from evidence for a change. If your solvers look equal on your own cases, [check the cases first](Independent-discovery.md).
 
 Use a fresh workspace for each framework, image, package set, task inventory and timing decision. Bind a clean Linux wheel report with the exact image packages before planning. See [the automatic workflow](AUTOMATION.md) for the chat and build commands.
 
