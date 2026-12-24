@@ -327,6 +327,21 @@ class EarlyStop(Case):
         self.assertEqual(flow.read(self.folder / "candidate-1/comparison.json")["decision"]["small_input_losses"],
                          record["small_input_losses"])
 
+    def test_a_successor_keeps_the_record_of_its_small_losses(self):
+        self.pending(96, 150)
+        state = self.answer(solver(95.5, 200), expected=0)
+        self.assertEqual(state["selected"], "candidate-2")
+        record = self.selected()
+        self.assertNotIn("small_input_losses", record)  # Against candidate-1 the loss is below 2 percent.
+        self.assertEqual(record["small_input_losses_to_floor"], {"one.json": 0.955})
+
+    def test_reference_values_need_no_mark(self):
+        task = {"instances": ["one.json", "two.json"], "seconds": 60}
+        for method, marked in (("floor-ratio", True), ("reference-ratio", False), ("repeat-failure", False)):
+            choice = {"method": method, "case_ratios": {"one.json": 0.9, "two.json": 1.0}}
+            rows = automation.defeat(task, choice, [], [], 1, "", {"one.json": 10, "two.json": 20_000})["against_floor_percent"]
+            self.assertEqual([row.get("small", False) for row in rows], [marked, False])
+
     def test_the_request_marks_small_inputs(self):
         context = self.context(self.answer(solver(150, 90)))
         self.assertEqual([(row["instance_number"], row["percent"], row.get("small"))

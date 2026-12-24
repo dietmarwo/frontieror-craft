@@ -222,14 +222,15 @@ def repeat_cases(choice):
     return [name for name, ratio in choice["case_ratios"].items() if ratio != 1]
 
 
-def small_inputs(names, sizes):
+def small_inputs(task, sizes):
     """Inputs whose loss alone does not stop a candidate that is better on average.
 
-    The largest input always counts, and so does an input of unknown size.
+    The largest public input always counts, and so does every input if a size is unknown.
     """
-    if not sizes or any(name not in sizes for name in names):
+    names, public = task["instances"], task.get("public_instances", task["instances"])
+    if not public or not sizes or any(name not in sizes for name in [*names, *public]):
         return []
-    largest = max(sizes[name] for name in names)
+    largest = max(sizes[name] for name in public)
     return [name for name in names if sizes[name] < min(SMALL_INPUT_BYTES, largest)]
 
 
@@ -326,16 +327,17 @@ def choose(task: dict, alternatives: dict[str, list[dict]], *, resources=None,
         scores.update(floor=1.0, candidate=math.fsum(ratios) / len(ratios))
         decision["worst_candidate_score"] = min(ratios)
         minimum = 1 - max_normalized_loss
-        small = small_inputs(task["instances"], sizes)
+        small = small_inputs(task, sizes)
+        accepted = {name: decision["case_ratios"][name] for name in small if decision["case_ratios"][name] < minimum}
+        if accepted:
+            decision["small_input_losses"] = accepted
         name, worst = min(((name, ratio) for name, ratio in decision["case_ratios"].items() if name not in small),
                           key=lambda item: item[1])
         if worst < minimum:
             decision.update(winner="floor", method=method)
-            reasons.append(f"Candidate's worst floor-ratio score {worst:.6g} on {name} fell below {minimum:.6g}")
+            reasons.append(f"Candidate's floor-ratio score {worst:.6g} on {name} fell below {minimum:.6g}")
             return decision
-        accepted = {name: decision["case_ratios"][name] for name in small if decision["case_ratios"][name] < minimum}
         if accepted:
-            decision["small_input_losses"] = accepted
             reasons.append(f"A floor-ratio score below {minimum:.6g} on a small input does not decide: "
                            + ", ".join(f"{name} {ratio:.6g}" for name, ratio in accepted.items()))
 

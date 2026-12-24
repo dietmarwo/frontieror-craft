@@ -102,6 +102,7 @@ class Decisions(unittest.TestCase):
         limit = choose.SMALL_INPUT_BYTES
         alternatives = {"floor": self.rows(100, 100), "candidate": self.rows(96, 140)}
         for sizes, small in (({"a": 500, "b": 20_000}, True), ({"a": limit - 1, "b": limit}, True),
+                             ({"a": 9_999, "b": 20_000}, True), ({"a": 10_000, "b": 20_000}, False),
                              ({"a": 500, "b": 600}, True), ({"a": limit, "b": 20_000}, False),
                              # The largest input always counts, and so does one of unknown size.
                              ({"a": 500, "b": 500}, False), ({"a": 600, "b": 500}, False), ({"a": 500}, False),
@@ -114,13 +115,18 @@ class Decisions(unittest.TestCase):
                 self.assertEqual(sum("on a fell below" in reason for reason in result["reasons"]), int(not small))
         sizes = {"a": 500, "b": 20_000}
         for floor, candidate, winner, noted in (
-                ((100, 100), (140, 97), "floor", False), ((100, 100), (50, 97), "floor", False),
+                ((100, 100), (140, 97), "floor", False), ((100, 100), (50, 97), "floor", True),
                 # The mean still counts the small input.
                 ((100, 100), (50, 140), "floor", True), ((100, 100), (50, 160), "candidate", True),
                 ((100, 100), (98, 103), "candidate", False)):
             with self.subTest(candidate=candidate):
                 result = choose.choose(self.TASK, {"floor": self.rows(*floor), "candidate": self.rows(*candidate)}, sizes=sizes)
                 self.assertEqual((result["winner"], "small_input_losses" in result), (winner, noted))
+        # Generated inputs of a task with a local checker do not make a public input small.
+        for public, winner in ((["a"], "floor"), (["a", "b"], "candidate"), ([], "floor")):
+            with self.subTest(public=public):
+                result = choose.choose(self.TASK | {"public_instances": public}, alternatives, sizes=sizes)
+                self.assertEqual(result["winner"], winner)
         # A small input must still be solved.
         late = [row if row["instance"] == "b" else {"phase": row["phase"], "instance": "a", "limit": row["limit"], "error": "late"}
                 for row in self.rows(100, 200)]
