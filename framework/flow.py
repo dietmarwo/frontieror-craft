@@ -355,12 +355,31 @@ def solver_exception(log):
     return f"; solver raised {raised.group(1)} at module line {frames[-1]}" if frames and raised else ""
 
 
+UNANSWERED = ", stopped before a first checked answer"
+
+
+def unanswered(log):
+    """Tell a solver that was stopped without any published answer from one that failed by itself."""
+    events = {}
+    for line in log.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and isinstance(item.get("event"), str):
+            events[item["event"]] = item
+    # Only the supervisor's own stop event has the field published.
+    stopped = any(events.get(name, {}).get("published") is False for name in ("reserve_floor", "deadline"))
+    return UNANSWERED if stopped and "no_valid_incumbent" in events else ""
+
+
 class ProcessExit(ValueError):
     """A completed command returned a nonzero exit code within its deadline."""
     def __init__(self, label, code, tail, stray):
         self.code = code
         self.stray = stray
-        super().__init__(f"{label}: exit code {code}{solver_exception(tail or '')}" + (f"\n{tail}" if tail else ""))
+        super().__init__(f"{label}: exit code {code}{unanswered(tail or '')}{solver_exception(tail or '')}"
+                         + (f"\n{tail}" if tail else ""))
 
 
 def run_limited(args, cwd, seconds, label):

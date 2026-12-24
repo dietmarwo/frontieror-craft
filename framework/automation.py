@@ -312,8 +312,8 @@ def process(root, slug, settings, *, plan_only=False, readonly=False, provider=N
                                           decision["portfolio"], settings["packages"],
                                           decision["files"], decision["framework"],
                                           stage, attempt, floor, failures, lost,
-                                          slow_floor=stage == "candidate" and passed["floor"] in slow
-                                          and (previous is None or previous["name"] in slow))
+                                          slow_floor=stage == "candidate" and passed["floor"] in slow,
+                                          in_time=previous is not None and previous["name"] not in slow)
             if binding:
                 deployment = flow.read(root / "automation/deployment.json")
                 image = deployment["config"]["image"]
