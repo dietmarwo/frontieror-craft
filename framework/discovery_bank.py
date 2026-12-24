@@ -100,8 +100,8 @@ def witness(seed, scale, contrast):   # a feasible solution for the same argumen
   exact size at random within the scale. The same arguments must always give the same instance: use
   `random.Random(seed)`, never the time, and do not iterate over sets.
   No instance may equal a public example.
-- If there are two or three types of instance, choose the type by `seed % 2` or `seed % 3`. A scale has
-  at least three draws, and their seeds go through the remainders in turn.
+- If there are two or three types of instance, choose the type by `seed % 2` or `seed % 3`. A scale
+  normally has three or more draws, and their seeds go through the remainders in turn.
 - `path` walks through the instance: field names, list positions, `"*"` for all members of a list or
   an object, `"+"` for the total of its members (`["days", "*", "demand", "+"]` is one total per day).
   `measure` is one of `length`, `value`, `sum`, `mean`, `max`, `cv` (standard deviation divided by the

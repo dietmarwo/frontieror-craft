@@ -41,6 +41,20 @@ def _put(work, name, value):
     scratch.replace(work / name)
 
 
+@contextmanager
+def _alone(work):
+    """One command at a time may complete a stage. Another one would replace its records."""
+    folder = os.open(work, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise ValueError(f"another command is using {work}") from None
+        yield
+    finally:
+        os.close(folder)
+
+
 def _load(work, end, *, leftovers=()):
     expected = set(FILES[:FILES.index(end) + 1])
     names = {p.name for p in work.iterdir() if not p.name.startswith(HIDDEN)}
@@ -103,14 +117,15 @@ def _packets(records):
 
 def collect(work, *, responses=None, commands=None, workers=3, timeout=120):
     """Complete all three roles before the panel designer can use any reply."""
-    records = _load(work, "prepared.json")
-    packets = _packets(records)
-    require((responses is None) != (commands is None), "provide replies or commands")
-    if commands is not None:
-        responses = discovery_tracks.dispatch(packets, commands, workers=workers, timeout=timeout)
-    reviews = dict(packets_sha256=pin(packets), responses=discovery_tracks.summarize(responses))
-    _put(work, "reviews.json", reviews)
-    _seal(work, records | {"reviews.json": reviews}, "reviewed.json")
+    with _alone(work):
+        records = _load(work, "prepared.json")
+        packets = _packets(records)
+        require((responses is None) != (commands is None), "provide replies or commands")
+        if commands is not None:
+            responses = discovery_tracks.dispatch(packets, commands, workers=workers, timeout=timeout)
+        reviews = dict(packets_sha256=pin(packets), responses=discovery_tracks.summarize(responses))
+        _put(work, "reviews.json", reviews)
+        _seal(work, records | {"reviews.json": reviews}, "reviewed.json")
     return {"reviews_sha256": pin(reviews)}
 
 
@@ -196,10 +211,11 @@ def plan_check(work, path):
 
 
 def freeze(work, path, *, reserved=(), blocked=()):
-    records = _load(work, "reviewed.json")
-    design = _read_plan(records, path, reserved, blocked)
-    _put(work, "design.json", design)
-    _seal(work, records | {"design.json": design}, "frozen.json")
+    with _alone(work):
+        records = _load(work, "reviewed.json")
+        design = _read_plan(records, path, reserved, blocked)
+        _put(work, "design.json", design)
+        _seal(work, records | {"design.json": design}, "frozen.json")
     return {"design_sha256": pin(design), **effort(design)}
 
 

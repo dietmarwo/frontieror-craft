@@ -593,6 +593,20 @@ class StudyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exists already"):
             study._put(directory, "design.json", {})
 
+    def test_two_commands_cannot_complete_the_same_stage(self):
+        def refused(command):
+            folder = study.os.open(self.work, study.os.O_RDONLY)
+            study.fcntl.flock(folder, study.fcntl.LOCK_EX)
+            before = {p.name for p in self.work.iterdir()}
+            with self.assertRaisesRegex(ValueError, "another command is using"):
+                command()
+            self.assertEqual({p.name for p in self.work.iterdir()}, before)
+            study.os.close(folder)
+            command()
+
+        refused(lambda: study.collect(self.work, responses=self.replies))
+        refused(lambda: study.freeze(self.work, self.plan))
+
     def test_lock_on_a_removed_partial_file_does_not_count(self):
         directory, plan = self.local()
         partial = study.journal_path(directory)
