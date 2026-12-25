@@ -65,9 +65,10 @@ existing solvers, existing test cases or results. Your view must stay independen
    bursts, ties, whole numbers. Independent random values destroy such relations.
    Look at the proportions as well: a penalty compared with a price, demand compared with a lot or a
    load, a capacity compared with the daily need, the share of periods in which an option is allowed.
-   Keep these proportions when you enlarge an example. Depart from them only as far as points 3 and 5
-   need it, and say so in `REASONS`. If you return several types of instance, let each differ from the
-   example in one group of settings. Wide random ranges for everything give easy instances.
+   Keep these proportions when you enlarge an example. Depart from them only where points 3 and 5 need
+   it, or to tell types of instance apart, and say so in `REASONS`. If you return several types (see
+   below), let each change at most one group of related proportions, for example only those concerning
+   costs. Wide random ranges for everything give easy instances.
 2. **A realistic size.** The hidden instances are probably much larger than a tiny public example.
    Estimate their size from the statement, the source publication, the time limit and the largest
    public example. `large` is the largest size you find plausible, `medium` a quarter to a half of it.
