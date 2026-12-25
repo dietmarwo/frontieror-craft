@@ -21,7 +21,7 @@ The example launches three scripted reviewers, then runs a greedy scheduler and 
 
 ## The short form
 
-One problem, one incumbent, one or two challengers. With six new cases (twelve if the author names a contrast), one public example and two methods with a 60-second limit, the runs take about a quarter of an hour (half an hour).
+One problem, one incumbent, one or two challengers. With 14 new cases (28 if the author names a contrast), one public example and two methods with a 60-second limit, the runs take half an hour (an hour). Ten of the new cases are large; `--fresh-large 2` cuts the time in half and shows large gaps only.
 
 ```sh
 study() { python -B framework/discovery_study.py "$@"; }
@@ -94,7 +94,9 @@ Alternatively give each independent reviewer only its own packet from `$work`, g
 
 The message names the case and the reason. Send it back to the author. `build` writes nothing unless freeze would accept the plan. The result holds the cases, the solvers, the checker, `plan.json` and `bank.json` with all measured descriptors. **Look at `bank.json` before you go on:** the sizes and the reasons for them, the similarity descriptors next to the public values, and the cases without a witness. The checks show that the cases keep the contract. Whether they resemble the hidden inputs stays a judgment.
 
-`--fresh` and `--explore` set the confirmation and development draws per scale (2 and 1). `--control FILE` adds an old test case. The public examples are always controls. `--seed` repeats earlier draws. The author's module is trusted local code. It runs in a separate process with a time limit, without a sandbox.
+The request asks the author to keep the proportions of the public examples when enlarging them, and to include options that pay only when many parts share their fixed cost. Solvers that change one part at a time never open such an option, and this shows on large instances only.
+
+`--fresh` and `--fresh-large` set the medium and large confirmation draws (2 and 10), `--explore` the development draws per scale (1). The gap between two good solvers varies from case to case by more than its average, so decide between them on about ten large cases, each at the full time limit. With two methods, one start each and 60 seconds, these ten take 20 of the 30 minutes of the whole panel. Set `--fresh-large 2` for a quick look at large gaps only. A build with the same `--seed` and `--explore` and more confirmation draws keeps the earlier cases and adds new ones. Freeze it in a new study, and treat the cases you have already looked at as development cases. `--control FILE` adds an old test case. The public examples are always controls. `bank.json` records the seed. The author's module is trusted local code. It runs in a separate process with a time limit, without a sandbox.
 
 ## 3. Freeze the panel and schedules
 

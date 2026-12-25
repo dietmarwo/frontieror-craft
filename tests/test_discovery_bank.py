@@ -88,7 +88,8 @@ class BankTests(unittest.TestCase):
         text = (folder / "request.md").read_text()
         self.assertEqual(info, {"request": str(folder.resolve() / "request.md"), "bytes": len(text.encode())})
         for part in (demo.STATEMENT, "Public source: Journal of Orders, 1999", "The example contains a lucrative long job.", "**vary-pay**",
-                     "A long job displaces every shorter job.", CHECKER.strip(), "[[0, 3, 10]", str(folder.resolve())):
+                     "A long job displaces every shorter job.", CHECKER.strip(), "[[0, 3, 10]", str(folder.resolve()),
+                     "Keep these proportions when you enlarge an example", "5. **Options that pay only together.**"):
             self.assertIn(part, text)
         self.assertNotIn("PRIVATE", text)
         self.assertNotIn("{{", text)
@@ -96,7 +97,7 @@ class BankTests(unittest.TestCase):
         self.assertEqual(read(folder / "example-1.json"), self.brief["public"]["examples"][0])
         report = bank.check(folder, self.module)
         self.assertEqual((report["accepted"], report["without_witness"]), (True, []))
-        self.assertEqual(len(report["cases"]), 6)
+        self.assertEqual(len(report["cases"]), 2 + bank.FRESH + bank.FRESH_LARGE)
 
     def test_long_examples_are_shortened_in_the_text_only(self):
         long = {"orders": [[i, i + 1, 3] for i in range(4000)]}
@@ -147,9 +148,9 @@ class BankTests(unittest.TestCase):
         plan = read(out / "plan.json")
         self.assertEqual([c["case"] for c in plan["cases"]], [
             "public-1", "control-1", "development-medium-1", "development-large-1",
-            "confirmation-medium-1", "confirmation-medium-2", "confirmation-large-1", "confirmation-large-2"])
-        self.assertEqual(plan["policy"]["min_parents"], {"development": 2, "confirmation": 4})
-        self.assertEqual([(r["min"], r["min_parents"]) for r in plan["policy"]["required_regimes"]], [(4, 2), (0.2, 2)])
+            "confirmation-medium-1", "confirmation-medium-2", *(f"confirmation-large-{n}" for n in range(1, 11))])
+        self.assertEqual(plan["policy"]["min_parents"], {"development": 2, "confirmation": 12})
+        self.assertEqual([(r["min"], r["min_parents"]) for r in plan["policy"]["required_regimes"]], [(4, 10), (0.2, 10)])
         self.assertEqual(report, read(out / "bank.json"))
         study.freeze(self.work, out / "plan.json")
         self.assertEqual(read(self.work / "design.json")["generator_sha256"], digest(MODULE.encode()))
@@ -158,16 +159,23 @@ class BankTests(unittest.TestCase):
         self.assertIn("too easy", result["notes"][0])
         room = read(self.work / "analysis.json")["room"]
         self.assertEqual(room["control"]["parents_with_room"], 0)
-        self.assertEqual(room["confirmation"]["parents_with_room"], 4)
+        self.assertEqual(room["confirmation"]["parents_with_room"], 12)
 
     def test_same_seed_repeats_and_another_seed_differs(self):
         def content(seed):
             return [encode(case["instance"]) for case in self.draw(seed=seed)[2]]
         self.assertEqual(content(7), content(7))
         self.assertTrue(set(content(7)).isdisjoint(content(8)))
-        cases = self.draw(seed=8, explore=2, fresh=3)[2]
-        for scale in bank.SCALES:
-            self.assertEqual([c["seed"] % 12 for c in cases if c["scale"] == scale], [0, 1, 2, 3, 4])
+        few = self.draw(seed=8, explore=2, fresh=1, fresh_large=2)[2]
+        cases = self.draw(seed=8, explore=2, fresh=3, fresh_large=4)[2]
+        for scale, count in (("medium", 5), ("large", 6)):
+            self.assertEqual([c["seed"] % 12 for c in cases if c["scale"] == scale], list(range(count)))
+        # More draws only add cases, so an earlier bank can be extended with its seed.
+        later = {case["case"]: case["instance"] for case in cases}
+        self.assertEqual({case["case"]: case["instance"] for case in few}, {case["case"]: later[case["case"]] for case in few})
+        for option in ("explore", "fresh", "fresh_large"):
+            with self.assertRaisesRegex(ValueError, "counts must be positive"):
+                self.draw(**{option: 0})
 
     def test_contrast_changes_exactly_the_named_descriptor(self):
         paired = MODULE.replace('CHANGE = None', 'CHANGE = "order"').replace('    "pay":', '''    "order": {
@@ -180,7 +188,7 @@ class BankTests(unittest.TestCase):
         self.module.write_text(paired)
         self.reviewed()
         out = self.root / "bank"
-        bank.build(self.work, self.module, out, self.methods(), seed=7, fresh=1, sense="maximize")
+        bank.build(self.work, self.module, out, self.methods(), seed=7, fresh=1, fresh_large=1, sense="maximize")
         plan = read(out / "plan.json")
         self.assertEqual(plan["policy"]["changes"], {p: "order" for p in (
             "development-medium-1", "development-large-1", "confirmation-medium-1", "confirmation-large-1")})
@@ -236,12 +244,20 @@ class BankTests(unittest.TestCase):
         folder, out = self.root / "request", self.root / "bank"
         for command in (["request", self.work, folder], ["check", folder, self.module],
                         ["build", self.work, self.module, out, "--methods", self.methods(), "--sense", "maximize",
-                         "--fresh", "1", "--seed", "5", "--min-gain", "0.02"]):
+                         "--fresh", "1", "--fresh-large", "3", "--seed", "5", "--min-gain", "0.02"]):
             run = subprocess.run([*tool, *map(str, command)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
             json.loads(run.stdout)
         self.assertEqual(read(out / "plan.json")["min_gain"], 0.02)
         self.assertEqual(read(out / "bank.json")["seed"], 5)
+        self.assertEqual([case["case"] for case in read(out / "bank.json")["cases"] if case["case"].startswith("conf")], [
+            "confirmation-medium-1", *(f"confirmation-large-{n}" for n in (1, 2, 3))])
+        # Without the two options the command draws the default numbers.
+        run = subprocess.run([*tool, "build", str(self.work), str(self.module), str(self.root / "default"), "--methods",
+                              str(self.root / "methods.json"), "--sense", "maximize"], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([sum(case["scale"] == scale for case in json.loads(run.stdout)["cases"]) for scale in bank.SCALES],
+                         [3, 11])
         run = subprocess.run([*tool, "check", str(folder), str(self.root / "missing.py")], capture_output=True, text=True)
         self.assertEqual(run.returncode, 1)
         self.assertRegex(run.stderr, "test cases refused: .*missing.py")
