@@ -94,7 +94,9 @@ Alternatively give each independent reviewer only its own packet from `$work`, g
 
 The message names the case and the reason. Send it back to the author. `build` writes nothing unless freeze would accept the plan. The result holds the cases, the solvers, the checker, `plan.json` and `bank.json` with all measured descriptors. **Look at `bank.json` before you go on:** the sizes and the reasons for them, the similarity descriptors next to the public values, and the cases without a witness. The checks show that the cases keep the contract. Whether they resemble the hidden inputs stays a judgment.
 
-`--fresh` and `--explore` set the confirmation and development draws per scale (2 and 1). `--control FILE` adds an old test case. The public examples are always controls. `--seed` repeats earlier draws. The author's module is trusted local code. It runs in a separate process with a time limit, without a sandbox.
+The request asks the author to keep the proportions of the public examples when enlarging them, and to include options that pay only when many parts share their fixed cost. Solvers that change one part at a time never open such an option, and this shows on large instances only.
+
+`--fresh` and `--fresh-large` set the medium and large confirmation draws (2 and 10), `--explore` the development draws per scale (1). Two good solvers differ from case to case by more than on average, so decide between them on about ten large cases, each at the full time limit. With two methods, one start each and 60 seconds, the ten large cases take 20 minutes, or 40 with a contrast. Use fewer to look for a large gap. Repeating a build with the same `--seed` and `--explore` and more confirmation draws keeps the earlier cases and adds new ones. `--control FILE` adds an old test case. The public examples are always controls. `--seed` repeats earlier draws. The author's module is trusted local code. It runs in a separate process with a time limit, without a sandbox.
 
 ## 3. Freeze the panel and schedules
 

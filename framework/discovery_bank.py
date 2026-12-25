@@ -25,6 +25,9 @@ import study_trials
 
 SCALES = ("medium", "large")
 SETTINGS = ("DESCRIPTORS", "SIZE", "KEEP", "TIGHT", "CHANGE", "REASONS")
+# Confirmation draws. Two good solvers differ from case to case by more than on average, so a
+# decision between them needs about ten large cases.
+FRESH, FRESH_LARGE = 2, 10
 SECONDS = 120
 MAX_BYTES = 200_000_000
 SHOWN = 20_000
@@ -60,6 +63,10 @@ existing solvers, existing test cases or results. Your view must stay independen
    anything. Look for relations between fields, not only for ranges: values that repeat, rise
    together or are sorted, a field that is a shifted copy of another one, groups, arrivals in
    bursts, ties, whole numbers. Independent random values destroy such relations.
+   Look at the proportions as well: a penalty compared with a price, demand compared with a lot or a
+   load, a capacity compared with the daily need, the share of periods in which an option is allowed.
+   Keep these proportions when you enlarge an example. Where a proportion is uncertain, vary one group
+   of settings at a time and keep the others. Wide random ranges for everything give easy instances.
 2. **A realistic size.** The hidden instances are probably much larger than a tiny public example.
    Estimate their size from the statement, the source publication, the time limit and the largest
    public example. `large` is the largest size you find plausible, `medium` a quarter to a half of it.
@@ -70,6 +77,12 @@ existing solvers, existing test cases or results. Your view must stay independen
    number, take the resource that drives the cost, for example the load per vehicle.
 4. **Interaction.** The parts of the problem must influence each other. If an instance splits into
    independent small problems, every solver finds the optimum.
+5. **Options that pay only together.** List the options that a plan may leave unused, for example an
+   extra delivery day, a supplier, a vehicle, a facility, a setup or overtime. If using one costs a
+   fixed amount that several parts can share, let some large instances reward it only when many parts
+   use it at the same time. A search that changes one part at a time never opens such an option, and
+   small instances hide this. Stay within the proportions of the public examples, and name the option
+   in `REASONS`. Skip this point if the problem has no such option.
 
 ## What to return
 
@@ -101,7 +114,7 @@ def witness(seed, scale, contrast):   # a feasible solution for the same argumen
   `random.Random(seed)`, never the time, and do not iterate over sets.
   No instance may equal a public example.
 - If there are two or three types of instance, choose the type by `seed % 2` or `seed % 3`. A scale
-  normally has three or more draws, and their seeds go through the remainders in turn.
+  normally has three or more draws, `large` about eleven, and their seeds go through the remainders in turn.
 - `path` walks through the instance: field names, list positions, `"*"` for all members of a list or
   an object, `"+"` for the total of its members (`["days", "*", "demand", "+"]` is one total per day).
   `measure` is one of `length`, `value`, `sum`, `mean`, `max`, `cv` (standard deviation divided by the
@@ -273,9 +286,10 @@ def _refusal(checker, instance, solution, folder):
     return json.dumps(report)[:REASON]
 
 
-def draw(module, examples, checker, *, seed, explore=1, fresh=2):
+def draw(module, examples, checker, *, seed, explore=1, fresh=FRESH, fresh_large=FRESH_LARGE):
     """Generate, measure and check all cases. Any breach of the contract raises ValueError."""
-    require(all(type(n) is int and n > 0 for n in (seed, explore, fresh)), "seed and counts must be positive")
+    require(all(type(n) is int and n > 0 for n in (seed, explore, fresh, fresh_large)),
+            "seed and counts must be positive")
     with tempfile.TemporaryDirectory(prefix="bank-") as directory:
         folder = Path(directory)
         (folder / "checker.py").write_bytes(checker)
@@ -287,8 +301,8 @@ def draw(module, examples, checker, *, seed, explore=1, fresh=2):
         shapes = {frozenset(example) for example in examples}
         cases, drawn = [], dict.fromkeys(SCALES, 0)
         seen = {digest(encode(example)): f"public example {n}" for n, example in enumerate(examples, 1)}
-        for partition, count in (("development", explore), ("confirmation", fresh)):
-            for scale in SCALES:
+        for partition, counts in (("development", (explore, explore)), ("confirmation", (fresh, fresh_large))):
+            for scale, count in zip(SCALES, counts):
                 for index in range(1, count + 1):
                     parent = f"{partition}-{scale}-{index}"
                     # Successive draws of a scale have successive remainders, see REQUEST.
@@ -352,15 +366,15 @@ def check(folder, module):
     return _report(*draw(module, examples, (folder / "checker.py").read_bytes(), seed=seed), seed)
 
 
-def _regimes(settings, public, fresh):
+def _regimes(settings, public, fresh_large):
     size, tight = settings["SIZE"], settings["TIGHT"]
-    common = dict(partition="confirmation", scale="large", min_parents=fresh, stages=[])
+    common = dict(partition="confirmation", scale="large", min_parents=fresh_large, stages=[])
     return [dict(common, name="realistic size", feature=size, min=max(f[size] for f in public), max=None),
             dict(common, name="scarce resource", **tight)]
 
 
-def build(work, module, out, methods, *, seed=None, explore=1, fresh=2, controls=(), checker=None,
-          min_gain=0.01, sense="minimize"):
+def build(work, module, out, methods, *, seed=None, explore=1, fresh=FRESH, fresh_large=FRESH_LARGE,
+          controls=(), checker=None, min_gain=0.01, sense="minimize"):
     """Write cases, solvers and plan.json. The plan is ready for discovery_study.py freeze."""
     _outside(work, out)
     public, _ = _study(work)
@@ -370,7 +384,8 @@ def build(work, module, out, methods, *, seed=None, explore=1, fresh=2, controls
         isinstance(row, dict) and isinstance(row.get("solver"), str) and flow.plain_name(row.get("method"))
         for row in rows), "METHODS must be a list with method and solver")
     seed = 1 + secrets.randbelow(2**31) if seed is None else seed
-    settings, features, cases = draw(module, public["examples"], code, seed=seed, explore=explore, fresh=fresh)
+    settings, features, cases = draw(module, public["examples"], code, seed=seed, explore=explore, fresh=fresh,
+                                     fresh_large=fresh_large)
     old = [("public-" + str(n), example) for n, example in enumerate(public["examples"], 1)]
     old += [("control-" + str(n), read(Path(path))) for n, path in enumerate(controls, 1)]
     for name, instance in old:
@@ -380,14 +395,15 @@ def build(work, module, out, methods, *, seed=None, explore=1, fresh=2, controls
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".bank-") as directory:
         report = _write(Path(directory) / "new", public, code, module, methods, rows, settings, features, cases, old,
-                        dict(seed=seed, explore=explore, fresh=fresh, min_gain=min_gain, sense=sense))
+                        dict(seed=seed, explore=explore, fresh=fresh, fresh_large=fresh_large, min_gain=min_gain,
+                             sense=sense))
         discovery_study.plan_check(work, Path(directory) / "new" / "plan.json")
         (Path(directory) / "new").rename(out)
     return report
 
 
 def _write(out, public, code, module, methods, rows, settings, features, cases, old, options):
-    explore, fresh = options["explore"], options["fresh"]
+    explore, fresh, fresh_large = (options[key] for key in ("explore", "fresh", "fresh_large"))
     out.mkdir(mode=0o700)
     for name in ("cases", "solvers"):
         (out / name).mkdir()
@@ -409,8 +425,8 @@ def _write(out, public, code, module, methods, rows, settings, features, cases, 
                     normalizers={key: abs(measured[key]) or 1 for key in settings["KEEP"]}) for measured in features]
     policy = dict(invariants=[], changes={c["pair"]: settings["CHANGE"] for c in plan if c["pair"]},
                   public_targets=targets, required_scales={p: list(SCALES) for p in ("development", "confirmation")},
-                  min_parents={"development": len(SCALES) * explore, "confirmation": len(SCALES) * fresh},
-                  required_regimes=_regimes(settings, features, fresh), required_stages={}, excluded_sha256=[])
+                  min_parents={"development": len(SCALES) * explore, "confirmation": fresh + fresh_large},
+                  required_regimes=_regimes(settings, features, fresh_large), required_stages={}, excluded_sha256=[])
     (out / "plan.json").write_bytes(encode(dict(
         sense=options["sense"], min_gain=options["min_gain"], checker="checker.py", generator="generator.py",
         rules=settings["DESCRIPTORS"],
@@ -440,7 +456,8 @@ def main():
     sub.add_argument("--control", type=Path, action="append", default=[], help="an old test case, repeatable")
     sub.add_argument("--seed", type=int, help="reproduce earlier draws; random by default")
     sub.add_argument("--explore", type=int, default=1, help="development draws per scale")
-    sub.add_argument("--fresh", type=int, default=2, help="confirmation draws per scale")
+    sub.add_argument("--fresh", type=int, default=FRESH, help="medium confirmation draws")
+    sub.add_argument("--fresh-large", type=int, default=FRESH_LARGE, help="large confirmation draws")
     sub.add_argument("--min-gain", type=float, default=0.01)
     sub.add_argument("--sense", choices=("minimize", "maximize"), required=True)
     args = parser.parse_args()
@@ -451,8 +468,8 @@ def main():
             result = check(args.folder, args.module)
         else:
             result = build(args.study, args.module, args.out, args.methods, seed=args.seed, explore=args.explore,
-                           fresh=args.fresh, controls=args.control, checker=args.checker, min_gain=args.min_gain,
-                           sense=args.sense)
+                           fresh=args.fresh, fresh_large=args.fresh_large, controls=args.control,
+                           checker=args.checker, min_gain=args.min_gain, sense=args.sense)
         sys.stdout.buffer.write(encode(result))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         parser.exit(1, f"test cases refused: {error}\n")
