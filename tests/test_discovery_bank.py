@@ -252,6 +252,12 @@ class BankTests(unittest.TestCase):
         self.assertEqual(read(out / "bank.json")["seed"], 5)
         self.assertEqual([case["case"] for case in read(out / "bank.json")["cases"] if case["case"].startswith("conf")], [
             "confirmation-medium-1", *(f"confirmation-large-{n}" for n in (1, 2, 3))])
+        # Without the two options the command draws the default numbers.
+        run = subprocess.run([*tool, "build", str(self.work), str(self.module), str(self.root / "default"), "--methods",
+                              str(self.root / "methods.json"), "--sense", "maximize"], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([sum(case["scale"] == scale for case in json.loads(run.stdout)["cases"]) for scale in bank.SCALES],
+                         [3, 11])
         run = subprocess.run([*tool, "check", str(folder), str(self.root / "missing.py")], capture_output=True, text=True)
         self.assertEqual(run.returncode, 1)
         self.assertRegex(run.stderr, "test cases refused: .*missing.py")
