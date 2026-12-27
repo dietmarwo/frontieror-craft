@@ -9,6 +9,7 @@ from scheduling_strategies import (MIP_PACKAGES, SCHEDULING_GUIDE_PINS,
                                    STRATEGIES as SCHEDULING_STRATEGIES, mapping_guidance)
 
 PACKAGES = ('highspy', 'lp-ip-craft', 'numpy', 'ortools', 'pyvrp', 'scheduling-craft', 'scipy', 'vrp-craft')
+PINNED_EXTRAS = {('pyjobshop', '0.0.9'), ('numba', '0.68.1'), ('llvmlite', '0.50.0')}
 CARDINALITY_QP_HIGHS_PINS = ('1.15.1', '1.16.1')
 PERIOD_ROUTING_HIGHS_PINS = ('1.15.1', '1.16.1')
 SHORT_LIMIT = 10
@@ -32,9 +33,9 @@ def package_declarations(packages):
             raise ValueError('package declarations must be strings')
         name, separator, version = item.partition('==')
         name = re.sub(r'[-_.]+', '-', name.lower())
-        # Keep this environment-only extra out of the generic backend list.
-        # The reviewed pin may appear in a deployment profile and receipt.
-        pinned_extra = name == 'pyjobshop' and version == '0.0.9'
+        # Keep these environment-only extras out of the generic backend list.
+        # The reviewed pins may appear in a deployment profile and receipt.
+        pinned_extra = (name, version) in PINNED_EXTRAS
         if not pinned_extra and (name not in PACKAGES or (separator and not VERSION.fullmatch(version))):
             raise ValueError(f'unsupported package declaration {item!r}')
         if name in declared:

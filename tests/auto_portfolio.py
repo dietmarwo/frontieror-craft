@@ -26,6 +26,27 @@ def backends(plan):
 
 
 class PortfolioTests(unittest.TestCase):
+    def test_reviewed_numba_extras(self):
+        pins = ['numba==0.68.1', 'llvmlite==0.50.0']
+        self.assertEqual(portfolio.package_declarations(pins), {'llvmlite': '0.50.0', 'numba': '0.68.1'})
+        self.assertEqual(portfolio.package_declarations(['Numba==0.68.1', 'LLVMLITE==0.50.0']),
+                         portfolio.package_declarations(pins))
+        for bad in (['numba'], ['llvmlite'], ['numba==0.68.0'], ['llvmlite==0.50.1'], ['numba==0.50.0'],
+                    ['numba0.68.1'], ['numba==0.68.10'], ['numba-scipy==0.68.1'], ['numba== 0.68.1'],
+                    ['numba==v0.68.1'], ['numba==0.68.1+local'], pins + ['Numba==0.68.1']):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                portfolio.package_declarations(bad)
+        base = ['lp-ip-craft==0.44.0', 'vrp-craft==0.7.0', 'scheduling-craft==0.5.0', 'pyvrp==0.14.1',
+                'pyjobshop==0.0.9', 'ortools==9.15.6755', 'highspy==1.15.1']
+        for family, feature in (('scheduling', 'job_shop'), ('routing', 'capacitated_vehicle_routing')):
+            task = profile(family, feature)
+            for limit in (10, 60, 300):
+                with self.subTest(family=family, limit=limit):
+                    plain, extended = select(task, base, limit), select(task, base + pins, limit)
+                    self.assertEqual(extended.pop('packages'),
+                                     plain.pop('packages') | {'numba': '0.68.1', 'llvmlite': '0.50.0'})
+                    self.assertEqual(extended, plain)
+
     def test_reviewed_environment_extra(self):
         pin = 'PyJobShop==0.0.9'
         self.assertEqual(portfolio.package_declarations([pin]), {'pyjobshop': '0.0.9'})
