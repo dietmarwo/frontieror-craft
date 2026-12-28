@@ -689,9 +689,33 @@ The recommendation gate runs this audit for every solver that is neither byte-id
 
 Use relative paths below the manifest directory. Absolute paths and `..` are refused. An unchecked answer, unsafe exit, missing independent measurement or missing large tight case prevents clearance. The last checked publication comes from the parent-relative runtime summary because publication logs can be throttled. If more than half the safe search budget remains after the last improvement, record a second mechanism actually attempted or investigate the stall. A certified optimum is exempt. This diagnostic measures absence of published improvement, which can include productive search and time inside a library call. Never infer CPU idleness solely from the timestamps.
 
-A checked schedule can still be too costly. A ratio below the default 0.98 threshold against even one independent feasible plan blocks this audit. Use lower or upper bounds for additional reporting only. A bound need not be attainable. After regenerating a method using a comparator, keep a separate comparator for subsequent evaluations.
+A checked schedule can still be too costly. A ratio below the default 0.98 threshold against even one independent feasible plan blocks this audit, unless the solver packed instead is clearly worse, see [below](#when-the-solver-packed-instead-is-worse). Use lower or upper bounds for additional reporting only. A bound need not be attainable. After regenerating a method using a comparator, keep a separate comparator for subsequent evaluations.
 
-This change alters the framework digest and the current candidate requests. Prepare existing workspaces again. Frozen bundles still replay.
+#### When the solver packed instead is worse
+
+Refusing an improved solver does not leave the problem empty. The archive then carries the checked floor, or the solver uploaded before. In the rehearsal of 28 December an improved solver was 4.8% behind the yardstick on one of three large cases and was refused. The floor packed instead cost 48% more on two of these cases and had no answer on the third.
+
+Record the runs of that other solver on the same cases, at the same limit, to have this counted. It must be the best solver that would really be packed: the one of the last upload if that holds the problem, otherwise the checked floor. Never name a weaker one:
+
+```json
+{
+  "instead": {"solver": "first solver from the reserve archive", "solver_sha256": "..."},
+  "cases": [
+    {"case": "large-tight", "instead": {"checked": true, "cost": 150, "elapsed_s": 12.5, "log": "large-tight/first.log"}}
+  ]
+}
+```
+
+- Every case needs the entry. Set `checked` to `false` when the other solver gave no valid answer, and keep its log.
+- A ratio below the yardstick tolerance becomes an entry under `warnings`, and no longer blocks, when the improved solver answers every case and clearly beats the other one: over the large cases which both answer, better by more than 0.02 on average and by more than 0.02 worse on none.
+- When the other solver answers no large case, nothing is compared. Such runs are more likely broken than its method.
+- All other checks stay. An unchecked answer, an unsafe run or a missing tight case still blocks.
+- The gate cannot tell whether `instead` names the right solver or whether these runs are genuine, as with the other supplied flags. Repeat a failed run of the other solver before recording `false`, a disturbed machine looks the same.
+- The receipt keeps the ratios, the warnings and the log hashes. Read the warnings: the yardstick still shows room for improvement.
+
+Without `instead` the rule is the one above. Run a floor on the stress cases before packing it, too: the gate itself runs no solver and takes a checked floor on the public instances alone.
+
+These rules are part of the framework digest and so of the candidate requests. Prepare existing workspaces again. Frozen bundles still replay.
 
 ### Recommend an archive
 
@@ -706,7 +730,7 @@ python -B framework/recommend.py private/candidate.zip private/plan.json --verif
 Copy `archive_sha256` and the complete `problems` map from the first command into the plan. Add `version` set to 1, the portal `image`, the `packages` list of exact pins, and `inputs_root`. Under that directory keep each slug's public instances, checker and any sidecars. Paths in the plan are relative to its directory or absolute. Choose exactly one primary evidence field for each problem.
 
 - `first_upload` names a stress manifest for the exact packaged solver. Record the same `solver_sha256`, `inputs_sha256`, `image` and `packages` as the plan. Add `input` and `input_sha256` to every case to identify the generated instance the two methods ran on. Keep each input and log below the manifest directory. For a normalized `task.json`, the stress objective direction and run limits must match the task.
-- `previous_upload` contains `archive`, `archive_sha256` and `submission_id`. Use this only when the operator confirms that the previous archive was uploaded and checked for this same problem. The gate verifies the prior archive hash and slug, and refuses a solver or wrapper whose bytes differ from the uploaded file. Such a solver needs `first_upload`. Use the uploaded solver as its yardstick unless a stronger independent one is available. Problems can name different previous archives, so an archive assembled from the best uploaded solvers needs no new audit. The gate does not know the image and packages of the previous upload. If they changed, run the audit.
+- `previous_upload` contains `archive`, `archive_sha256` and `submission_id`. Use this only when the operator confirms that the previous archive was uploaded and checked for this same problem. The gate verifies the prior archive hash and slug, and refuses a solver or wrapper whose bytes differ from the uploaded file. Such a solver needs `first_upload`. Use the uploaded solver as its yardstick unless a stronger independent one is available. When the yardstick is a stronger one, give the runs of the uploaded solver as [`instead`](#when-the-solver-packed-instead-is-worse). Problems can name different previous archives, so an archive assembled from the best uploaded solvers needs no new audit. The gate does not know the image and packages of the previous upload. If they changed, run the audit.
 - `floor` set to `true` is for a checked floor that has neither, and needs no stress manifest. Add `"floors": {"bundle": "PATH", "reason": "TEXT"}` to the plan itself, naming the [build](#run-a-round) which produced the archive and why floors are uploaded. The gate runs `auto.py verify` on the bundle, so it needs the checkout which built it. The bundle's archive must be the reviewed one, the task must have selected its floor, and preflight must hold a passing, independently checked run of every public instance at its official limit. The plan must state the `image` and, as `packages`, the `expected_packages` which `qualification.py handoff` prints for a bound bundle, and its inputs must be the same files. A selected candidate cannot use this field. The gate does not compare a floor with earlier uploads, so do not replace a better uploaded solver with a floor. Carry that solver over with `previous_upload`. The receipt status is then `recommended-floors`, and the receipt lists left-out tasks under `missing`. It shows that the floors work, and says nothing about their score. A [slow floor](#slow-floor) or one with a failed repeat is accepted, and the receipt repeats its `warning`.
 
 A `floor` field without the `floors` block is refused, and so is a `floors` block which no problem uses.

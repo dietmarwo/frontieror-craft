@@ -216,6 +216,26 @@ class Recommend(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "prior upload does not contain this problem"):
             recommend.review(self.candidate, self.plan)
 
+    def test_solver_beating_the_one_packed_instead_passes_with_a_warning(self):
+        case = self.panel["cases"][0]
+        case["yardstick_cost"] = 90
+        flow.save(self.manifest, self.panel)
+        with self.assertRaisesRegex(ValueError, "below independent yardstick tolerance"):
+            recommend.review(self.candidate, self.plan)
+        other = self.root / "first-solver.log"
+        other.write_text(self.log.read_text().replace('"objective": 100', '"objective": 140'))
+        self.panel["instead"] = {"solver": "first solver", "solver_sha256": "0" * 64}
+        case["instead"] = {"checked": True, "cost": 140, "elapsed_s": 51, "log": other.name}
+        flow.save(self.manifest, self.panel)
+        receipt = recommend.review(self.candidate, self.plan)
+        evidence = receipt["evidence"]["new"]["first_upload"]
+        self.assertIn("large-tight", evidence["audit"]["warnings"][0])
+        self.assertEqual(evidence["logs"]["large-tight (instead)"], flow.sha(other))
+        flow.save(self.receipt, receipt)
+        other.write_text(other.read_text() + "\n")
+        with self.assertRaisesRegex(ValueError, "stale or modified"):
+            recommend.verify(self.candidate, self.plan, self.receipt)
+
     def test_stress_environment_must_match(self):
         self.selected["packages"] = ["scheduling-craft==0.4.1"]
         flow.save(self.plan, self.selected)
